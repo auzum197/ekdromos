@@ -44,9 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from block 1. `chain::LocalNetwork` is a re-export of the `zcash_protocol` type.
 - `keys`: `UnifiedKeyStore`, `UnifiedAddressId`, `ReceiverSelection` and `KeyError` moved from
   `ekdromos::wallet`, and `TransparentScope` moved from `pepper_sync::keys::transparent`.
+- `wallet::WalletTransaction::zip233_amount`: the amount a v7 transaction removes from
+  circulation.
 
 ### Changed
 
+- `wallet::WalletTransaction::total_value_sent` counts the post-quantum transparent outputs of a
+  v7 transaction.
 - The zakura-common crates are at 7.0.0-alpha.8, which adds NU8. NU8 is active on testnet from
   height 4,726,000 and has no mainnet height. `LocalNetwork` has the field `nu8`, and
   `REGTEST_NETWORK` leaves it unset. `keys::decode_unified_address` and the types of these crates

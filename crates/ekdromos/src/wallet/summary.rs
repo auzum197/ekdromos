@@ -10,7 +10,9 @@ use pepper_sync::wallet::{
     KeyIdInterface, NoteInterface, OutgoingNoteInterface, OutputInterface, TransparentCoin,
     WalletTransaction,
 };
+use zcash_keys::address::UnifiedAddress;
 use zcash_primitives::transaction::TxId;
+use zcash_primitives::transaction::v7::pq_output_index;
 
 use super::LightWallet;
 use super::error::{KeyError, SummaryError};
@@ -218,30 +220,44 @@ impl LightWallet {
         let outgoing_transparent_coins = if kind == TransactionKind::Received {
             Vec::new()
         } else {
-            transaction
+            let legacy_outputs = transaction
                 .transaction()
                 .transparent_bundle()
-                .map_or(Vec::new(), |bundle| {
-                    bundle
-                        .vout
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(output_index, transparent_output)| {
-                            transparent_output.recipient_address().map(|address| {
-                                OutgoingCoinSummary {
-                                    value: transparent_output.value().into_u64(),
-                                    recipient: transparent::encode_address(
-                                        &self.chain_type,
-                                        address,
-                                    ),
-                                    output_index: output_index
-                                        .try_into()
-                                        .expect("output index should be valid u32"),
-                                }
-                            })
+                .map_or(&[][..], |bundle| &bundle.vout);
+            let pq_outputs = transaction
+                .transaction()
+                .pq_parts()
+                .map_or(&[][..], |pq| pq.outputs());
+            legacy_outputs
+                .iter()
+                .enumerate()
+                .filter_map(|(output_index, transparent_output)| {
+                    transparent_output
+                        .recipient_address()
+                        .map(|address| OutgoingCoinSummary {
+                            value: transparent_output.value().into_u64(),
+                            recipient: transparent::encode_address(&self.chain_type, address),
+                            output_index: output_index
+                                .try_into()
+                                .expect("output index should be valid u32"),
                         })
-                        .collect()
                 })
+                .chain(pq_outputs.iter().enumerate().map(|(pq_index, pq_output)| {
+                    OutgoingCoinSummary {
+                        value: pq_output.value().into_u64(),
+                        recipient: UnifiedAddress::from_pq_transparent_receiver(
+                            pq_output.parameters().address_scheme(),
+                            *pq_output.commitment(),
+                            None,
+                            None,
+                        )
+                        .encode(&self.chain_type),
+                        // Post-quantum outputs follow the legacy outputs in one index space.
+                        output_index: pq_output_index(legacy_outputs.len(), pq_index)
+                            .expect("output index should be valid u32"),
+                    }
+                }))
+                .collect()
         };
 
         Ok(TransactionSummary {
@@ -252,6 +268,7 @@ impl LightWallet {
             kind,
             value,
             fee,
+            zip233_amount: transaction.zip233_amount(),
             zec_price: None,
             ironwood_notes,
             orchard_notes,

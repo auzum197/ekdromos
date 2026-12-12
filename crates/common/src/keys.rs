@@ -720,6 +720,11 @@ pub enum KeyError {
     /// Unified address missing shielded receiver
     #[error("Unified address must contain a shielded receiver")]
     UnifiedAddressError,
+    /// The Sapling pool takes no new value from NU8 (ZIP 219).
+    #[error(
+        "A new address has no Sapling receiver from NU8, when the Sapling pool closes to deposits"
+    )]
+    SaplingClosedToDeposits,
     /// Unified address generation failed.
     #[error("Unified address generation failed. {0}")]
     AddressGenerationError(#[from] AddressGenerationError),

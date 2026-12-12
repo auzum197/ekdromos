@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from block 1. `chain::LocalNetwork` is a re-export of the `zcash_protocol` type.
 - `keys`: `UnifiedKeyStore`, `UnifiedAddressId`, `ReceiverSelection` and `KeyError` moved from
   `ekdromos::wallet`, and `TransparentScope` moved from `pepper_sync::keys::transparent`.
+- `keys::KeyError::SaplingClosedToDeposits`.
 - `wallet::WalletTransaction::zip233_amount`: the amount a v7 transaction removes from
   circulation.
 

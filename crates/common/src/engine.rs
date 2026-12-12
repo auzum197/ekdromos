@@ -48,8 +48,9 @@ pub fn encode_orchard_receiver(
 ) -> Result<String, zcash_address::unified::ParseError> {
     Ok(zcash_address::unified::Encoding::encode(
         &<zcash_address::unified::Address as zcash_address::unified::Encoding>::try_from_items(
-            vec![zcash_address::unified::Receiver::Orchard(
-                orchard_address.to_raw_address_bytes(),
+            zcash_address::unified::Revision::R0,
+            vec![zcash_address::unified::Uitem::Data(
+                zcash_address::unified::Receiver::Orchard(orchard_address.to_raw_address_bytes()),
             )],
         )?,
         &parameters.network_type(),

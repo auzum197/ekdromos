@@ -47,7 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The zakura-common crates are at 5.4.0, and `shardtree` is the package `zcashlabs-shardtree`
+- The zakura-common crates are at 7.0.0-alpha.8, which adds NU8. NU8 is active on testnet from
+  height 4,726,000 and has no mainnet height. `LocalNetwork` has the field `nu8`, and
+  `REGTEST_NETWORK` leaves it unset. `keys::decode_unified_address` and the types of these crates
+  in the public API follow the new versions.
+- `shardtree` is the package `zcashlabs-shardtree`
   0.7.2. Parent nodes of a shard tree now store their root more frequently, so wallet files are
   larger. The file layout is the same.
 - `chain::ChainType::Regtest` holds a `zcash_protocol::local_consensus::LocalNetwork`. It held

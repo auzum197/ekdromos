@@ -20,6 +20,7 @@ pub const REGTEST_NETWORK: LocalNetwork = LocalNetwork {
     nu6_2: Some(BlockHeight::from_u32(1)),
     nu6_3: Some(BlockHeight::from_u32(1)),
     nu7: None,
+    nu8: None,
 };
 
 /// The network types a lightclient can connect to.

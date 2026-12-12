@@ -10,12 +10,12 @@ readme = "README.md"
 [dependencies]
 futures.workspace = true
 incrementalmerkletree.workspace = true
-orchard = { version = "=5.4.0", package = "zakura-orchard", default-features = false, features = ["backend-halo2"] }
-sapling-crypto = { version = "=5.4.0", package = "zakura-sapling-crypto", default-features = false }
+orchard = { version = "=7.0.0-alpha.8", package = "zakura-orchard", default-features = false, features = ["backend-halo2"] }
+sapling-crypto = { version = "=7.0.0-alpha.8", package = "zakura-sapling-crypto", default-features = false }
 thiserror.workspace = true
 tokio.workspace = true
 zcash_note_encryption.workspace = true
-zcash_primitives = { version = "=5.4.0", package = "zakura-primitives", default-features = false }
+zcash_primitives = { version = "=7.0.0-alpha.8", package = "zakura-primitives", default-features = false }
 zcash_protocol.workspace = true
 zcash_transparent.workspace = true
 

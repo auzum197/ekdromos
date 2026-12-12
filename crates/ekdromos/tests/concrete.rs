@@ -1284,7 +1284,10 @@ mod slow {
 
             let ufvk = zcash_address::unified::Encoding::encode(
         &<zcash_address::unified::Ufvk as zcash_address::unified::Encoding>::try_from_items(
-            fvks.iter().copied().cloned().collect(),
+            zcash_address::unified::Revision::R0,
+            fvks.iter().copied().cloned()
+                .map(zcash_address::unified::Uitem::Data)
+                .collect(),
         )
         .unwrap(),
         &zcash_protocol::consensus::NetworkType::Regtest,

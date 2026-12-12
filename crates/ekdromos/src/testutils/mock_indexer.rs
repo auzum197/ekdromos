@@ -2127,7 +2127,7 @@ fn coinbase_recipient(
     }
     let orchard_active = chain_type.is_nu_active(NetworkUpgrade::Nu5, height);
     match decode_address(chain_type, address).ok()? {
-        DecodedAddress::Sapling(sapling) => Some(CoinbaseRecipient::Sapling(sapling)),
+        DecodedAddress::Sapling(sapling) => Some(CoinbaseRecipient::Sapling(*sapling)),
         DecodedAddress::Unified(unified) => unified
             .orchard()
             .filter(|_| orchard_active)

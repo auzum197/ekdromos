@@ -525,7 +525,13 @@ impl WalletRead for LightWallet {
             .iter()
             .find(|(_, unified_key)| {
                 UnifiedFullViewingKey::try_from(*unified_key).is_ok_and(|account_ufvk| {
-                    account_ufvk.encode(&self.chain_type) == *ufvk.encode(&self.chain_type)
+                    matches!(
+                        (
+                            account_ufvk.encode(&self.chain_type),
+                            ufvk.encode(&self.chain_type),
+                        ),
+                        (Ok(account_encoded), Ok(encoded)) if account_encoded == encoded
+                    )
                 })
             })
             .map(|(account_id, key_store)| self.account(*account_id, key_store))
@@ -539,7 +545,7 @@ impl WalletRead for LightWallet {
             .filter(|(address_id, _)| address_id.account_id == account)
             .filter_map(|(address_id, address)| {
                 AddressInfo::from_parts(
-                    Address::Unified(address.clone()),
+                    Address::Unified(Box::new(address.clone())),
                     AddressSource::Derived {
                         diversifier_index: DiversifierIndex::from(address_id.address_index),
                         transparent_key_scope: None,

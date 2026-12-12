@@ -74,7 +74,7 @@ async fn reload_wallet_from_file() {
     }
 
     let ufvk = usk.to_unified_full_viewing_key();
-    let ufvk_string = ufvk.encode(&chain_type);
+    let ufvk_string = ufvk.encode(&chain_type).unwrap();
     let wallet_config = WalletConfig::Ufvk {
         ufvk: ufvk_string.clone(),
         birthday: Birthday::Height(loaded_client.birthday()),
@@ -88,7 +88,7 @@ async fn reload_wallet_from_file() {
     else {
         panic!("should be viewing key!");
     };
-    let v_ufvk_string = v_ufvk.encode(&view_wallet.chain_type);
+    let v_ufvk_string = v_ufvk.encode(&view_wallet.chain_type).unwrap();
     assert_eq!(ufvk_string, v_ufvk_string);
 }
 

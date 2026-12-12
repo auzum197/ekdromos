@@ -110,7 +110,7 @@ impl UnifiedKeyStore {
         if ufvk_encoded.starts_with(chain_type.hrp_sapling_extended_full_viewing_key()) {
             return Err(KeyError::InvalidFormat);
         }
-        let (network_type, ufvk) =
+        let (network_type, _, ufvk) =
             Ufvk::decode(&ufvk_encoded).map_err(|_| KeyError::KeyDecodingError)?;
         if network_type != chain_type.network_type() {
             return Err(KeyError::NetworkMismatch);
@@ -310,7 +310,7 @@ fn check_sapling_ask(usk: &[u8]) -> io::Result<()> {
 /// found and its `ak` checked before `UnifiedFullViewingKey::decode` sees it. Anything else
 /// malformed is left for `decode` to reject.
 fn check_sapling_ak(ufvk_encoded: &str) -> io::Result<()> {
-    let Ok((_, ufvk)) = Ufvk::decode(ufvk_encoded) else {
+    let Ok((_, _, ufvk)) = Ufvk::decode(ufvk_encoded) else {
         return Ok(());
     };
     let not_a_point = ufvk.items().iter().any(|item| match item {
@@ -360,7 +360,10 @@ impl ReadableWriteable<ChainType, ChainType> for UnifiedFullViewingKey {
     }
 
     fn write<W: Write>(&self, mut writer: W, input: ChainType) -> io::Result<()> {
-        let ufvk_bytes = self.encode(&input).as_bytes().to_vec();
+        let ufvk_bytes = self
+            .encode(&input)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
+            .into_bytes();
         CompactSize::write(&mut writer, ufvk_bytes.len())?;
         writer.write_all(&ufvk_bytes)?;
         Ok(())
@@ -601,11 +604,12 @@ fn malformed_sapling_ask_is_an_error_not_a_panic() {
 fn sapling_ak_off_the_curve_is_an_error_not_a_panic() {
     let valid = test_usk()
         .to_unified_full_viewing_key()
-        .encode(&ChainType::Mainnet);
+        .encode(&ChainType::Mainnet)
+        .unwrap();
     let bytes = key_store_bytes(KEY_TYPE_VIEW, valid.as_bytes());
     assert!(UnifiedKeyStore::read(bytes.as_slice(), ChainType::Mainnet).is_ok());
 
-    let (network, ufvk) = Ufvk::decode(&valid).unwrap();
+    let (network, revision, ufvk) = Ufvk::decode(&valid).unwrap();
     let items = ufvk
         .items()
         .into_iter()
@@ -616,8 +620,11 @@ fn sapling_ak_off_the_curve_is_an_error_not_a_panic() {
             }
             other => other,
         })
+        .map(zcash_address::unified::Uitem::Data)
         .collect();
-    let malformed = Ufvk::try_from_items(items).unwrap().encode(&network);
+    let malformed = Ufvk::try_from_items(revision, items)
+        .unwrap()
+        .encode(&network);
     let bytes = key_store_bytes(KEY_TYPE_VIEW, malformed.as_bytes());
     assert!(UnifiedKeyStore::read(bytes.as_slice(), ChainType::Mainnet).is_err());
 }
@@ -769,7 +776,7 @@ pub fn decode_unified_address(
     if let zcash_keys::address::Address::Unified(unified_address) =
         decode_address(consensus_parameters, encoded_address)?
     {
-        Ok(unified_address)
+        Ok(*unified_address)
     } else {
         Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,

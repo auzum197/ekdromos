@@ -121,24 +121,3 @@ fn address_text(t: &Theme, address: &AddressRow, width: u16) -> Vec<Line<'static
     }
     text
 }
-
-pub fn draw_new_address(frame: &mut Frame, area: Rect, t: &Theme, orchard_only: bool) {
-    let option = |selected: bool, label: &str| {
-        Line::from(vec![
-            if selected {
-                Span::styled("> ", t.accent)
-            } else {
-                Span::raw("  ")
-            },
-            Span::styled(label.to_string(), if selected { t.title } else { t.text }),
-        ])
-    };
-    let lines = vec![
-        Line::styled("New unified address", t.title),
-        Line::styled("choose the receivers it includes", t.muted),
-        Line::from(""),
-        option(!orchard_only, "orchard and sapling"),
-        option(orchard_only, "orchard only"),
-    ];
-    frame.render_widget(Paragraph::new(lines), inset(area));
-}

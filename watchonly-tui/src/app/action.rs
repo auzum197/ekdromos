@@ -120,10 +120,7 @@ pub enum OpenSpec {
 pub enum Command {
     Open(OpenSpec),
     Refresh,
-    NewUnifiedAddress {
-        orchard: bool,
-        sapling: bool,
-    },
+    NewUnifiedAddress,
     NewTransparentAddress,
     PauseSync,
     ResumeSync,

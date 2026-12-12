@@ -205,11 +205,11 @@ impl Backend {
                 }
             }
             Command::Refresh => self.refresh().await,
-            Command::NewUnifiedAddress { orchard, sapling } => {
+            Command::NewUnifiedAddress => {
                 if let Some(lc) = self.lc.as_mut() {
                     match lc
                         .generate_unified_address(
-                            ReceiverSelection { orchard, sapling },
+                            ReceiverSelection::orchard_only(),
                             zip32::AccountId::ZERO,
                         )
                         .await

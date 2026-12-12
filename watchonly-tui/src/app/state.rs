@@ -111,9 +111,6 @@ pub enum Overlay {
         mode: DetailMode,
     },
     RescanConfirm,
-    NewUnifiedAddress {
-        orchard_only: bool,
-    },
     AddressQr,
     /// The theme list. The highlighted theme is live in `State::theme`; `original` is what Esc
     /// restores.

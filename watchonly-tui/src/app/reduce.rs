@@ -495,25 +495,6 @@ fn main_key(state: &mut State, key: Key) -> Vec<Command> {
             }
             Vec::new()
         }
-        Overlay::NewUnifiedAddress { orchard_only } => {
-            match key {
-                Key::Up | Key::Down | Key::Char('j') | Key::Char('k') => {
-                    state.overlay = Overlay::NewUnifiedAddress {
-                        orchard_only: !orchard_only,
-                    };
-                }
-                Key::Enter => {
-                    state.overlay = Overlay::None;
-                    return vec![Command::NewUnifiedAddress {
-                        orchard: true,
-                        sapling: !orchard_only,
-                    }];
-                }
-                Key::Esc => state.overlay = Overlay::None,
-                _ => {}
-            }
-            Vec::new()
-        }
         Overlay::AddressQr => {
             match key {
                 Key::Esc => state.overlay = Overlay::None,
@@ -660,16 +641,12 @@ fn new_address(state: &mut State, unified: bool) -> Vec<Command> {
     if !unified {
         return vec![Command::NewTransparentAddress];
     }
+    // A new address has no Sapling receiver, because the Sapling pool closes to deposits at NU8.
     if state.has_orchard() {
-        state.overlay = Overlay::NewUnifiedAddress {
-            orchard_only: false,
-        };
-        Vec::new()
+        vec![Command::NewUnifiedAddress]
     } else {
-        vec![Command::NewUnifiedAddress {
-            orchard: false,
-            sapling: true,
-        }]
+        state.set_notice("no new address: this wallet has no orchard key");
+        Vec::new()
     }
 }
 
@@ -862,22 +839,8 @@ mod tests {
         keys(&mut s, &[Key::Char('r')]);
         assert_eq!(s.screen, Screen::Receive);
         let cmds = keys(&mut s, &[Key::Char('n')]);
-        assert!(cmds.is_empty());
-        assert_eq!(
-            s.overlay,
-            Overlay::NewUnifiedAddress {
-                orchard_only: false
-            }
-        );
-        keys(&mut s, &[Key::Char('j')]);
-        let cmds = keys(&mut s, &[Key::Enter]);
-        assert_eq!(
-            cmds,
-            vec![Command::NewUnifiedAddress {
-                orchard: true,
-                sapling: false
-            }]
-        );
+        assert_eq!(cmds, vec![Command::NewUnifiedAddress]);
+        assert_eq!(s.overlay, Overlay::None);
         keys(&mut s, &[Key::Char('v')]);
         assert_eq!(s.receive_kind, ReceiveKind::Transparent);
         let cmds = keys(&mut s, &[Key::Char('n')]);
@@ -885,17 +848,15 @@ mod tests {
     }
 
     #[test]
-    fn sapling_only_wallet_skips_receiver_picker() {
+    fn sapling_only_wallet_derives_no_unified_address() {
         let mut s = main_state();
         s.wallet.as_mut().unwrap().has_orchard = false;
         keys(&mut s, &[Key::Char('r')]);
         let cmds = keys(&mut s, &[Key::Char('n')]);
+        assert!(cmds.is_empty());
         assert_eq!(
-            cmds,
-            vec![Command::NewUnifiedAddress {
-                orchard: false,
-                sapling: true
-            }]
+            s.notice_text(),
+            Some("no new address: this wallet has no orchard key")
         );
     }
 

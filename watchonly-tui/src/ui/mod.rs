@@ -136,9 +136,6 @@ fn draw_main(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
         Overlay::TxDetail { mode } => transactions::draw_detail(frame, body, state, t, *mode),
         Overlay::AddressQr => addresses::draw_qr(frame, body, state, t),
         Overlay::RescanConfirm => sync::draw_rescan_confirm(frame, body, state, t),
-        Overlay::NewUnifiedAddress { orchard_only } => {
-            receive::draw_new_address(frame, body, t, *orchard_only)
-        }
         Overlay::ThemePicker { original } => themes::draw(frame, body, state, t, *original),
         Overlay::None => match state.screen {
             Screen::Home => home::draw(frame, body, state, t),
@@ -242,9 +239,6 @@ fn hints(state: &State) -> Vec<(&'static str, &'static str)> {
         ],
         Overlay::AddressQr => vec![("Esc", "back"), ("y", "copy")],
         Overlay::RescanConfirm => vec![("y", "rescan"), ("n", "cancel")],
-        Overlay::NewUnifiedAddress { .. } => {
-            vec![("j k", "choose"), ("Enter", "derive"), ("Esc", "cancel")]
-        }
         Overlay::ThemePicker { .. } => {
             vec![("j k", "preview"), ("Enter", "keep"), ("Esc", "revert")]
         }

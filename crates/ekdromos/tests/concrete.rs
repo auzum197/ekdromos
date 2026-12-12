@@ -1284,7 +1284,10 @@ mod slow {
 
             let ufvk = zcash_address::unified::Encoding::encode(
         &<zcash_address::unified::Ufvk as zcash_address::unified::Encoding>::try_from_items(
-            fvks.iter().copied().cloned().collect(),
+            zcash_address::unified::Revision::R0,
+            fvks.iter().copied().cloned()
+                .map(zcash_address::unified::Uitem::Data)
+                .collect(),
         )
         .unwrap(),
         &zcash_protocol::consensus::NetworkType::Regtest,
@@ -1458,6 +1461,7 @@ mod slow {
             kind: TransactionKind::Received,
             value: recipient_initial_funds,
             fee: Some(10_000),
+            zip233_amount: 0,
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1499,6 +1503,7 @@ mod slow {
             kind: TransactionKind::Sent(SendType::Send),
             value: first_send_to_sapling,
             fee: Some(20_000),
+            zip233_amount: 0,
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1535,6 +1540,7 @@ mod slow {
             kind: TransactionKind::Sent(SendType::Send),
             value: first_send_to_transparent,
             fee: Some(15_000),
+            zip233_amount: 0,
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1613,6 +1619,7 @@ mod slow {
             kind: TransactionKind::Received,
             value: recipient_second_funding,
             fee: Some(10_000),
+            zip233_amount: 0,
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1654,6 +1661,7 @@ mod slow {
             kind: TransactionKind::Sent(SendType::Send),
             value: second_send_to_transparent,
             fee: Some(15_000),
+            zip233_amount: 0,
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1694,6 +1702,7 @@ TransactionSummary {
             kind: TransactionKind::Sent(SendType::Send),
             value: second_send_to_sapling,
             fee: Some(20_000),
+            zip233_amount: 0,
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1741,6 +1750,7 @@ TransactionSummary {
             kind: TransactionKind::Sent(SendType::Send),
             value: external_transparent_3,
             fee: Some(15_000),
+            zip233_amount: 0,
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(

@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Added
+- `wallet::summary::data::TransactionSummary::zip233_amount`: the amount a v7 transaction removes
+  from circulation. `balance_delta` subtracts it for a sent transaction.
 - `address_signature`, re-exported from `ekdromos_common`: Orchard address signatures.
   `wallet::LightWallet::address_signer`, `lightclient::LightClient::sign_spend_authority` and
   `lightclient::LightClient::sign_receive_authority` sign with the wallet keys.
@@ -31,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `moved_to` in the JSON of a transaction summary: the destination pool of a pool move, or null.
 
 ### Changed
+- `wallet::LightWallet::generate_unified_address` and `lightclient::LightClient::generate_unified_address`
+  fail with `KeyError::SaplingClosedToDeposits` for a Sapling receiver when NU8 is active at the
+  next block. The Sapling pool takes no new value from NU8 (ZIP 219). The wallet still scans and
+  spends Sapling notes.
+- A transaction summary lists the post-quantum transparent outputs of a v7 transaction in
+  `outgoing_transparent_coins`. The recipient is the `tu` address of the receiver.
 - An error reply to a submitted transaction no longer sets the transaction to `Failed`. The
   transaction gets `Transmitted` status and the send returns
   `TransmissionError::OutcomeUnknown` with the txid. Sync sets `Mempool` or `Confirmed` when it

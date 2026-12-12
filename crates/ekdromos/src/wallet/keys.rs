@@ -9,6 +9,7 @@ use pepper_sync::{
 };
 use unified::{ReceiverSelection, UnifiedAddressId};
 use zcash_keys::address::UnifiedAddress;
+use zcash_protocol::consensus::{NetworkUpgrade, Parameters as _};
 use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::DiversifierIndex;
@@ -51,11 +52,26 @@ pub enum WalletAddressRef {
 impl LightWallet {
     /// Returns a new unified address for the given `receivers` and `account_id`, adding this new unified address to
     /// the wallet.
+    ///
+    /// Fails for a Sapling receiver when NU8 is active at the next block, because the Sapling pool takes no new
+    /// value from NU8 (ZIP 219).
     pub fn generate_unified_address(
         &mut self,
         receivers: ReceiverSelection,
         account_id: zip32::AccountId,
     ) -> Result<(UnifiedAddressId, UnifiedAddress), KeyError> {
+        let next_height = self
+            .sync_state
+            .last_known_chain_height()
+            .unwrap_or(self.birthday)
+            + 1;
+        if receivers.sapling
+            && self
+                .chain_type
+                .is_nu_active(NetworkUpgrade::Nu8, next_height)
+        {
+            return Err(KeyError::SaplingClosedToDeposits);
+        }
         let key_store = self
             .unified_key_store
             .get(&account_id)
@@ -301,7 +317,7 @@ impl LightWallet {
                                         address_index,
                                     })
                                     .and_then(|unified_address| {
-                                        if *unified_address == address {
+                                        if *unified_address == *address {
                                             Some(address_index)
                                         } else {
                                             None
@@ -338,7 +354,7 @@ impl LightWallet {
                                         address_index,
                                     })
                                     .and_then(|unified_address| {
-                                        if *unified_address == address {
+                                        if *unified_address == *address {
                                             Some(address_index)
                                         } else {
                                             None

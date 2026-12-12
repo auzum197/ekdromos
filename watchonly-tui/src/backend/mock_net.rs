@@ -58,6 +58,7 @@ async fn watch_only_wallet_sees_a_payment_through_the_backend() {
             UnifiedFullViewingKey::try_from(keys)
                 .expect("seeded wallet has a full viewing key")
                 .encode(&net.chain_type())
+                .expect("the viewing key has an encoding")
         };
         let address = recipient
             .unified_addresses()

@@ -445,7 +445,8 @@ fn view(chain_type: ChainType) -> WalletFile {
     let ufvk = UnifiedSpendingKey::try_from(&spend)
         .unwrap()
         .to_unified_full_viewing_key()
-        .encode(&chain_type);
+        .encode(&chain_type)
+        .unwrap();
     let keys = UnifiedKeyStore::new_from_ufvk(chain_type, ufvk).unwrap();
     wallet(chain_type, None, BTreeMap::from([(AccountId::ZERO, keys)]))
 }

@@ -629,7 +629,8 @@ async fn assert_sealed(scenario: &str, client: &LightClient, plaintext: &[u8], e
         .to_bytes(Era::Orchard);
     let ufvk = UnifiedFullViewingKey::try_from(keys)
         .expect("spending keys give viewing keys")
-        .encode(&chain_type);
+        .encode(&chain_type)
+        .expect("the viewing key has an encoding");
     for (name, secret) in [("seed entropy", &entropy), ("spending key", &usk)] {
         assert!(
             contains(plaintext, secret),

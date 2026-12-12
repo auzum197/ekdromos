@@ -725,7 +725,10 @@ mod tests {
         let chain_type = ChainType::Mainnet;
         let spend = fresh(chain_type);
         let usk = UnifiedSpendingKey::try_from(&spend.unified_key_store[&AccountId::ZERO]).unwrap();
-        let ufvk = usk.to_unified_full_viewing_key().encode(&chain_type);
+        let ufvk = usk
+            .to_unified_full_viewing_key()
+            .encode(&chain_type)
+            .unwrap();
 
         let mut view = fresh(chain_type);
         view.mnemonic = None;

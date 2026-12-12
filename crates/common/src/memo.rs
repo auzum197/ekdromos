@@ -5,7 +5,7 @@
 
 use std::io::{self, Read, Write};
 
-use zcash_address::unified::{Address, Container, Encoding, Receiver};
+use zcash_address::unified::{Address, Container, Encoding, Receiver, Revision, Uitem};
 use zcash_encoding::{CompactSize, Vector};
 use zcash_keys::address::UnifiedAddress;
 use zcash_protocol::consensus::Parameters;
@@ -120,7 +120,7 @@ pub fn write_unified_address_to_raw_encoding<W: Write>(
     writer: W,
 ) -> io::Result<()> {
     let mainnet_encoded_ua = ua.encode(consensus_parameters);
-    let (_mainnet, address) =
+    let (_mainnet, _, address) =
         Address::decode(&mainnet_encoded_ua).expect("freshly encoded ua to decode!");
     let receivers = address.items();
     Vector::write(writer, &receivers, |mut w, receiver| {
@@ -129,6 +129,7 @@ pub fn write_unified_address_to_raw_encoding<W: Write>(
             Receiver::Sapling(data) => (2, data),
             Receiver::P2sh(data) => (1, data),
             Receiver::P2pkh(data) => (0, data),
+            Receiver::PqTransparent(pq) => (4, pq.as_bytes()),
             Receiver::Unknown { typecode, data } => (*typecode, data.as_slice()),
         };
         CompactSize::write(&mut w, typecode as usize)?;
@@ -148,7 +149,8 @@ pub fn read_unified_address_from_raw_encoding<R: Read>(reader: R) -> io::Result<
         r.read_exact(&mut receiver_bytes)?;
         decode_receiver(typecode, receiver_bytes)
     })?;
-    let address = Address::try_from_items(receivers)
+    let items = receivers.into_iter().map(Uitem::Data).collect();
+    let address = Address::try_from_items(Revision::R0, items)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     UnifiedAddress::try_from(address).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
@@ -221,7 +223,7 @@ mod tests {
         };
         let mut serialized_ua = Vec::new();
         write_unified_address_to_raw_encoding(&MAIN_NETWORK, &ua, &mut serialized_ua).unwrap();
-        (ua, serialized_ua)
+        (*ua, serialized_ua)
     }
     #[test]
     fn parse_ekdromos_memo_version_n() {

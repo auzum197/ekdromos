@@ -574,16 +574,21 @@ impl WalletTransaction {
     /// Returns the total value sent to receivers, excluding value sent to the wallet's own addresses.
     #[must_use]
     pub fn total_value_sent(&self) -> u64 {
-        let transparent_value_sent = self
-            .transaction
-            .transparent_bundle()
-            .map_or(0, |bundle| {
-                bundle
-                    .vout
-                    .iter()
-                    .map(|output| output.value().into_u64())
-                    .sum()
-            })
+        let legacy_output_value: u64 = self.transaction.transparent_bundle().map_or(0, |bundle| {
+            bundle
+                .vout
+                .iter()
+                .map(|output| output.value().into_u64())
+                .sum()
+        });
+        // The wallet tracks no post-quantum coins, so each post-quantum output counts as sent.
+        let pq_output_value: u64 = self.transaction.pq_parts().map_or(0, |pq| {
+            pq.outputs()
+                .iter()
+                .map(|output| output.value().into_u64())
+                .sum()
+        });
+        let transparent_value_sent = (legacy_output_value + pq_output_value)
             .saturating_sub(self.total_output_value::<TransparentCoin>());
 
         let sapling_value_sent =
@@ -594,6 +599,15 @@ impl WalletTransaction {
             self.total_external_outgoing_note_value::<OutgoingIronwoodNote, IronwoodNote>();
 
         transparent_value_sent + sapling_value_sent + orchard_value_sent + ironwood_value_sent
+    }
+
+    /// Returns the ZIP 233 amount, which a v7 transaction removes from circulation. It is
+    /// not part of the fee.
+    #[must_use]
+    pub fn zip233_amount(&self) -> u64 {
+        self.transaction.v7_fields().map_or(0, |fields| {
+            i64::from(fields.value_deltas.nsm).unsigned_abs()
+        })
     }
 
     /// Returns total sum of all output values.
@@ -1559,7 +1573,67 @@ impl Default for ShardTrees {
 
 #[cfg(test)]
 mod tests {
-    use super::{Memo, decode_memo_relaxed};
+    use zcash_primitives::transaction::{
+        TransactionData,
+        v7::{PqParts, PqTxOut, V7Fields},
+    };
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        value::{ZatBalance, Zatoshis},
+    };
+    use zcash_transparent::pq::ParameterSet;
+
+    use super::{ConfirmationStatus, Memo, TxId, WalletTransaction, decode_memo_relaxed};
+
+    #[test]
+    fn v7_sent_value_has_pq_outputs_and_not_the_zip233_amount() {
+        let mut fields = V7Fields::default();
+        fields.value_deltas.transparent = ZatBalance::const_from_i64(1_500);
+        fields.value_deltas.fee = ZatBalance::const_from_i64(-200);
+        fields.value_deltas.nsm = ZatBalance::const_from_i64(-300);
+        let pq_output = PqTxOut::new(
+            Zatoshis::const_from_u64(1_000),
+            ParameterSet::Bonsai,
+            [7; 32],
+        );
+        let transaction = TransactionData::from_parts_v7_with_pq(
+            BranchId::Nu8,
+            0,
+            BlockHeight::from_u32(0),
+            None,
+            None,
+            None,
+            None,
+            fields,
+            Some(PqParts::from_parts(vec![], vec![pq_output])),
+        )
+        .unwrap()
+        .freeze()
+        .unwrap();
+        let wallet_transaction = WalletTransaction {
+            txid: TxId::from_bytes([1; 32]),
+            status: ConfirmationStatus::Mempool(BlockHeight::from_u32(1)),
+            transaction,
+            datetime: 0,
+            transparent_coins: Vec::new(),
+            sapling_notes: Vec::new(),
+            orchard_notes: Vec::new(),
+            ironwood_notes: Vec::new(),
+            outgoing_sapling_notes: Vec::new(),
+            outgoing_orchard_notes: Vec::new(),
+            outgoing_ironwood_notes: Vec::new(),
+        };
+
+        assert_eq!(wallet_transaction.total_value_sent(), 1_000);
+        assert_eq!(wallet_transaction.zip233_amount(), 300);
+        assert_eq!(
+            wallet_transaction
+                .transaction()
+                .fee_paid(|_| Ok::<_, zcash_protocol::value::BalanceError>(None))
+                .unwrap(),
+            Some(Zatoshis::const_from_u64(200))
+        );
+    }
 
     fn memo_field(leading: u8, body: u8) -> [u8; 512] {
         let mut bytes = [body; 512];

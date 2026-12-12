@@ -542,9 +542,11 @@ mod tests {
             store::{FileStore, MemoryStore, WalletStore},
         },
         testutils::default_test_wallet_settings,
-        wallet::keys::unified::ReceiverSelection,
+        wallet::{error::KeyError, keys::unified::ReceiverSelection},
     };
+    use ekdromos_common::chain::LocalNetwork;
     use tempfile::TempDir;
+    use zcash_protocol::consensus::BlockHeight;
 
     struct WriteOnce(MemoryStore);
 
@@ -587,6 +589,43 @@ mod tests {
             .await
             .unwrap();
         lc.flush().await.unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn new_address_has_no_sapling_receiver_from_nu8() {
+        let nu8_network = LocalNetwork {
+            nu7: Some(BlockHeight::from_u32(1)),
+            nu8: Some(BlockHeight::from_u32(1)),
+            ..REGTEST_NETWORK
+        };
+        let mut lc = LightClient::create(
+            MemoryStore::default(),
+            ChainType::Regtest(nu8_network),
+            DEFAULT_INDEXER_URI.parse().unwrap(),
+            WalletConfig::MnemonicPhrase {
+                mnemonic_phrase: CHIMNEY_BETTER_SEED.to_string(),
+                no_of_accounts: 1.try_into().unwrap(),
+                birthday: Birthday::Height(1),
+                wallet_settings: default_test_wallet_settings(),
+            },
+            Encryption::None,
+        )
+        .await
+        .unwrap();
+
+        for receivers in [
+            ReceiverSelection::all_shielded(),
+            ReceiverSelection::sapling_only(),
+        ] {
+            assert!(matches!(
+                lc.generate_unified_address(receivers, zip32::AccountId::ZERO)
+                    .await,
+                Err(KeyError::SaplingClosedToDeposits)
+            ));
+        }
+        lc.generate_unified_address(ReceiverSelection::orchard_only(), zip32::AccountId::ZERO)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

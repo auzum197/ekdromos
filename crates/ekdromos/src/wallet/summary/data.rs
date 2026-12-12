@@ -130,6 +130,8 @@ pub struct TransactionSummary {
     pub kind: TransactionKind,
     pub value: u64,
     pub fee: Option<u64>,
+    /// The ZIP 233 amount, which the transaction removes from circulation.
+    pub zip233_amount: u64,
     pub zec_price: Option<f32>,
     pub ironwood_notes: Vec<BasicNoteSummary>,
     pub orchard_notes: Vec<BasicNoteSummary>,
@@ -145,12 +147,12 @@ impl TransactionSummary {
     #[must_use]
     pub fn balance_delta(&self) -> Option<i64> {
         match self.kind {
-            TransactionKind::Sent(SendType::Send) => {
-                self.fee.map(|fee| -((self.value + fee) as i64))
-            }
+            TransactionKind::Sent(SendType::Send) => self
+                .fee
+                .map(|fee| -((self.value + fee + self.zip233_amount) as i64)),
             TransactionKind::Sent(
                 SendType::Shield | SendType::SendToSelf | SendType::PoolMove { .. },
-            ) => self.fee.map(|fee| -(fee as i64)),
+            ) => self.fee.map(|fee| -((fee + self.zip233_amount) as i64)),
             TransactionKind::Received => Some(self.value as i64),
         }
     }

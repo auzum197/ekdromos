@@ -485,7 +485,6 @@ fn overlays_render() {
             mode: DetailMode::WalletEvents,
         },
         Overlay::RescanConfirm,
-        Overlay::NewUnifiedAddress { orchard_only: true },
         Overlay::AddressQr,
         Overlay::ThemePicker { original: 0 },
     ] {
@@ -507,7 +506,6 @@ fn overlays_render() {
             }
             Overlay::TxDetail { .. } => assert!(out.contains("Wallet events")),
             Overlay::RescanConfirm => assert!(out.contains("block 2,500,000")),
-            Overlay::NewUnifiedAddress { .. } => assert!(out.contains("> orchard only")),
             Overlay::AddressQr => assert!(out.contains("Unified address")),
             Overlay::ThemePicker { .. } => {
                 for def in THEMES {
@@ -714,9 +712,6 @@ fn every_view(s: &mut State) -> Vec<String> {
                 mode: DetailMode::WalletEvents,
             },
             Overlay::RescanConfirm,
-            Overlay::NewUnifiedAddress {
-                orchard_only: false,
-            },
             Overlay::AddressQr,
             Overlay::ThemePicker { original: 0 },
         ] {

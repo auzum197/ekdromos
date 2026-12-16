@@ -68,6 +68,7 @@ async fn reload_wallet_from_file() {
 
     assert_eq!(loaded_wallet.unified_addresses.len(), 1);
     for addr in loaded_wallet.unified_addresses.values() {
+        let addr = addr.address();
         assert!(addr.orchard().is_some());
         assert!(addr.sapling().is_none());
         assert!(addr.transparent().is_none());
@@ -218,7 +219,7 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
 
     use crate::wallet::{
         disk::WalletFile,
-        keys::unified::{ReceiverSelection, UnifiedAddressId},
+        keys::unified::{ReceiverSelection, Revision, UnifiedAddressId, UnifiedAddressSpec},
     };
 
     let chain_type = ChainType::Testnet;
@@ -249,9 +250,13 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
         account_id: zip32::AccountId::ZERO,
         address_index,
     };
+    let spec = |receivers| UnifiedAddressSpec {
+        receivers,
+        revision: Revision::R0,
+    };
     file.unified_addresses = BTreeMap::from([
-        (id(without_sapling), ReceiverSelection::sapling_only()),
-        (id(with_sapling), ReceiverSelection::orchard_only()),
+        (id(without_sapling), spec(ReceiverSelection::sapling_only())),
+        (id(with_sapling), spec(ReceiverSelection::orchard_only())),
     ]);
 
     let wallet = LightWallet::from_file(file).unwrap();
@@ -260,6 +265,54 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
         [&id(with_sapling)]
     );
     let address = &wallet.unified_addresses[&id(with_sapling)];
-    assert!(address.has_orchard());
-    assert!(address.has_sapling());
+    assert!(address.address().has_orchard());
+    assert!(address.address().has_sapling());
+    assert_eq!(address.revision(), Revision::R0);
+}
+
+/// A wallet of a Pendrake release stores no revision. Its addresses keep the `u1` form that the
+/// release gave, next to new addresses in the form they are generated in.
+#[test]
+fn each_address_keeps_the_revision_it_was_generated_at() {
+    use crate::wallet::keys::unified::{ReceiverSelection, Revision, WalletUnifiedAddress};
+
+    let chain_type = ChainType::Mainnet;
+    let released = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../persistence/tests/wallet_file/data/pendrake-v0.0.2/addresses-settings-mainnet.dat"
+    ))
+    .unwrap();
+    let mut wallet = LightWallet::read(released.as_slice(), chain_type).unwrap();
+    let released_ids: Vec<_> = wallet.unified_addresses.keys().copied().collect();
+    assert!(!released_ids.is_empty());
+    for address in wallet.unified_addresses.values() {
+        assert_eq!(address.revision(), Revision::R0);
+        assert!(address.encode(&chain_type).starts_with("u1"));
+    }
+
+    let mut generate = |revision| {
+        wallet
+            .generate_unified_address(
+                ReceiverSelection::orchard_only(),
+                revision,
+                zip32::AccountId::ZERO,
+            )
+            .unwrap()
+    };
+    let generated = [generate(Revision::R0), generate(Revision::R2)];
+
+    let mut saved = Vec::new();
+    wallet.write(&mut saved, &chain_type).unwrap();
+    let reloaded = LightWallet::read(saved.as_slice(), chain_type).unwrap();
+    assert_eq!(reloaded.unified_addresses, wallet.unified_addresses);
+    for id in released_ids {
+        assert_eq!(reloaded.unified_addresses[&id].revision(), Revision::R0);
+    }
+    let forms = generated.map(|(id, address)| {
+        let stored: &WalletUnifiedAddress = &reloaded.unified_addresses[&id];
+        assert_eq!(*stored, address);
+        stored.encode(&chain_type)
+    });
+    assert!(forms[0].starts_with("u1"));
+    assert!(forms[1].starts_with("zu1"));
 }

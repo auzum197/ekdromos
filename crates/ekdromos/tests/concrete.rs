@@ -136,7 +136,9 @@ mod fast {
             default_test_wallet_settings,
             lightclient::{from_inputs, get_base_address},
         },
-        wallet::keys::unified::{ReceiverSelection, UnifiedAddressId},
+        wallet::keys::unified::{
+            DEFAULT_ADDRESS_REVISION, ReceiverSelection, Revision, UnifiedAddressId,
+        },
     };
     use ekdromos_common::status::ConfirmationStatus;
     use pepper_sync::{
@@ -178,21 +180,34 @@ mod fast {
 
         // create a range of UAs to be discovered when recipient is reset
         let (orchard_only_id, orchard_only_addr) = recipient
-            .generate_unified_address(ReceiverSelection::orchard_only(), zip32::AccountId::ZERO)
+            .generate_unified_address(
+                ReceiverSelection::orchard_only(),
+                DEFAULT_ADDRESS_REVISION,
+                zip32::AccountId::ZERO,
+            )
             .await
             .map(|(id, ua)| (id, ua.encode(&network)))
             .unwrap();
         let (sapling_only_id, sapling_only_addr) = recipient
-            .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+            .generate_unified_address(
+                ReceiverSelection::sapling_only(),
+                DEFAULT_ADDRESS_REVISION,
+                zip32::AccountId::ZERO,
+            )
             .await
             .map(|(id, ua)| (id, ua.encode(&network)))
             .unwrap();
         let (all_shielded_id, all_shielded_addr) = recipient
-            .generate_unified_address(ReceiverSelection::all_shielded(), zip32::AccountId::ZERO)
+            .generate_unified_address(
+                ReceiverSelection::all_shielded(),
+                DEFAULT_ADDRESS_REVISION,
+                zip32::AccountId::ZERO,
+            )
             .await
             .unwrap();
         let all_shielded_encoded = all_shielded_addr.encode(&network);
         let all_shielded_sapling_addr = all_shielded_addr
+            .address()
             .sapling()
             .map(|addr| encode_payment_address_p(&network, addr))
             .unwrap();
@@ -415,11 +430,19 @@ mod fast {
         // Addresses: alice, bob, charlie
         let alice = get_base_address(&recipient, PoolType::ORCHARD).await;
         let (_, bob) = faucet
-            .generate_unified_address(ReceiverSelection::all_shielded(), zip32::AccountId::ZERO)
+            .generate_unified_address(
+                ReceiverSelection::all_shielded(),
+                DEFAULT_ADDRESS_REVISION,
+                zip32::AccountId::ZERO,
+            )
             .await
             .unwrap();
         let (_, charlie) = faucet
-            .generate_unified_address(ReceiverSelection::all_shielded(), zip32::AccountId::ZERO)
+            .generate_unified_address(
+                ReceiverSelection::all_shielded(),
+                DEFAULT_ADDRESS_REVISION,
+                zip32::AccountId::ZERO,
+            )
             .await
             .unwrap();
 
@@ -770,11 +793,19 @@ mod fast {
     async fn diversified_addresses_receive_funds_in_best_pool() {
         let (local_net, mut faucet, mut recipient) = scenarios::faucet_recipient_default().await;
         recipient
-            .generate_unified_address(ReceiverSelection::orchard_only(), zip32::AccountId::ZERO)
+            .generate_unified_address(
+                ReceiverSelection::orchard_only(),
+                DEFAULT_ADDRESS_REVISION,
+                zip32::AccountId::ZERO,
+            )
             .await
             .unwrap();
         recipient
-            .generate_unified_address(ReceiverSelection::all_shielded(), zip32::AccountId::ZERO)
+            .generate_unified_address(
+                ReceiverSelection::all_shielded(),
+                DEFAULT_ADDRESS_REVISION,
+                zip32::AccountId::ZERO,
+            )
             .await
             .unwrap();
         let addresses: Vec<String> = recipient
@@ -835,7 +866,11 @@ mod fast {
             .await;
         let network = recipient.chain_type();
         let (new_address_id, new_address) = recipient
-            .generate_unified_address(ReceiverSelection::all_shielded(), zip32::AccountId::ZERO)
+            .generate_unified_address(
+                ReceiverSelection::all_shielded(),
+                Revision::R0,
+                zip32::AccountId::ZERO,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -845,9 +880,9 @@ mod fast {
                 address_index: 5
             }
         );
-        assert!(new_address.has_orchard());
-        assert!(new_address.has_sapling());
-        assert!(!new_address.has_transparent());
+        assert!(new_address.address().has_orchard());
+        assert!(new_address.address().has_sapling());
+        assert!(!new_address.address().has_transparent());
         assert_eq!(
             new_address.encode(&network),
             "\
@@ -856,7 +891,11 @@ s8ldntck2ku9huggr2wnmfj4uv75lwk3tlwkppqmq0n59d6t33ryla5eaply7dwu45"
         );
 
         let (sapling_address_id, sapling_address) = recipient
-            .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+            .generate_unified_address(
+                ReceiverSelection::sapling_only(),
+                Revision::R0,
+                zip32::AccountId::ZERO,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -866,9 +905,9 @@ s8ldntck2ku9huggr2wnmfj4uv75lwk3tlwkppqmq0n59d6t33ryla5eaply7dwu45"
                 address_index: 6
             }
         );
-        assert!(!sapling_address.has_orchard());
-        assert!(sapling_address.has_sapling());
-        assert!(!sapling_address.has_transparent());
+        assert!(!sapling_address.address().has_orchard());
+        assert!(sapling_address.address().has_sapling());
+        assert!(!sapling_address.address().has_transparent());
         assert_eq!(
             sapling_address.encode(&network),
             "\
@@ -2115,6 +2154,7 @@ TransactionSummary {
                     .into(),
                 )
                 .unwrap()
+                .address()
                 .sapling()
                 .unwrap();
             let transactions = &recipient.wallet().read().await.wallet_transactions;
@@ -2230,6 +2270,7 @@ TransactionSummary {
                     .into(),
                 )
                 .unwrap()
+                .address()
                 .sapling()
                 .copied()
                 .unwrap();

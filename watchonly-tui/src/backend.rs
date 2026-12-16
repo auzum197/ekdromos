@@ -14,7 +14,8 @@ use ekdromos::lightclient::{Encryption, LightClient, Unlock};
 use ekdromos::wallet::WalletSettings;
 use ekdromos::wallet::encryption::{Argon2Params, EncryptionConfig};
 use ekdromos::wallet::keys::unified::{
-    ReceiverSelection, Revision, WalletUnifiedAddressId, default_encoding, encode_unified_address,
+    DEFAULT_ADDRESS_REVISION, ReceiverSelection, Revision, WalletUnifiedAddressId,
+    default_encoding, encode_unified_address,
 };
 use ekdromos::wallet::output::SpendStatus;
 use ekdromos::wallet::summary::data::{
@@ -211,6 +212,7 @@ impl Backend {
                     match lc
                         .generate_unified_address(
                             ReceiverSelection::orchard_only(),
+                            DEFAULT_ADDRESS_REVISION,
                             zip32::AccountId::ZERO,
                         )
                         .await
@@ -690,8 +692,13 @@ async fn load(lc: &LightClient) -> Result<WalletData, String> {
     let received = lc.received_totals().await;
     let mut addresses = Vec::new();
     for (id, unified_address) in lc.unified_addresses().await {
-        let address = default_encoding(&chain_type, &unified_address);
-        let revision_0 = encode_unified_address(&chain_type, &unified_address, Revision::R0).ok();
+        let address = unified_address.encode(&chain_type);
+        let other_revision = match unified_address.revision() {
+            Revision::R0 => Revision::R2,
+            Revision::R2 => Revision::R0,
+        };
+        let unified_address = unified_address.address();
+        let other_form = encode_unified_address(&chain_type, unified_address, other_revision).ok();
         let total = received.unified.get(&id).copied();
         let (kind, index) = match id {
             WalletUnifiedAddressId::Shielded(id) => (
@@ -714,7 +721,7 @@ async fn load(lc: &LightClient) -> Result<WalletData, String> {
             kind,
             index,
             address,
-            revision_0,
+            other_form,
             received: total.unwrap_or(0),
         });
     }
@@ -733,7 +740,7 @@ async fn load(lc: &LightClient) -> Result<WalletData, String> {
             index: id.address_index().index(),
             received: received.transparent.get(&id).copied().unwrap_or(0),
             address,
-            revision_0: None,
+            other_form: None,
         });
     }
 

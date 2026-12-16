@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DEFAULT_ADDRESS_REVISION`,
   re-exported from `ekdromos_common`. Revision 2 of ZIP 316 gives a `zu` or `tu` address. It is
   the default. Revision 0 gives a `u` address, for a sender without support for Revision 2.
+- `wallet::keys::unified::WalletUnifiedAddress`: a unified address with the revision that it was
+  generated at. `encode` uses that revision. To show the address at another revision, give
+  `address` to `encode_unified_address`.
+- `wallet::keys::unified::UnifiedAddressSpec`, re-exported from `ekdromos_common`.
 - `LightWallet::pq_receive_address` and `LightClient::pq_receive_address`: the `tu` address for
   post-quantum payments, and whether it has a payment. It is available from NU8. ZIP 333 permits
   only the address at key index 0. The app must tell the user that payments to it are publicly
@@ -57,13 +61,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `LightWallet::unified_addresses` and `LightClient::unified_addresses` include the post-quantum
   `tu` addresses from NU8. The key is a `wallet::keys::unified::WalletUnifiedAddressId`, formerly a
-  `UnifiedAddressId`, and `LightWallet` returns the map by value.
+  `UnifiedAddressId`, and `LightWallet` returns the map by value. The value is a
+  `WalletUnifiedAddress`, formerly a `UnifiedAddress`.
 - `wallet::LightWallet::generate_unified_address` and `lightclient::LightClient::generate_unified_address`
-  fail with `KeyError::SaplingClosedToDeposits` for a Sapling receiver when NU8 is active at the
+  take the `Revision` of the address, which the wallet file keeps, and return a
+  `WalletUnifiedAddress`. They fail with `KeyError::SaplingClosedToDeposits` for a Sapling receiver when NU8 is active at the
   next block. The Sapling pool takes no new value from NU8 (ZIP 219). The wallet still scans and
   spends Sapling notes.
-- The wallet file layout is version 42, which appends the post-quantum receivers and coins. Layout
-  41 is still read. Earlier releases cannot read layout 42.
+- The wallet file layout is version 43. Version 42 appends the post-quantum receivers and coins, and
+  version 43 adds the revision of each unified address. Layouts 41 and 42 are still read, and their
+  addresses get Revision 0. Earlier releases cannot read layout 43.
 - A transaction summary lists the post-quantum transparent outputs of a v7 transaction. Those that
   pay the wallet are in `pq_coins`, as `BasicPqCoinSummary` with the key that the coin pays. The
   others are in `outgoing_pq_coins`, as `OutgoingPqCoinSummary` with the `PqReceiver`.

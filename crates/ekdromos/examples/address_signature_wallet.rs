@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let unified_addresses = wallet.unified_addresses();
     let unified = unified_addresses.values().next().ok_or("no address")?;
-    let address = unified.orchard().ok_or("no Orchard receiver")?;
+    let address = unified.address().orchard().ok_or("no Orchard receiver")?;
     let message = b"I control this address";
 
     let signer = wallet.address_signer(address)?;

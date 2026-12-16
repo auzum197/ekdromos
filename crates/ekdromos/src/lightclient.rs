@@ -6,7 +6,6 @@ use tokio::{
 };
 
 use bip0039::Mnemonic;
-use zcash_keys::address::UnifiedAddress;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
 use zcash_transparent::address::TransparentAddress;
@@ -30,7 +29,10 @@ use crate::{
         balance::AccountBalance,
         encryption::{self, EncryptionConfig, WalletEncryptionError},
         error::{BalanceError, KeyError, SummaryError, WalletError},
-        keys::unified::{ReceiverSelection, UnifiedAddressId, WalletUnifiedAddressId},
+        keys::unified::{
+            ReceiverSelection, Revision, UnifiedAddressId, WalletUnifiedAddress,
+            WalletUnifiedAddressId,
+        },
         summary::data::{
             ReceivedTotals, TransactionSummaries, TransactionSummary, WalletEvents,
             finsight::{TotalMemoBytesToAddress, TotalSendsToAddress, TotalValueToAddress},
@@ -381,12 +383,13 @@ impl LightClient {
     pub async fn generate_unified_address(
         &mut self,
         receivers: ReceiverSelection,
+        revision: Revision,
         account_id: zip32::AccountId,
-    ) -> Result<(UnifiedAddressId, UnifiedAddress), KeyError> {
+    ) -> Result<(UnifiedAddressId, WalletUnifiedAddress), KeyError> {
         self.wallet()
             .write()
             .await
-            .generate_unified_address(receivers, account_id)
+            .generate_unified_address(receivers, revision, account_id)
     }
 
     /// Wrapper for [`crate::wallet::LightWallet::generate_transparent_address`].
@@ -429,7 +432,9 @@ impl LightClient {
     }
 
     /// Wrapper for [`crate::wallet::LightWallet::unified_addresses`].
-    pub async fn unified_addresses(&self) -> BTreeMap<WalletUnifiedAddressId, UnifiedAddress> {
+    pub async fn unified_addresses(
+        &self,
+    ) -> BTreeMap<WalletUnifiedAddressId, WalletUnifiedAddress> {
         self.wallet().read().await.unified_addresses()
     }
 
@@ -584,7 +589,10 @@ mod tests {
             store::{FileStore, MemoryStore, WalletStore},
         },
         testutils::default_test_wallet_settings,
-        wallet::{error::KeyError, keys::unified::ReceiverSelection},
+        wallet::{
+            error::KeyError,
+            keys::unified::{DEFAULT_ADDRESS_REVISION, ReceiverSelection},
+        },
     };
     use ekdromos_common::chain::LocalNetwork;
     use tempfile::TempDir;
@@ -627,9 +635,13 @@ mod tests {
         .unwrap();
         lc.flush().await.unwrap();
 
-        lc.generate_unified_address(ReceiverSelection::all_shielded(), zip32::AccountId::ZERO)
-            .await
-            .unwrap();
+        lc.generate_unified_address(
+            ReceiverSelection::all_shielded(),
+            DEFAULT_ADDRESS_REVISION,
+            zip32::AccountId::ZERO,
+        )
+        .await
+        .unwrap();
         lc.flush().await.unwrap_err();
     }
 
@@ -660,14 +672,22 @@ mod tests {
             ReceiverSelection::sapling_only(),
         ] {
             assert!(matches!(
-                lc.generate_unified_address(receivers, zip32::AccountId::ZERO)
-                    .await,
+                lc.generate_unified_address(
+                    receivers,
+                    DEFAULT_ADDRESS_REVISION,
+                    zip32::AccountId::ZERO
+                )
+                .await,
                 Err(KeyError::SaplingClosedToDeposits)
             ));
         }
-        lc.generate_unified_address(ReceiverSelection::orchard_only(), zip32::AccountId::ZERO)
-            .await
-            .unwrap();
+        lc.generate_unified_address(
+            ReceiverSelection::orchard_only(),
+            DEFAULT_ADDRESS_REVISION,
+            zip32::AccountId::ZERO,
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -765,7 +785,7 @@ mod tests {
         );
         let unified_addresses = lc.unified_addresses().await;
         assert_eq!(
-            "uregtest15en5x5cnsc7ye3wfy0prnh3ut34ns9w40htunlh9htfl6k5p004ja5gprxfz8fygjeax07a8489wzjk8gsx65thcp6d3ku8umgaka6f0",
+            "zuregtest19k4vqlvv7fw4e9w4ddry63euas69cucfghrwxx655gdyp8tyg7vvppec00a4xjr9kdvtmksy0vesu7hjtkaj69wk0yu2m2wywql6k6sp",
             unified_addresses
                 .values()
                 .next()

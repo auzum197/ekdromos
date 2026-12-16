@@ -40,7 +40,7 @@ use ekdromos::testutils::mock_indexer::{
     CoinbaseRecipient, MockNet, shielded_coinbase_transaction,
 };
 use ekdromos::testutils::synthetic_wallet::SyntheticWalletBuilder;
-use ekdromos::wallet::keys::unified::ReceiverSelection;
+use ekdromos::wallet::keys::unified::{DEFAULT_ADDRESS_REVISION, ReceiverSelection};
 use lightwallet_grpc_client::GrpcIndexer;
 use pepper_sync::config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery};
 use pepper_sync::events::{SequencedSyncEvent, SyncEvent};
@@ -353,12 +353,16 @@ struct Addresses {
 fn addresses(seed: &str) -> Addresses {
     let mut wallet = SyntheticWalletBuilder::new(seed).build();
     let (_, sapling_only) = wallet
-        .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+        .generate_unified_address(
+            ReceiverSelection::sapling_only(),
+            DEFAULT_ADDRESS_REVISION,
+            zip32::AccountId::ZERO,
+        )
         .expect("a sapling address derives");
     let orchard = *wallet
         .unified_addresses()
         .values()
-        .find_map(|address| address.orchard())
+        .find_map(|address| address.address().orchard())
         .expect("the first unified address has an orchard receiver");
     let transparent = wallet
         .transparent_addresses()
@@ -368,6 +372,7 @@ fn addresses(seed: &str) -> Addresses {
         .clone();
     Addresses {
         sapling: *sapling_only
+            .address()
             .sapling()
             .expect("a sapling-only address has a sapling receiver"),
         orchard,

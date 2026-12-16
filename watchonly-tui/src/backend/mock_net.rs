@@ -63,7 +63,7 @@ async fn watch_only_wallet_sees_a_payment_through_the_backend() {
             .unified_addresses()
             .await
             .into_values()
-            .find(|address| address.has_orchard())
+            .find(|address| address.address().has_orchard())
             .map(|address| address.encode(&recipient.chain_type()))
             .expect("recipient has an orchard-capable address");
         (ufvk, address)
@@ -141,7 +141,7 @@ async fn watch_only_wallet_sees_a_payment_through_the_backend() {
         state
             .addresses
             .iter()
-            .any(|a| a.revision_0.as_ref() == Some(&address) && a.received == PAYMENT),
+            .any(|a| a.address == address && a.received == PAYMENT),
         "the paid address shows what it received"
     );
     assert!(

@@ -545,7 +545,7 @@ impl WalletRead for LightWallet {
             .filter(|(address_id, _)| address_id.account_id == account)
             .filter_map(|(address_id, address)| {
                 AddressInfo::from_parts(
-                    Address::Unified(Box::new(address.clone())),
+                    Address::Unified(Box::new(address.address().clone())),
                     AddressSource::Derived {
                         diversifier_index: DiversifierIndex::from(address_id.address_index),
                         transparent_key_scope: None,

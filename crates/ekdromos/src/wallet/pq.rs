@@ -16,7 +16,7 @@ use zip32::AccountId;
 
 use super::{
     LightWallet,
-    keys::unified::WalletUnifiedAddressId,
+    keys::unified::{Revision, WalletUnifiedAddress, WalletUnifiedAddressId},
     output::SpendStatus,
     summary::data::{BasicPqCoinSummary, OutgoingPqCoinSummary, PqCoinSummary},
 };
@@ -161,7 +161,7 @@ impl LightWallet {
     /// The addresses of the watched receivers. There are none before NU8.
     pub(super) fn pq_addresses(
         &self,
-    ) -> impl Iterator<Item = (WalletUnifiedAddressId, UnifiedAddress)> {
+    ) -> impl Iterator<Item = (WalletUnifiedAddressId, WalletUnifiedAddress)> {
         self.pq_ledger
             .receivers()
             .iter()
@@ -174,7 +174,8 @@ impl LightWallet {
                     };
                     (
                         WalletUnifiedAddressId::PqTransparent(key_id),
-                        receiver.address(),
+                        // Revision 0 has no post-quantum receiver.
+                        WalletUnifiedAddress::new(receiver.address(), Revision::R2),
                     )
                 })
             })

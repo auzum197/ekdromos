@@ -13,7 +13,10 @@ use zip32::AccountId;
 
 use ekdromos_common::chain::ChainType;
 use ekdromos_common::keys::TransparentAddressId;
-use ekdromos_common::keys::{TransparentScope, UnifiedAddressId, UnifiedKeyStore};
+use ekdromos_common::keys::{
+    DEFAULT_ADDRESS_REVISION, TransparentScope, UnifiedAddressId, UnifiedAddressSpec,
+    UnifiedKeyStore,
+};
 use ekdromos_common::pq::PqLedger;
 use ekdromos_common::price::PriceList;
 use ekdromos_common::sync::SyncState;
@@ -73,7 +76,10 @@ pub fn fresh(chain_type: ChainType, seed: u8) -> WalletFile {
             account_id: AccountId::ZERO,
             address_index: 0,
         },
-        keys.default_receivers().unwrap(),
+        UnifiedAddressSpec {
+            receivers: keys.default_receivers().unwrap(),
+            revision: DEFAULT_ADDRESS_REVISION,
+        },
     );
     let transparent_addresses = BTreeSet::from([TransparentAddressId::new(
         AccountId::ZERO,

@@ -11,15 +11,15 @@ macro_rules! get_base_address_macro {
             "unified" => {
                 let addresses = $client.unified_addresses().await;
                 let address = addresses.values().next().unwrap();
-                assert!(address.has_orchard());
-                address.encode(&$client.chain_type())
+                assert!(address.address().has_orchard());
+                address.address().encode(&$client.chain_type())
             }
             "sapling" => {
                 let addresses = $client.unified_addresses().await;
                 let address = addresses.values().nth(1).unwrap();
-                assert!(!address.has_orchard());
-                assert!(address.has_sapling());
-                address.encode(&$client.chain_type())
+                assert!(!address.address().has_orchard());
+                assert!(address.address().has_sapling());
+                address.address().encode(&$client.chain_type())
             }
             "transparent" => $client
                 .transparent_addresses()

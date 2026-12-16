@@ -41,7 +41,8 @@ use ekdromos_common::config::{
 use ekdromos_common::keys::KeyId;
 use ekdromos_common::keys::TransparentAddressId;
 use ekdromos_common::keys::{
-    ReceiverSelection, TransparentScope, UnifiedAddressId, UnifiedKeyStore,
+    ReceiverSelection, Revision, TransparentScope, UnifiedAddressId, UnifiedAddressSpec,
+    UnifiedKeyStore,
 };
 use ekdromos_common::price::{Price, PriceList};
 use ekdromos_common::serialization::ReadableWriteable;
@@ -110,31 +111,38 @@ fn a_different_chain(chain_type: ChainType) -> ChainType {
     }
 }
 
-fn receiver_selection_strategy() -> impl Strategy<Value = ReceiverSelection> {
-    (any::<bool>(), any::<bool>())
-        .prop_map(|(orchard, sapling)| ReceiverSelection { orchard, sapling })
+fn unified_address_spec_strategy() -> impl Strategy<Value = UnifiedAddressSpec> {
+    (
+        any::<bool>(),
+        any::<bool>(),
+        prop_oneof![Just(Revision::R0), Just(Revision::R2)],
+    )
+        .prop_map(|(orchard, sapling, revision)| UnifiedAddressSpec {
+            receivers: ReceiverSelection { orchard, sapling },
+            revision,
+        })
 }
 
 fn unified_addresses_strategy()
--> impl Strategy<Value = BTreeMap<UnifiedAddressId, ReceiverSelection>> {
+-> impl Strategy<Value = BTreeMap<UnifiedAddressId, UnifiedAddressSpec>> {
     prop::collection::vec(
         (
             Just(AccountId::ZERO),
             any::<u32>(),
-            receiver_selection_strategy(),
+            unified_address_spec_strategy(),
         ),
         0..8,
     )
     .prop_map(|entries| {
         entries
             .into_iter()
-            .map(|(account_id, address_index, receivers)| {
+            .map(|(account_id, address_index, spec)| {
                 (
                     UnifiedAddressId {
                         account_id,
                         address_index,
                     },
-                    receivers,
+                    spec,
                 )
             })
             .collect()

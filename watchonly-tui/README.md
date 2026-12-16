@@ -17,8 +17,9 @@ The screens are Home, Transactions, Receive, Addresses, and Sync. Each opens wit
 letter of its name, from anywhere: `h` `t` `r` `a` `s`. `j` `k` move, `Enter` opens, `Esc`
 goes back, `c` picks a colour theme, `?` lists everything, and `q` quits after saving.
 
-Unified addresses have the `zu1` form. Press `f` for the older `u1` form, if the sender cannot pay
-the new one.
+A unified address is shown in the form it was generated in. New addresses have the `zu1` form, and
+those of an older wallet file have the `u1` form. Press `f` for the other form, for example if the
+sender cannot pay a `zu1` address.
 
 On Receive, `v` switches between the unified, transparent and post-quantum address. The viewing
 key of the wallet cannot derive a post-quantum address, so press `n` there to import the key that

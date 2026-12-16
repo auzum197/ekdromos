@@ -6,7 +6,6 @@ use tokio::sync::watch;
 
 use bip0039::Mnemonic;
 
-use zcash_keys::address::UnifiedAddress;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{BlockHeight, Parameters};
 
@@ -19,7 +18,10 @@ use pepper_sync::{
 
 use crate::config::{ChainType, WalletConfig};
 use error::{PriceError, WalletError};
-use keys::unified::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore, WalletUnifiedAddressId};
+use keys::unified::{
+    DEFAULT_ADDRESS_REVISION, UnifiedAddressId, UnifiedAddressSpec, UnifiedKeyStore,
+    WalletUnifiedAddress, WalletUnifiedAddressId,
+};
 use locks::OutputLocks;
 use pepper_sync::keys::transparent::TransparentScope;
 use zcash_transparent::keys::NonHardenedChildIndex;
@@ -52,7 +54,7 @@ pub use pepper_sync::config::{
 fn first_addresses(
     unified_key: &UnifiedKeyStore,
 ) -> (
-    BTreeMap<UnifiedAddressId, ReceiverSelection>,
+    BTreeMap<UnifiedAddressId, UnifiedAddressSpec>,
     BTreeSet<TransparentAddressId>,
 ) {
     let mut unified_addresses = BTreeMap::new();
@@ -62,7 +64,10 @@ fn first_addresses(
                 account_id: zip32::AccountId::ZERO,
                 address_index: 0,
             },
-            receivers,
+            UnifiedAddressSpec {
+                receivers,
+                revision: DEFAULT_ADDRESS_REVISION,
+            },
         );
     }
     let transparent_addresses = BTreeSet::from([TransparentAddressId::new(
@@ -133,7 +138,7 @@ pub struct LightWallet {
     /// The block height at which the wallet was created.
     birthday: BlockHeight,
     pub unified_key_store: BTreeMap<zip32::AccountId, UnifiedKeyStore>,
-    unified_addresses: BTreeMap<UnifiedAddressId, UnifiedAddress>,
+    unified_addresses: BTreeMap<UnifiedAddressId, WalletUnifiedAddress>,
     transparent_addresses: BTreeMap<TransparentAddressId, String>,
     pub wallet_blocks: BTreeMap<BlockHeight, WalletBlock>,
     pub wallet_transactions: HashMap<TxId, WalletTransaction>,
@@ -270,13 +275,14 @@ impl LightWallet {
         self.mnemonic().map(|m| m.phrase().to_string())
     }
 
-    /// The unified addresses of the wallet. Those with shielded receivers are first.
+    /// The unified addresses of the wallet, each with the revision that it was generated at. Those
+    /// with shielded receivers are first.
     ///
     /// From NU8, each watched post-quantum receiver has its own address. To select one for a new
     /// payment, use [`Self::pq_receive_address`]. Only Revision 2 of ZIP 316 can encode it, see
     /// [`keys::unified::DEFAULT_ADDRESS_REVISION`].
     #[must_use]
-    pub fn unified_addresses(&self) -> BTreeMap<WalletUnifiedAddressId, UnifiedAddress> {
+    pub fn unified_addresses(&self) -> BTreeMap<WalletUnifiedAddressId, WalletUnifiedAddress> {
         self.unified_addresses
             .iter()
             .map(|(address_id, address)| ((*address_id).into(), address.clone()))

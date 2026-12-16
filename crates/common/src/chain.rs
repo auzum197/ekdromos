@@ -105,3 +105,25 @@ impl Parameters for ChainType {
 #[derive(thiserror::Error, Debug)]
 #[error("Invalid chain type '{0}'. Expected one of: 'mainnet', 'testnet' or 'regtest'.")]
 pub struct InvalidChainType(String);
+
+#[cfg(test)]
+mod tests {
+    use zcash_protocol::consensus::BranchId;
+
+    use super::*;
+
+    /// The heights are from ZIP 280. A dependency without the mainnet height makes the wallet
+    /// sign for NU7 after the activation.
+    #[test]
+    fn nu8_branch_starts_at_the_activation_height() {
+        for (chain_type, activation) in [
+            (ChainType::Mainnet, 3_685_000),
+            (ChainType::Testnet, 4_726_000),
+        ] {
+            let branch_at =
+                |height| BranchId::for_height(&chain_type, BlockHeight::from_u32(height));
+            assert_eq!(branch_at(activation - 1), BranchId::Nu7, "{chain_type}");
+            assert_eq!(branch_at(activation), BranchId::Nu8, "{chain_type}");
+        }
+    }
+}

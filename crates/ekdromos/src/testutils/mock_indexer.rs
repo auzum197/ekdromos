@@ -683,11 +683,19 @@ fn shielded_value_balance(transaction: &Transaction) -> ZatBalance {
 }
 
 fn transparent_output_total(transaction: &Transaction) -> Zatoshis {
-    transaction
+    let legacy = transaction
         .transparent_bundle()
         .into_iter()
         .flat_map(|bundle| bundle.vout.iter())
-        .try_fold(Zatoshis::ZERO, |total, txout| total + txout.value())
+        .map(|txout| txout.value());
+    let post_quantum = transaction
+        .pq_parts()
+        .into_iter()
+        .flat_map(|pq| pq.outputs())
+        .map(|txout| txout.value());
+    legacy
+        .chain(post_quantum)
+        .try_fold(Zatoshis::ZERO, |total, value| total + value)
         .expect("chain values stay within the money range")
 }
 
@@ -1048,7 +1056,10 @@ impl MockChain {
             .map_err(|error| Rejection::Unparseable(error.to_string()))?;
 
         if self.rules.branch_id
-            && matches!(transaction.version(), TxVersion::V5 | TxVersion::V6)
+            && matches!(
+                transaction.version(),
+                TxVersion::V5 | TxVersion::V6 | TxVersion::V7
+            )
             && transaction.consensus_branch_id() != expected_branch
         {
             return Err(Rejection::BranchId {

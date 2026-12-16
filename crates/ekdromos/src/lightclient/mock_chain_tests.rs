@@ -1750,3 +1750,190 @@ mod verification {
         assert_eq!(*router.0.lock().unwrap(), [SourceId(1)]);
     }
 }
+
+mod nu8 {
+    use ekdromos_common::serialization::ReadableWriteable as _;
+    use pepper_sync::wallet::WalletTransaction;
+    use zcash_primitives::transaction::{
+        Transaction, TransactionData, TxVersion,
+        v7::{PqParts, PqTxOut, V7Fields},
+    };
+    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::value::ZatBalance;
+    use zcash_transparent::pq::ParameterSet;
+
+    use crate::config::{LocalNetwork, REGTEST_NETWORK};
+    use crate::lightclient::LightClient;
+    use crate::testutils::mock_indexer::{MockChain, Rejection, faucet_funding_transaction_for};
+
+    use super::*;
+
+    const ACTIVATION: u32 = 10;
+    const FUNDING: u64 = 100_000;
+    const PAYMENT: u64 = 20_000;
+    const FEE: u64 = 10_000;
+    const PQ_OUTPUT: u64 = 1_000;
+
+    const NU7_NETWORK: LocalNetwork = LocalNetwork {
+        nu7: Some(BlockHeight::from_u32(1)),
+        ..REGTEST_NETWORK
+    };
+    const NU8_NETWORK: LocalNetwork = LocalNetwork {
+        nu8: Some(BlockHeight::from_u32(ACTIVATION)),
+        ..NU7_NETWORK
+    };
+
+    async fn launch() -> (MockNet, LightClient, String) {
+        let mut net = MockNet::launch_with(MockChain::with_activation_heights(NU8_NETWORK)).await;
+        let client = net
+            .client(crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
+            .await;
+        let address = get_base_address(&client, PoolType::Shielded(ShieldedPool::Orchard)).await;
+        (net, client, address)
+    }
+
+    /// Mines empty blocks until `height` is the next block.
+    async fn mine_until_next_is(net: &MockNet, height: u32) {
+        let mut chain = net.chain.write().await;
+        let count = height - 1 - chain.tip();
+        chain.mine_empty_blocks(count);
+    }
+
+    /// Sends [`PAYMENT`] through the strict mempool rules and returns the branch ID the
+    /// transaction was signed for.
+    async fn send_and_mine(net: &MockNet, sender: &mut LightClient) -> BranchId {
+        let txids = from_inputs::quick_send(
+            sender,
+            vec![(&external_address(PoolType::ORCHARD), PAYMENT, None)],
+        )
+        .await
+        .unwrap();
+        net.chain.write().await.mine_mempool();
+        sender.sync_and_await().await.unwrap();
+        let wallet = sender.wallet().read().await;
+        let sent = &wallet.wallet_transactions[&txids[0]];
+        assert!(sent.status().is_confirmed());
+        sent.transaction().consensus_branch_id()
+    }
+
+    /// A v7 transaction that pays `address` in the Ironwood pool and has one post-quantum
+    /// output. The Ironwood bundle is from a v6 transaction, so its signatures are not valid
+    /// for v7. Neither the mock chain nor the wallet verifies them.
+    async fn v7_payment(address: &str, value: u64) -> Vec<u8> {
+        let v6 = faucet_funding_transaction_for(NU8_NETWORK, vec![(address, value, None)]).await;
+        let v6 = Transaction::read(&v6[..], BranchId::Nu8).unwrap();
+        let ironwood = v6.ironwood_bundle().unwrap().clone();
+
+        let pq_output = ZatBalance::const_from_i64(PQ_OUTPUT as i64);
+        let mut fields = V7Fields::default();
+        fields.value_deltas.transparent = -pq_output;
+        fields.value_deltas.fee = (pq_output - *ironwood.value_balance()).unwrap();
+        let outputs = vec![PqTxOut::new(
+            Zatoshis::const_from_u64(PQ_OUTPUT),
+            ParameterSet::Bonsai,
+            [7; 32],
+        )];
+        let mut bytes = vec![];
+        TransactionData::from_parts_v7_with_pq(
+            BranchId::Nu8,
+            0,
+            BlockHeight::from_u32(0),
+            None,
+            None,
+            None,
+            Some(ironwood),
+            fields,
+            Some(PqParts::from_parts(vec![], outputs)),
+        )
+        .unwrap()
+        .freeze()
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
+        bytes
+    }
+
+    #[tokio::test]
+    async fn sends_are_accepted_on_each_side_of_the_activation_height() {
+        let (net, mut sender, address) = launch().await;
+        let funding =
+            faucet_funding_transaction_for(NU7_NETWORK, vec![(&address, FUNDING, None)]).await;
+        net.chain.write().await.mine_block(vec![funding]);
+
+        mine_until_next_is(&net, ACTIVATION - 1).await;
+        sender.sync_and_await().await.unwrap();
+        assert_eq!(send_and_mine(&net, &mut sender).await, BranchId::Nu7);
+
+        assert_eq!(net.chain_height().await, ACTIVATION - 1);
+        assert_eq!(send_and_mine(&net, &mut sender).await, BranchId::Nu8);
+
+        let remaining = FUNDING - 2 * (PAYMENT + FEE);
+        check_client_balances!(sender, i: remaining o: 0 s: 0 t: 0);
+    }
+
+    #[tokio::test]
+    async fn a_transaction_signed_without_nu8_is_rejected_from_the_activation_height() {
+        let (net, _, address) = launch().await;
+        mine_until_next_is(&net, ACTIVATION).await;
+        let stale =
+            faucet_funding_transaction_for(NU7_NETWORK, vec![(&address, FUNDING, None)]).await;
+
+        assert!(matches!(
+            net.chain.write().await.submit_transaction(stale),
+            Err(Rejection::BranchId {
+                expected: BranchId::Nu8,
+                found: BranchId::Nu7,
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_v7_transaction_is_rejected_below_the_activation_height() {
+        let (net, _, address) = launch().await;
+        mine_until_next_is(&net, ACTIVATION - 1).await;
+        let payment = v7_payment(&address, FUNDING).await;
+
+        assert!(matches!(
+            net.chain.write().await.submit_transaction(payment),
+            Err(Rejection::BranchId {
+                expected: BranchId::Nu7,
+                found: BranchId::Nu8,
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_note_received_in_a_v7_transaction_is_stored_and_spent() {
+        let (net, mut recipient, address) = launch().await;
+        mine_until_next_is(&net, ACTIVATION).await;
+        let payment = v7_payment(&address, FUNDING).await;
+        let txid = {
+            let mut chain = net.chain.write().await;
+            // The faucet spends a note that is not on this chain.
+            chain.rules.anchors = false;
+            let txid = chain.submit_transaction(payment).unwrap();
+            chain.rules.anchors = true;
+            chain.mine_mempool();
+            txid
+        };
+
+        recipient.sync_and_await().await.unwrap();
+        check_client_balances!(recipient, i: FUNDING o: 0 s: 0 t: 0);
+        {
+            let wallet = recipient.wallet().read().await;
+            let received = &wallet.wallet_transactions[&txid];
+            assert_eq!(received.transaction().version(), TxVersion::V7);
+
+            let chain_type = net.chain_type();
+            let mut stored = vec![];
+            received.write(&mut stored, &chain_type).unwrap();
+            let restored = WalletTransaction::read(&stored[..], &chain_type).unwrap();
+            assert_eq!(restored.transaction().txid(), txid);
+            assert_eq!(restored.total_value_received(), FUNDING);
+        }
+
+        assert_eq!(send_and_mine(&net, &mut recipient).await, BranchId::Nu8);
+        let remaining = FUNDING - PAYMENT - FEE;
+        check_client_balances!(recipient, i: remaining o: 0 s: 0 t: 0);
+    }
+}

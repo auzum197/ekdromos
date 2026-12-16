@@ -220,6 +220,57 @@ fn compact_block(block: proto::CompactBlock) -> Result<chain::CompactBlock, Sour
     })
 }
 
+fn spend_nullifier(
+    spend: &proto::CompactSaplingSpend,
+) -> Result<sapling_crypto::Nullifier, SourceError> {
+    Ok(sapling_crypto::Nullifier(bytes(
+        "spend nullifier",
+        &spend.nf,
+    )?))
+}
+
+fn action_nullifier(
+    action: &proto::CompactOrchardAction,
+) -> Result<orchard::note::Nullifier, SourceError> {
+    element(
+        "action nullifier",
+        orchard::note::Nullifier::from_bytes(&bytes("action nullifier", &action.nullifier)?),
+    )
+}
+
+fn tx_nullifiers(tx: proto::CompactTx) -> Result<chain::TxNullifiers, SourceError> {
+    Ok(chain::TxNullifiers {
+        txid: TxId::from_bytes(bytes("txid", &tx.txid)?),
+        sapling: tx
+            .spends
+            .iter()
+            .map(spend_nullifier)
+            .collect::<Result<_, _>>()?,
+        orchard: tx
+            .actions
+            .iter()
+            .map(action_nullifier)
+            .collect::<Result<_, _>>()?,
+        ironwood: tx
+            .ironwood_actions
+            .iter()
+            .map(action_nullifier)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+/// The protocol sends nullifiers in a `CompactBlock` whose actions have no other field.
+fn block_nullifiers(block: proto::CompactBlock) -> Result<chain::BlockNullifiers, SourceError> {
+    Ok(chain::BlockNullifiers {
+        height: height("block", block.height)?,
+        transactions: block
+            .vtx
+            .into_iter()
+            .map(tx_nullifiers)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
 fn compact_output(
     output: proto::CompactSaplingOutput,
 ) -> Result<CompactOutputDescription, SourceError> {
@@ -238,10 +289,7 @@ fn compact_output(
 
 fn compact_action(action: proto::CompactOrchardAction) -> Result<CompactAction, SourceError> {
     Ok(CompactAction::from_parts(
-        element(
-            "action nullifier",
-            orchard::note::Nullifier::from_bytes(&bytes("action nullifier", &action.nullifier)?),
-        )?,
+        action_nullifier(&action)?,
         element(
             "action commitment",
             orchard::note::ExtractedNoteCommitment::from_bytes(&bytes(
@@ -299,14 +347,9 @@ fn compact_tx(tx: proto::CompactTx) -> Result<chain::CompactTx, SourceError> {
         fee: tx.fee,
         spends: tx
             .spends
-            .into_iter()
-            .map(|spend| {
-                Ok(sapling_crypto::Nullifier(bytes(
-                    "spend nullifier",
-                    &spend.nf,
-                )?))
-            })
-            .collect::<Result<_, SourceError>>()?,
+            .iter()
+            .map(spend_nullifier)
+            .collect::<Result<_, _>>()?,
         outputs: tx
             .outputs
             .into_iter()
@@ -456,7 +499,7 @@ impl ChainSource for GrpcIndexer {
                 Request::Nullifiers(range) => client
                     .get_block_range_nullifiers(block_range(range), HEAVY_TIMEOUT)
                     .await
-                    .map(|blocks| Ok(Response::Blocks(stream(blocks, compact_block)))),
+                    .map(|blocks| Ok(Response::Nullifiers(stream(blocks, block_nullifiers)))),
                 Request::PqBlocks(range) => {
                     let info = client
                         .clear_net_client
@@ -670,6 +713,159 @@ mod conversion_tests {
             compact_block(short),
             Err(SourceError::InvalidData(_))
         ));
+    }
+
+    #[test]
+    fn block_nullifiers_accepts_actions_with_only_a_nullifier() {
+        let action = |byte| proto::CompactOrchardAction {
+            nullifier: vec![byte; 32],
+            ..Default::default()
+        };
+        let block = proto::CompactBlock {
+            height: 5,
+            hash: vec![1; 32],
+            prev_hash: vec![2; 32],
+            vtx: vec![proto::CompactTx {
+                txid: vec![3; 32],
+                spends: vec![proto::CompactSaplingSpend { nf: vec![4; 32] }],
+                actions: vec![action(5)],
+                ironwood_actions: vec![action(6)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let nullifier = |byte| orchard::note::Nullifier::from_bytes(&[byte; 32]).unwrap();
+
+        assert_eq!(
+            block_nullifiers(block.clone()).unwrap(),
+            chain::BlockNullifiers {
+                height: BlockHeight::from_u32(5),
+                transactions: vec![chain::TxNullifiers {
+                    txid: TxId::from_bytes([3; 32]),
+                    sapling: vec![sapling_crypto::Nullifier([4; 32])],
+                    orchard: vec![nullifier(5)],
+                    ironwood: vec![nullifier(6)],
+                }],
+            }
+        );
+        assert!(matches!(
+            compact_block(block),
+            Err(SourceError::InvalidData(_))
+        ));
+    }
+
+    #[test]
+    fn block_nullifiers_rejects_each_invalid_field() {
+        let byte_strings: [(Vec<u8>, bool); 4] = [
+            (vec![7; 32], true),
+            (vec![], false),
+            (vec![7; 31], false),
+            (vec![7; 33], false),
+        ];
+        let mut field_elements = byte_strings.to_vec();
+        field_elements.push((vec![0xff; 32], false));
+        let heights = [
+            (0, true),
+            (u64::from(u32::MAX), true),
+            (u64::from(u32::MAX) + 1, false),
+            (u64::MAX, false),
+        ];
+        let action = |nullifier: &Vec<u8>| proto::CompactOrchardAction {
+            nullifier: nullifier.clone(),
+            ..Default::default()
+        };
+
+        for (height, height_valid) in heights {
+            for (txid, txid_valid) in &byte_strings {
+                for (spend, spend_valid) in &byte_strings {
+                    for (orchard, orchard_valid) in &field_elements {
+                        for (ironwood, ironwood_valid) in &field_elements {
+                            let converted = block_nullifiers(proto::CompactBlock {
+                                height,
+                                vtx: vec![proto::CompactTx {
+                                    txid: txid.clone(),
+                                    spends: vec![proto::CompactSaplingSpend { nf: spend.clone() }],
+                                    actions: vec![action(orchard)],
+                                    ironwood_actions: vec![action(ironwood)],
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            });
+                            let valid = height_valid
+                                && *txid_valid
+                                && *spend_valid
+                                && *orchard_valid
+                                && *ironwood_valid;
+                            match converted {
+                                Ok(_) => assert!(valid),
+                                Err(error) => {
+                                    assert!(!valid);
+                                    assert!(matches!(error, SourceError::InvalidData(_)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn block_nullifiers_preserves_counts_and_order() {
+        let action = |byte| proto::CompactOrchardAction {
+            nullifier: vec![byte; 32],
+            ..Default::default()
+        };
+        let nullifier = |byte| orchard::note::Nullifier::from_bytes(&[byte; 32]).unwrap();
+
+        for transactions in 0u8..3 {
+            for spends in 0u8..3 {
+                for orchard in 0u8..3 {
+                    for ironwood in 0u8..3 {
+                        let byte = |tx: u8, pool: u8, index: u8| 1 + tx * 9 + pool * 3 + index;
+                        let block = proto::CompactBlock {
+                            height: 5,
+                            vtx: (0..transactions)
+                                .map(|tx| proto::CompactTx {
+                                    txid: vec![tx; 32],
+                                    spends: (0..spends)
+                                        .map(|index| proto::CompactSaplingSpend {
+                                            nf: vec![byte(tx, 0, index); 32],
+                                        })
+                                        .collect(),
+                                    actions: (0..orchard)
+                                        .map(|index| action(byte(tx, 1, index)))
+                                        .collect(),
+                                    ironwood_actions: (0..ironwood)
+                                        .map(|index| action(byte(tx, 2, index)))
+                                        .collect(),
+                                    ..Default::default()
+                                })
+                                .collect(),
+                            ..Default::default()
+                        };
+                        let expected: Vec<_> = (0..transactions)
+                            .map(|tx| chain::TxNullifiers {
+                                txid: TxId::from_bytes([tx; 32]),
+                                sapling: (0..spends)
+                                    .map(|index| {
+                                        sapling_crypto::Nullifier([byte(tx, 0, index); 32])
+                                    })
+                                    .collect(),
+                                orchard: (0..orchard)
+                                    .map(|index| nullifier(byte(tx, 1, index)))
+                                    .collect(),
+                                ironwood: (0..ironwood)
+                                    .map(|index| nullifier(byte(tx, 2, index)))
+                                    .collect(),
+                            })
+                            .collect();
+
+                        assert_eq!(block_nullifiers(block).unwrap().transactions, expected);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

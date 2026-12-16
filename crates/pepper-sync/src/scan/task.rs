@@ -12,7 +12,7 @@ use tokio::{
     task::JoinSet,
 };
 
-use chain_router::{SourceError, SourceId, chain::CompactBlock};
+use chain_router::{ResponseStream, SourceError, SourceId, chain::CompactBlock};
 use futures::TryStreamExt as _;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
@@ -20,7 +20,7 @@ use zcash_protocol::consensus::{self, BlockHeight};
 use zip32::AccountId;
 
 use crate::{
-    client::{self, FetchRequest},
+    client::{self, BlockStream, FetchRequest},
     config::PerformanceLevel,
     engine::SyncStateOps as _,
     error::{ScanError, ServerError, SyncError},
@@ -35,13 +35,18 @@ use crate::{
     },
 };
 
-use super::{ScanResults, scan};
+use super::{
+    ScanResults,
+    compact_blocks::{NullifierBatcher, NullifierTask},
+    scan,
+};
 
 const MAX_WORKER_POOLSIZE: usize = 2;
 const MAX_BATCH_NULLIFIERS: usize = 2usize.pow(14);
 
 const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const STREAM_MSG_TIMEOUT: Duration = Duration::from_secs(15);
+const STREAM_RETRY_DELAY: Duration = Duration::from_secs(3);
 const SCAN_TASK_TIMEOUT: Duration = Duration::from_secs(120);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -278,17 +283,18 @@ where
             };
             // nullifier refetch batches announce nothing, mirroring the commit side where
             // refetch ranges emit no `RangeScanned`
-            if batch.scan_range.priority() != ScanPriority::ScannedWithoutMapping {
-                let (sapling_outputs, orchard_outputs, ironwood_outputs) = batch.output_counts();
+            if let ScanBatch::Blocks(scan_task) = &batch {
+                let (sapling_outputs, orchard_outputs, ironwood_outputs) =
+                    scan_task.output_counts();
                 self.events.emit(SyncEvent::BatchScanStarted {
-                    range: batch.scan_range.block_range().clone(),
-                    priority: batch.scan_range.priority(),
+                    range: scan_task.scan_range.block_range().clone(),
+                    priority: scan_task.scan_range.priority(),
                     sapling_outputs,
                     orchard_outputs,
                     ironwood_outputs,
                 });
             }
-            self.workers[worker_index].add_scan_task(batch);
+            self.workers[worker_index].add_batch(batch);
         }
     }
 
@@ -323,10 +329,10 @@ where
 
 struct Batcher<P> {
     is_batching: Arc<AtomicBool>,
-    batch: Option<ScanTask>,
+    batch: Option<ScanBatch>,
     consensus_parameters: P,
     scan_task_sender: Option<mpsc::Sender<ScanTask>>,
-    batch_receiver: Option<mpsc::Receiver<ScanTask>>,
+    batch_receiver: Option<mpsc::Receiver<ScanBatch>>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
 }
 
@@ -360,7 +366,7 @@ where
         wake: Arc<Notify>,
     ) {
         let (scan_task_sender, mut scan_task_receiver) = mpsc::channel::<ScanTask>(1);
-        let (batch_sender, batch_receiver) = mpsc::channel::<ScanTask>(1);
+        let (batch_sender, batch_receiver) = mpsc::channel::<ScanBatch>(1);
 
         let is_batching = self.is_batching.clone();
         let fetch_request_sender = self.fetch_request_sender.clone();
@@ -373,190 +379,117 @@ where
             let mut previous_task_last_block: Option<WalletBlock> = None;
 
             while let Some(mut scan_task) = scan_task_receiver.recv().await {
-                let fetch_nullifiers_only =
-                    scan_task.scan_range.priority() == ScanPriority::ScannedWithoutMapping;
+                if scan_task.scan_range.priority() == ScanPriority::ScannedWithoutMapping {
+                    send_nullifier_tasks(
+                        fetch_request_sender.clone(),
+                        NullifierBatcher::new(
+                            scan_task.scan_range.block_range().clone(),
+                            MAX_BATCH_NULLIFIERS,
+                            scan_task.chain_height,
+                        ),
+                        &batch_sender,
+                        &wake,
+                    )
+                    .await?;
+
+                    is_batching.store(false, atomic::Ordering::Release);
+                    wake.notify_one();
+                    continue;
+                }
 
                 let mut retry_height = scan_task.scan_range.block_range().start;
                 let mut sapling_output_count = 0;
                 let mut orchard_output_count = 0;
                 let mut ironwood_output_count = 0;
-                let mut sapling_nullifier_count = 0;
-                let mut orchard_nullifier_count = 0;
-                let mut ironwood_nullifier_count = 0;
                 let mut first_batch = true;
 
-                let mut block_stream = {
-                    let range = scan_task.scan_range.block_range().clone();
-                    let frs = fetch_request_sender.clone();
-
-                    let open_fut = async move {
-                        if fetch_nullifiers_only {
-                            client::get_nullifier_range(frs, range).await
-                        } else {
-                            client::get_compact_block_range(frs, range).await
-                        }
-                    };
-
-                    match tokio::time::timeout(STREAM_OPEN_TIMEOUT, open_fut).await {
-                        Ok(res) => {
-                            let opened = res?;
-                            scan_task
-                                .unverified_sources
-                                .extend(opened.unverified_source);
-                            opened.blocks
-                        }
-                        Err(_) => {
-                            return Err(SourceError::Timeout("open stream timeout".into()).into());
-                        }
-                    }
-                };
+                let range = scan_task.scan_range.block_range().clone();
+                let opened = open_stream(client::get_compact_block_range(
+                    fetch_request_sender.clone(),
+                    range.clone(),
+                ))
+                .await?;
+                scan_task
+                    .unverified_sources
+                    .extend(opened.unverified_source);
+                let mut block_stream = opened.blocks;
 
                 loop {
-                    let msg_res: Result<Option<CompactBlock>, SourceError> =
-                        match tokio::time::timeout(STREAM_MSG_TIMEOUT, block_stream.try_next())
-                            .await
-                        {
-                            Ok(res) => res,
-                            Err(_) => Err(SourceError::Timeout("stream message timeout".into())),
-                        };
-
-                    let maybe_block = match msg_res {
-                        Ok(b) => b,
+                    let maybe_block = match next_block(&mut block_stream).await {
                         Err(SourceError::Timeout(_) | SourceError::Interrupted(_)) => {
-                            tokio::time::sleep(Duration::from_secs(3)).await;
+                            tokio::time::sleep(STREAM_RETRY_DELAY).await;
 
-                            let retry_range = retry_height..scan_task.scan_range.block_range().end;
-
-                            let reopen_fut = {
-                                let frs = fetch_request_sender.clone();
-
-                                async move {
-                                    if fetch_nullifiers_only {
-                                        client::get_nullifier_range(frs, retry_range).await
-                                    } else {
-                                        client::get_compact_block_range(frs, retry_range).await
-                                    }
-                                }
-                            };
-
-                            block_stream =
-                                match tokio::time::timeout(STREAM_OPEN_TIMEOUT, reopen_fut).await {
-                                    Ok(res) => {
-                                        let opened = res?;
-                                        scan_task
-                                            .unverified_sources
-                                            .extend(opened.unverified_source);
-                                        opened.blocks
-                                    }
-                                    Err(_) => {
-                                        return Err(SourceError::Timeout(
-                                            "open stream timeout (retry)".into(),
-                                        )
-                                        .into());
-                                    }
-                                };
-
-                            let first_msg_res: Result<Option<CompactBlock>, SourceError> =
-                                match tokio::time::timeout(
-                                    STREAM_MSG_TIMEOUT,
-                                    block_stream.try_next(),
-                                )
-                                .await
-                                {
-                                    Ok(res) => res,
-                                    Err(_) => Err(SourceError::Timeout(
-                                        "stream message timeout after retry".into(),
-                                    )),
-                                };
-
-                            match first_msg_res {
-                                Ok(b) => b,
-                                Err(e) => return Err(e.into()),
-                            }
+                            let reopened = open_stream(client::get_compact_block_range(
+                                fetch_request_sender.clone(),
+                                retry_height..range.end,
+                            ))
+                            .await?;
+                            scan_task
+                                .unverified_sources
+                                .extend(reopened.unverified_source);
+                            block_stream = reopened.blocks;
+                            next_block(&mut block_stream).await?
                         }
-                        Err(e) => {
-                            return Err(e.into());
-                        }
+                        next => next?,
                     };
 
                     let Some(compact_block) = maybe_block else {
                         break;
                     };
 
-                    if fetch_nullifiers_only {
-                        sapling_nullifier_count += compact_block
-                            .transactions
-                            .iter()
-                            .fold(0, |acc, transaction| acc + transaction.spends.len());
-                        orchard_nullifier_count += compact_block
-                            .transactions
-                            .iter()
-                            .fold(0, |acc, transaction| acc + transaction.actions.len());
-                        ironwood_nullifier_count += compact_block
-                            .transactions
-                            .iter()
-                            .fold(0, |acc, transaction| {
-                                acc + transaction.ironwood_actions.len()
-                            });
-                    } else {
-                        if let Some(block) = previous_task_last_block.as_ref()
-                            && scan_task.start_seam_block.is_none()
-                            && scan_task.scan_range.block_range().start == block.block_height() + 1
-                        {
-                            scan_task.start_seam_block = previous_task_last_block.clone();
-                        }
-                        if let Some(block) = previous_task_first_block.as_ref()
-                            && scan_task.end_seam_block.is_none()
-                            && scan_task.scan_range.block_range().end == block.block_height()
-                        {
-                            scan_task.end_seam_block = previous_task_first_block.clone();
-                        }
-                        if first_batch {
-                            previous_task_first_block = Some(
-                                wallet_block_from_compact_block(
-                                    &consensus_parameters,
-                                    fetch_request_sender.clone(),
-                                    &compact_block,
-                                )
-                                .await?,
-                            );
-                            first_batch = false;
-                        }
-                        if get_compact_block_height(&compact_block)
-                            == scan_task.scan_range.block_range().end - 1
-                        {
-                            previous_task_last_block = Some(
-                                wallet_block_from_compact_block(
-                                    &consensus_parameters,
-                                    fetch_request_sender.clone(),
-                                    &compact_block,
-                                )
-                                .await?,
-                            );
-                        }
-
-                        sapling_output_count += compact_block
-                            .transactions
-                            .iter()
-                            .fold(0, |acc, transaction| acc + transaction.outputs.len());
-                        orchard_output_count += compact_block
-                            .transactions
-                            .iter()
-                            .fold(0, |acc, transaction| acc + transaction.actions.len());
-                        ironwood_output_count += compact_block
-                            .transactions
-                            .iter()
-                            .fold(0, |acc, transaction| {
-                                acc + transaction.ironwood_actions.len()
-                            });
+                    if let Some(block) = previous_task_last_block.as_ref()
+                        && scan_task.start_seam_block.is_none()
+                        && scan_task.scan_range.block_range().start == block.block_height() + 1
+                    {
+                        scan_task.start_seam_block = previous_task_last_block.clone();
                     }
+                    if let Some(block) = previous_task_first_block.as_ref()
+                        && scan_task.end_seam_block.is_none()
+                        && scan_task.scan_range.block_range().end == block.block_height()
+                    {
+                        scan_task.end_seam_block = previous_task_first_block.clone();
+                    }
+                    if first_batch {
+                        previous_task_first_block = Some(
+                            wallet_block_from_compact_block(
+                                &consensus_parameters,
+                                fetch_request_sender.clone(),
+                                &compact_block,
+                            )
+                            .await?,
+                        );
+                        first_batch = false;
+                    }
+                    if get_compact_block_height(&compact_block)
+                        == scan_task.scan_range.block_range().end - 1
+                    {
+                        previous_task_last_block = Some(
+                            wallet_block_from_compact_block(
+                                &consensus_parameters,
+                                fetch_request_sender.clone(),
+                                &compact_block,
+                            )
+                            .await?,
+                        );
+                    }
+
+                    sapling_output_count += compact_block
+                        .transactions
+                        .iter()
+                        .fold(0, |acc, transaction| acc + transaction.outputs.len());
+                    orchard_output_count += compact_block
+                        .transactions
+                        .iter()
+                        .fold(0, |acc, transaction| acc + transaction.actions.len());
+                    ironwood_output_count += compact_block
+                        .transactions
+                        .iter()
+                        .fold(0, |acc, transaction| {
+                            acc + transaction.ironwood_actions.len()
+                        });
 
                     if sapling_output_count + orchard_output_count + ironwood_output_count
                         > max_batch_outputs
-                        || sapling_nullifier_count
-                            + orchard_nullifier_count
-                            + ironwood_nullifier_count
-                            > MAX_BATCH_NULLIFIERS
                     {
                         let (full_batch, new_batch) = scan_task
                             .clone()
@@ -567,23 +500,24 @@ where
                             )
                             .await?;
 
-                        let _ignore_error = batch_sender.send(full_batch).await;
+                        let _ignore_error = batch_sender
+                            .send(ScanBatch::Blocks(Box::new(full_batch)))
+                            .await;
                         wake.notify_one();
 
                         scan_task = new_batch;
                         sapling_output_count = 0;
                         orchard_output_count = 0;
                         ironwood_output_count = 0;
-                        sapling_nullifier_count = 0;
-                        orchard_nullifier_count = 0;
-                        ironwood_nullifier_count = 0;
                     }
 
                     retry_height = get_compact_block_height(&compact_block) + 1;
                     scan_task.compact_blocks.push(compact_block);
                 }
 
-                let _ignore_error = batch_sender.send(scan_task).await;
+                let _ignore_error = batch_sender
+                    .send(ScanBatch::Blocks(Box::new(scan_task)))
+                    .await;
 
                 is_batching.store(false, atomic::Ordering::Release);
                 wake.notify_one();
@@ -627,11 +561,68 @@ where
     }
 }
 
+async fn open_stream<T>(
+    stream_request: impl Future<Output = Result<BlockStream<T>, ServerError>>,
+) -> Result<BlockStream<T>, ServerError> {
+    tokio::time::timeout(STREAM_OPEN_TIMEOUT, stream_request)
+        .await
+        .map_err(|_| SourceError::Timeout("open stream timeout".into()))?
+}
+
+async fn next_block<T>(blocks: &mut ResponseStream<T>) -> Result<Option<T>, SourceError> {
+    tokio::time::timeout(STREAM_MSG_TIMEOUT, blocks.try_next())
+        .await
+        .map_err(|_| SourceError::Timeout("stream message timeout".into()))?
+}
+
+/// Fetches the blocks that `batcher` does not have and sends its tasks.
+async fn send_nullifier_tasks(
+    fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
+    mut batcher: NullifierBatcher,
+    batch_sender: &mpsc::Sender<ScanBatch>,
+    wake: &Notify,
+) -> Result<(), ServerError> {
+    let open_nullifier_stream = |range| {
+        open_stream(client::get_nullifier_range(
+            fetch_request_sender.clone(),
+            range,
+        ))
+    };
+    let Some(range) = batcher.missing_range() else {
+        return Ok(());
+    };
+    let mut block_stream = open_nullifier_stream(range).await?.blocks;
+
+    while let Some(missing_range) = batcher.missing_range() {
+        let maybe_block = match next_block(&mut block_stream).await {
+            Err(SourceError::Timeout(_) | SourceError::Interrupted(_)) => {
+                tokio::time::sleep(STREAM_RETRY_DELAY).await;
+
+                block_stream = open_nullifier_stream(missing_range).await?.blocks;
+                next_block(&mut block_stream).await?
+            }
+            next => next?,
+        };
+        let Some(block) = maybe_block else {
+            break;
+        };
+        if let Some(full_task) = batcher.push(block)? {
+            let _ignore_error = batch_sender.send(ScanBatch::Nullifiers(full_task)).await;
+            wake.notify_one();
+        }
+    }
+
+    let last_task = batcher.finish()?;
+    let _ignore_error = batch_sender.send(ScanBatch::Nullifiers(last_task)).await;
+
+    Ok(())
+}
+
 pub(crate) struct ScanWorker<P> {
     id: usize,
     is_scanning: Arc<AtomicBool>,
     consensus_parameters: P,
-    scan_task_sender: Option<mpsc::Sender<ScanTask>>,
+    batch_sender: Option<mpsc::Sender<ScanBatch>>,
     scan_results_sender: mpsc::UnboundedSender<(ScanRange, Result<ScanResults, ScanError>)>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
@@ -654,7 +645,7 @@ where
             id,
             is_scanning: Arc::new(AtomicBool::new(false)),
             consensus_parameters,
-            scan_task_sender: None,
+            batch_sender: None,
             scan_results_sender,
             fetch_request_sender,
             ufvks,
@@ -664,7 +655,7 @@ where
 
     /// Runs the worker in a new tokio task.
     ///
-    /// Waits for a scan task and then calls [`crate::scan::scan`] on the given range.
+    /// Waits for a batch and then calls [`crate::scan::scan`] or [`NullifierTask::scan`] on it.
     /// `wake` is signalled when the worker goes idle.
     fn run(
         &mut self,
@@ -672,7 +663,7 @@ where
         tasks: &mut JoinSet<Result<(), ServerError>>,
         wake: Arc<Notify>,
     ) {
-        let (scan_task_sender, mut scan_task_receiver) = mpsc::channel::<ScanTask>(1);
+        let (batch_sender, mut batch_receiver) = mpsc::channel::<ScanBatch>(1);
 
         let is_scanning = self.is_scanning.clone();
         let scan_results_sender = self.scan_results_sender.clone();
@@ -682,7 +673,20 @@ where
         let events = self.events.clone();
 
         tasks.spawn(async move {
-            while let Some(scan_task) = scan_task_receiver.recv().await {
+            while let Some(batch) = batch_receiver.recv().await {
+                let scan_task = match batch {
+                    ScanBatch::Blocks(scan_task) => *scan_task,
+                    ScanBatch::Nullifiers(nullifier_task) => {
+                        let scan_range = nullifier_task.scan_range();
+                        let scan_results = nullifier_task.scan();
+                        let _ignore_error =
+                            scan_results_sender.send((scan_range, Ok(scan_results)));
+
+                        is_scanning.store(false, atomic::Ordering::Release);
+                        wake.notify_one();
+                        continue;
+                    }
+                };
                 let scan_range = scan_task.scan_range.clone();
 
                 let scan_fut = scan(
@@ -705,12 +709,9 @@ where
                 };
 
                 // scanning is done and the result now queues for the serialized commit stage.
-                // nullifier refetch batches announce nothing, mirroring the commit side.
-                if scan_range.priority() != ScanPriority::ScannedWithoutMapping {
-                    events.emit(SyncEvent::BatchScanCompleted {
-                        range: scan_range.block_range().clone(),
-                    });
-                }
+                events.emit(SyncEvent::BatchScanCompleted {
+                    range: scan_range.block_range().clone(),
+                });
                 let _ignore_error = scan_results_sender.send((scan_range, scan_results));
 
                 is_scanning.store(false, atomic::Ordering::Release);
@@ -722,22 +723,29 @@ where
             Ok(())
         });
 
-        self.scan_task_sender = Some(scan_task_sender);
+        self.batch_sender = Some(batch_sender);
     }
 
     fn is_scanning(&self) -> bool {
         self.is_scanning.load(atomic::Ordering::Acquire)
     }
 
-    fn add_scan_task(&self, scan_task: ScanTask) {
-        tracing::trace!("Adding scan task to worker {}:\n{:#?}", self.id, &scan_task);
-        self.scan_task_sender
+    fn add_batch(&self, batch: ScanBatch) {
+        tracing::trace!("Adding batch to worker {}:\n{:#?}", self.id, &batch);
+        self.batch_sender
             .clone()
             .expect("worker should be running")
-            .try_send(scan_task)
+            .try_send(batch)
             .expect("worker should never be sent multiple tasks at one time");
         self.is_scanning.store(true, atomic::Ordering::Release);
     }
+}
+
+/// The work of one [`ScanWorker`] run.
+#[derive(Debug)]
+pub(crate) enum ScanBatch {
+    Blocks(Box<ScanTask>),
+    Nullifiers(NullifierTask),
 }
 
 #[derive(Debug, Clone)]
@@ -958,5 +966,299 @@ mod tests {
         ];
 
         assert_eq!(scan_task.output_counts(), (5, 6, 7));
+    }
+}
+
+#[cfg(test)]
+mod nullifier_task_tests {
+    use chain_router::chain::{BlockNullifiers, TxNullifiers};
+    use futures::{StreamExt as _, stream};
+    use proptest::prelude::*;
+    use tokio::time::timeout;
+    use zcash_protocol::consensus::MAIN_NETWORK;
+
+    use super::*;
+
+    type StreamItem = Result<BlockNullifiers, SourceError>;
+
+    const START: u32 = 100;
+    const END: u32 = 103;
+
+    fn block_at(height: u32) -> BlockNullifiers {
+        BlockNullifiers {
+            height: BlockHeight::from_u32(height),
+            transactions: vec![TxNullifiers {
+                txid: TxId::from_bytes([1; 32]),
+                sapling: vec![sapling_crypto::Nullifier([height as u8; 32])],
+                orchard: Vec::new(),
+                ironwood: Vec::new(),
+            }],
+        }
+    }
+
+    fn stream_items(heights: std::ops::Range<u32>) -> Vec<StreamItem> {
+        heights.map(|height| Ok(block_at(height))).collect()
+    }
+
+    fn interrupted_error() -> SourceError {
+        SourceError::Interrupted("cut".into())
+    }
+
+    fn unavailable_error() -> SourceError {
+        SourceError::Unavailable("down".into())
+    }
+
+    /// The result of [`send_nullifier_tasks`] for `START..end`, the first height of each request,
+    /// and the start and the end of each task.
+    struct FinishedRun {
+        result: Result<(), ServerError>,
+        request_starts: Vec<u32>,
+        task_ranges: Vec<(u32, u32)>,
+    }
+
+    impl FinishedRun {
+        fn error(self) -> SourceError {
+            match self.result {
+                Err(ServerError::RequestFailed(error)) => error,
+                other => panic!("expected a source error, found {other:?}"),
+            }
+        }
+    }
+
+    /// Each request takes one of `replies`. A stream stays open and silent after its items if
+    /// `stays_open`.
+    async fn run_with_replies(
+        end: u32,
+        max_nullifiers: usize,
+        stays_open: bool,
+        replies: Vec<Result<Vec<StreamItem>, SourceError>>,
+    ) -> FinishedRun {
+        let (fetch_sender, mut fetch_receiver) = mpsc::unbounded_channel();
+        let (batch_sender, mut batch_receiver) = mpsc::channel(32);
+        let source = async {
+            let mut request_starts = Vec::new();
+            let mut replies = replies.into_iter();
+            while let Some(request) = fetch_receiver.recv().await {
+                let FetchRequest::NullifierRange(sender, range) = request else {
+                    panic!("only nullifiers are requested");
+                };
+                assert_eq!(u32::from(range.end), end);
+                request_starts.push(u32::from(range.start));
+                let reply = replies.next().expect("one request for each reply");
+                let opened = reply.map(|items| {
+                    let blocks = stream::iter(items);
+                    BlockStream {
+                        blocks: if stays_open {
+                            blocks.chain(stream::pending()).boxed()
+                        } else {
+                            blocks.boxed()
+                        },
+                        unverified_source: None,
+                    }
+                });
+                let _ = sender.send(opened.map_err(ServerError::from));
+            }
+            request_starts
+        };
+        let range = BlockHeight::from_u32(START)..BlockHeight::from_u32(end);
+        let batcher = NullifierBatcher::new(range, max_nullifiers, BlockHeight::from_u32(end));
+        let wake = Notify::new();
+        let (result, request_starts) = tokio::join!(
+            send_nullifier_tasks(fetch_sender, batcher, &batch_sender, &wake),
+            source
+        );
+
+        let mut task_ranges = Vec::new();
+        while let Ok(ScanBatch::Nullifiers(task)) = batch_receiver.try_recv() {
+            let scan_range = task.scan_range();
+            let range = scan_range.block_range();
+            task_ranges.push((range.start.into(), range.end.into()));
+        }
+        FinishedRun {
+            result,
+            request_starts,
+            task_ranges,
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn nullifier_stream_resumes_at_the_next_block_after_each_interruption(
+            block_counts in prop::collection::vec(1u32..4, 1..6),
+            max_nullifiers in 1u32..5,
+            stays_open: bool,
+        ) {
+            let mut request_starts = Vec::new();
+            let mut replies = Vec::new();
+            let mut next = START;
+            for block_count in block_counts {
+                let mut items = stream_items(next..next + block_count);
+                if !stays_open {
+                    items.push(Err(interrupted_error()));
+                }
+                request_starts.push(next);
+                replies.push(Ok(items));
+                next += block_count;
+            }
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap();
+
+            let run = runtime.block_on(run_with_replies(
+                next,
+                max_nullifiers as usize,
+                stays_open,
+                replies,
+            ));
+
+            prop_assert!(run.result.is_ok());
+            prop_assert_eq!(run.request_starts, request_starts);
+            let task_ranges: Vec<_> = (START..next)
+                .step_by(max_nullifiers as usize)
+                .map(|start| (start, next.min(start + max_nullifiers)))
+                .collect();
+            prop_assert_eq!(run.task_ranges, task_ranges);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nullifier_stream_is_not_read_past_the_last_block() {
+        for trailing_item in [
+            Err(interrupted_error()),
+            Err(unavailable_error()),
+            Ok(block_at(END - 1)),
+            Ok(block_at(END)),
+        ] {
+            let mut items = stream_items(START..END);
+            items.push(trailing_item);
+
+            let run = run_with_replies(END, 10, false, vec![Ok(items)]).await;
+            assert!(run.result.is_ok());
+            assert_eq!(run.request_starts, [START]);
+            assert_eq!(run.task_ranges, [(START, END)]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn missing_or_unordered_nullifier_blocks_are_rejected() {
+        for heights in [
+            vec![],
+            vec![START],
+            vec![START + 1],
+            vec![START - 1, START, START + 1, START + 2],
+            vec![START, START, START + 1, START + 2],
+            vec![START, START + 2],
+            vec![START, START + 2, START + 1],
+        ] {
+            let items = heights.iter().map(|height| Ok(block_at(*height))).collect();
+
+            let run = run_with_replies(END, 10, false, vec![Ok(items)]).await;
+            assert_eq!(run.task_ranges, []);
+            assert!(
+                matches!(run.error(), SourceError::InvalidData(_)),
+                "{heights:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nullifier_stream_error_is_returned() {
+        let refused = run_with_replies(END, 10, false, vec![Err(unavailable_error())]).await;
+        assert_eq!(refused.error(), unavailable_error());
+
+        let items = vec![Ok(block_at(START)), Err(unavailable_error())];
+        let failed = run_with_replies(END, 10, false, vec![Ok(items)]).await;
+        assert_eq!(failed.error(), unavailable_error());
+
+        let interrupted_reply = || Ok(vec![Err(interrupted_error())]);
+        let stalled = run_with_replies(
+            END,
+            10,
+            false,
+            vec![interrupted_reply(), interrupted_reply()],
+        )
+        .await;
+        assert_eq!(stalled.request_starts, [START, START]);
+        assert_eq!(stalled.error(), interrupted_error());
+
+        let silent = run_with_replies(END, 10, true, vec![Ok(vec![]), Ok(vec![])]).await;
+        assert!(matches!(silent.error(), SourceError::Timeout(_)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nullifier_request_without_a_reply_fails() {
+        let run = |fetch_sender| async move {
+            let range = BlockHeight::from_u32(START)..BlockHeight::from_u32(END);
+            let batcher = NullifierBatcher::new(range, 10, BlockHeight::from_u32(END));
+            let (batch_sender, _batch_receiver) = mpsc::channel(1);
+            send_nullifier_tasks(fetch_sender, batcher, &batch_sender, &Notify::new()).await
+        };
+
+        let (fetch_sender, _fetch_receiver) = mpsc::unbounded_channel();
+        assert!(matches!(
+            run(fetch_sender).await,
+            Err(ServerError::RequestFailed(SourceError::Timeout(_)))
+        ));
+
+        let (fetch_sender, fetch_receiver) = mpsc::unbounded_channel();
+        drop(fetch_receiver);
+        assert!(matches!(
+            run(fetch_sender).await,
+            Err(ServerError::FetcherDropped)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nullifier_scan_emits_no_events() {
+        let mut tasks = JoinSet::new();
+        let (fetch_sender, mut fetch_receiver) = mpsc::unbounded_channel();
+        let wake = Arc::new(Notify::new());
+        let scan_range = ScanRange::from_parts(
+            BlockHeight::from_u32(START)..BlockHeight::from_u32(END),
+            ScanPriority::ScannedWithoutMapping,
+        );
+        let mut batcher = Batcher::new(MAIN_NETWORK, fetch_sender.clone());
+        batcher.run(1, &mut tasks, wake.clone());
+        batcher.add_scan_task(ScanTask::from_parts(
+            scan_range.clone(),
+            None,
+            None,
+            BTreeSet::new(),
+            HashMap::new(),
+            BlockHeight::from_u32(END),
+            HashMap::new(),
+        ));
+        let Some(FetchRequest::NullifierRange(reply, _)) = fetch_receiver.recv().await else {
+            panic!("only nullifiers are requested");
+        };
+        let _ = reply.send(Ok(BlockStream {
+            blocks: stream::iter(stream_items(START..END)).boxed(),
+            unverified_source: None,
+        }));
+        timeout(STREAM_OPEN_TIMEOUT, wake.notified()).await.unwrap();
+        assert!(!batcher.is_batching());
+        batcher.update_batch_store();
+
+        let (results_sender, mut results_receiver) = mpsc::unbounded_channel();
+        let (events, mut event_receiver) = SyncEmitter::new(8);
+        let mut worker = ScanWorker::new(
+            0,
+            MAIN_NETWORK,
+            results_sender,
+            fetch_sender,
+            HashMap::new(),
+            events,
+        );
+        worker.run(1, &mut tasks, wake.clone());
+        worker.add_batch(batcher.batch.take().unwrap());
+        timeout(SCAN_TASK_TIMEOUT, wake.notified()).await.unwrap();
+
+        assert!(!worker.is_scanning());
+        let (scanned_range, scan_results) = results_receiver.try_recv().unwrap();
+        assert_eq!(scanned_range, scan_range);
+        assert_eq!(scan_results.unwrap().nullifiers.sapling.len(), 3);
+        assert!(event_receiver.try_recv().is_err());
     }
 }

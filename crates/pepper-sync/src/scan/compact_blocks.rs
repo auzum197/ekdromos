@@ -1,9 +1,14 @@
 use std::{
     cmp,
     collections::{BTreeMap, BTreeSet, HashMap},
+    ops::Range,
+    time::Duration,
 };
 
-use chain_router::chain::{CompactAction, CompactBlock, CompactOutputDescription};
+use chain_router::{
+    SourceError,
+    chain::{BlockNullifiers, CompactAction, CompactBlock, CompactOutputDescription},
+};
 use incrementalmerkletree::{Marking, Position, Retention};
 use orchard::tree::MerkleHashOrchard;
 use sapling_crypto::Node;
@@ -19,6 +24,7 @@ use crate::{
     engine::WalletBlockOps as _,
     error::{ContinuityError, ScanError, ServerError},
     keys::{KeyId, ScanningKeyOps, ScanningKeys},
+    sync::{ScanPriority, ScanRange},
     utils::{
         get_compact_block_hash, get_compact_block_height, get_compact_block_prev_hash,
         get_compact_tx_txid,
@@ -32,7 +38,7 @@ use zcash_protocol::{PoolType, ShieldedPool};
 
 use self::runners::{BatchRunners, DecryptedOutput};
 
-use super::{DecryptedNoteData, InitialScanData, ScanData, collect_nullifiers};
+use super::{DecryptedNoteData, InitialScanData, ScanData, ScanResults, collect_nullifiers};
 
 mod runners;
 
@@ -570,6 +576,146 @@ fn set_checkpoint_retentions<L>(
     }
 }
 
+/// The nullifiers of consecutive blocks, which were discarded after the first scan of the blocks.
+///
+/// Only [`NullifierBatcher`] makes this type, and the scan range is calculated from the blocks, so
+/// the two always agree.
+#[derive(Debug)]
+pub(crate) struct NullifierTask {
+    start: BlockHeight,
+    blocks: Vec<BlockNullifiers>,
+    chain_height: BlockHeight,
+}
+
+impl NullifierTask {
+    pub(crate) fn scan_range(&self) -> ScanRange {
+        ScanRange::from_parts(
+            self.start..self.start + self.blocks.len() as u32,
+            ScanPriority::ScannedWithoutMapping,
+        )
+    }
+
+    /// Maps each nullifier to the block and the transaction that reveal it.
+    pub(crate) fn scan(self) -> ScanResults {
+        let mut nullifiers = NullifierMap::new();
+        for block in self.blocks {
+            for transaction in block.transactions {
+                let target = ScanTarget {
+                    block_height: block.height,
+                    txid: transaction.txid,
+                    narrow_scan_area: false,
+                };
+                nullifiers
+                    .sapling
+                    .extend(transaction.sapling.into_iter().map(|nf| (nf, target)));
+                nullifiers
+                    .orchard
+                    .extend(transaction.orchard.into_iter().map(|nf| (nf, target)));
+                nullifiers
+                    .ironwood
+                    .extend(transaction.ironwood.into_iter().map(|nf| (nf, target)));
+            }
+        }
+
+        ScanResults {
+            nullifiers,
+            outpoints: BTreeMap::new(),
+            scanned_blocks: BTreeMap::new(),
+            wallet_transactions: HashMap::new(),
+            sapling_located_trees: Vec::new(),
+            orchard_located_trees: Vec::new(),
+            ironwood_located_trees: Vec::new(),
+            chain_height: self.chain_height,
+            fetch_duration: Duration::ZERO,
+            decryption_duration: Duration::ZERO,
+            tree_duration: Duration::ZERO,
+        }
+    }
+}
+
+/// Divides the blocks of a range into tasks of at most `max_nullifiers` nullifiers, or of one block if it
+/// has more.
+///
+/// Accepts each block of the range one time and in sequence. A block that is left out can contain
+/// a spend of the wallet.
+pub(crate) struct NullifierBatcher {
+    missing_range: Range<BlockHeight>,
+    max_nullifiers: usize,
+    pending_task: NullifierTask,
+    pending_nullifier_count: usize,
+}
+
+impl NullifierBatcher {
+    pub(crate) fn new(
+        range: Range<BlockHeight>,
+        max_nullifiers: usize,
+        chain_height: BlockHeight,
+    ) -> Self {
+        Self {
+            pending_task: NullifierTask {
+                start: range.start,
+                blocks: Vec::new(),
+                chain_height,
+            },
+            pending_nullifier_count: 0,
+            missing_range: range,
+            max_nullifiers,
+        }
+    }
+
+    /// The blocks that are not accepted yet, or `None` if there are none.
+    pub(crate) fn missing_range(&self) -> Option<Range<BlockHeight>> {
+        (!self.missing_range.is_empty()).then(|| self.missing_range.clone())
+    }
+
+    /// Adds the next block. Returns the pending task if the block does not fit in it.
+    pub(crate) fn push(
+        &mut self,
+        block: BlockNullifiers,
+    ) -> Result<Option<NullifierTask>, SourceError> {
+        if self.missing_range.is_empty() || block.height != self.missing_range.start {
+            return Err(SourceError::InvalidData(format!(
+                "nullifiers of block {} are not in sequence",
+                block.height
+            )));
+        }
+        let nullifier_count: usize = block
+            .transactions
+            .iter()
+            .map(|tx| tx.sapling.len() + tx.orchard.len() + tx.ironwood.len())
+            .sum();
+        let full_task = (!self.pending_task.blocks.is_empty()
+            && self.pending_nullifier_count + nullifier_count > self.max_nullifiers)
+            .then(|| {
+                let next_task = NullifierTask {
+                    start: block.height,
+                    blocks: Vec::new(),
+                    chain_height: self.pending_task.chain_height,
+                };
+                self.pending_nullifier_count = 0;
+                std::mem::replace(&mut self.pending_task, next_task)
+            });
+
+        self.pending_nullifier_count += nullifier_count;
+        self.missing_range.start = block.height + 1;
+        self.pending_task.blocks.push(block);
+
+        Ok(full_task)
+    }
+
+    /// The last task. Fails if a block of the range is missing.
+    pub(crate) fn finish(self) -> Result<NullifierTask, SourceError> {
+        if !self.missing_range.is_empty() || self.pending_task.blocks.is_empty() {
+            return Err(SourceError::InvalidData(format!(
+                "no nullifiers for block {}",
+                self.missing_range.start
+            )));
+        }
+
+        Ok(self.pending_task)
+    }
+}
+
 #[cfg(all(test, not(feature = "darkside_test")))]
 mod tests {
     use chain_router::chain::TreeSizes;
@@ -638,5 +784,156 @@ mod tests {
         let compact_block = compact_block_with_ironwood_size(7);
         let wallet_block = wallet_block_with_ironwood_size(0);
         assert!(check_tree_size(&compact_block, &wallet_block).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod nullifier_batcher_tests {
+    use chain_router::chain::TxNullifiers;
+    use proptest::prelude::*;
+    use zcash_protocol::TxId;
+
+    use super::*;
+
+    const START: u32 = 100;
+    const CHAIN_HEIGHT: BlockHeight = BlockHeight::from_u32(900);
+
+    fn bytes_from_number(number: u32) -> [u8; 32] {
+        let mut bytes = [0; 32];
+        bytes[..4].copy_from_slice(&number.to_le_bytes());
+        bytes
+    }
+
+    fn orchard_nullifier(number: u32) -> orchard::note::Nullifier {
+        orchard::note::Nullifier::from_bytes(&bytes_from_number(number)).unwrap()
+    }
+
+    fn empty_block(height: u32) -> BlockNullifiers {
+        BlockNullifiers {
+            height: BlockHeight::from_u32(height),
+            transactions: Vec::new(),
+        }
+    }
+
+    fn batcher(end: u32, max_nullifiers: usize) -> NullifierBatcher {
+        let range = BlockHeight::from_u32(START)..BlockHeight::from_u32(end);
+        NullifierBatcher::new(range, max_nullifiers, CHAIN_HEIGHT)
+    }
+
+    type TxCounts = (usize, usize, usize);
+
+    /// Consecutive blocks with different nullifiers, from the counts of each transaction.
+    fn blocks_with_counts(counts: &[Vec<TxCounts>]) -> Vec<BlockNullifiers> {
+        let mut numbers = 0..;
+        (START..)
+            .zip(counts)
+            .map(|(height, transactions)| BlockNullifiers {
+                height: BlockHeight::from_u32(height),
+                transactions: transactions
+                    .iter()
+                    .map(|&(sapling, orchard, ironwood)| TxNullifiers {
+                        txid: TxId::from_bytes(bytes_from_number(numbers.next().unwrap())),
+                        sapling: (&mut numbers)
+                            .take(sapling)
+                            .map(|number| sapling_crypto::Nullifier(bytes_from_number(number)))
+                            .collect(),
+                        orchard: (&mut numbers)
+                            .take(orchard)
+                            .map(orchard_nullifier)
+                            .collect(),
+                        ironwood: (&mut numbers)
+                            .take(ironwood)
+                            .map(orchard_nullifier)
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn spend_targets<'a, Nf: Copy + 'a>(
+        blocks: &'a [BlockNullifiers],
+        pool: impl Fn(&'a TxNullifiers) -> &'a [Nf],
+    ) -> Vec<(Nf, ScanTarget)> {
+        let mut spends = Vec::new();
+        for block in blocks {
+            for tx in &block.transactions {
+                let target = ScanTarget {
+                    block_height: block.height,
+                    txid: tx.txid,
+                    narrow_scan_area: false,
+                };
+                spends.extend(pool(tx).iter().map(|nf| (*nf, target)));
+            }
+        }
+        spends
+    }
+
+    proptest! {
+        #[test]
+        fn batcher_fills_each_task_and_maps_each_nullifier(
+            counts in prop::collection::vec(
+                prop::collection::vec((0usize..3, 0usize..3, 0usize..3), 0..3),
+                1..8,
+            ),
+            max_nullifiers in 0usize..20,
+        ) {
+            let blocks = blocks_with_counts(&counts);
+            let mut batcher = batcher(START + blocks.len() as u32, max_nullifiers);
+            let mut tasks = Vec::new();
+            for block in blocks.clone() {
+                tasks.extend(batcher.push(block).unwrap());
+            }
+            tasks.push(batcher.finish().unwrap());
+
+            let nullifier_count = |blocks: &[BlockNullifiers]| -> usize {
+                let txs = blocks.iter().flat_map(|block| &block.transactions);
+                txs.map(|tx| tx.sapling.len() + tx.orchard.len() + tx.ironwood.len()).sum()
+            };
+            let mut start = 0;
+            for task in tasks {
+                let range = task.scan_range().block_range().clone();
+                prop_assert_eq!(u32::from(range.start), START + start as u32);
+                let end = (u32::from(range.end) - START) as usize;
+                let task_blocks = &blocks[start..end];
+                prop_assert!(!task_blocks.is_empty());
+                prop_assert!(task_blocks.len() == 1 || nullifier_count(task_blocks) <= max_nullifiers);
+                prop_assert!(end == blocks.len() || nullifier_count(&blocks[start..=end]) > max_nullifiers);
+
+                let mapped = task.scan();
+                prop_assert_eq!(mapped.chain_height, CHAIN_HEIGHT);
+                let sapling = spend_targets(task_blocks, |tx| &tx.sapling);
+                let orchard = spend_targets(task_blocks, |tx| &tx.orchard);
+                let ironwood = spend_targets(task_blocks, |tx| &tx.ironwood);
+                prop_assert_eq!(mapped.nullifiers.sapling, BTreeMap::from_iter(sapling));
+                prop_assert_eq!(mapped.nullifiers.orchard, BTreeMap::from_iter(orchard));
+                prop_assert_eq!(mapped.nullifiers.ironwood, BTreeMap::from_iter(ironwood));
+                start = end;
+            }
+            prop_assert_eq!(start, blocks.len());
+        }
+
+        #[test]
+        fn batcher_accepts_only_the_next_block(
+            length in 1u32..10,
+            accepted in 0u32..10,
+            height in START - 2..START + 12,
+        ) {
+            let end = START + length;
+            let next = START + accepted.min(length);
+            let mut batcher = batcher(end, 0);
+            for height in START..next {
+                batcher.push(empty_block(height)).unwrap();
+            }
+
+            let is_next = height == next && next < end;
+            prop_assert_eq!(batcher.push(empty_block(height)).is_ok(), is_next);
+            let first_missing = if is_next { next + 1 } else { next };
+            prop_assert_eq!(
+                batcher.missing_range().map(|range| u32::from(range.start)),
+                (first_missing < end).then_some(first_missing)
+            );
+            prop_assert_eq!(batcher.finish().is_ok(), first_missing == end);
+        }
     }
 }

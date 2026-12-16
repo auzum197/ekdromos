@@ -1028,6 +1028,10 @@ async fn dropped_transaction_fails_at_its_expiry_height() {
 }
 
 mod strict_chain {
+    use std::time::Duration;
+
+    use ekdromos_common::config::PerformanceLevel;
+    use ekdromos_common::engine::SyncStateOps as _;
     use ekdromos_common::status::ConfirmationStatus;
     use tonic::Code;
     use zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS;
@@ -1169,6 +1173,107 @@ mod strict_chain {
         recipient.sync_and_await().await.unwrap();
         assert_eq!(net.chain.read().await.faults.pending(Rpc::BlockRange), 0);
         check_client_balances!(recipient, i: FUNDING o: 0 s: 0 t: 0);
+    }
+
+    /// The spend is in the chain tip shard, which is scanned before the note is found. With
+    /// `PerformanceLevel::Low` its nullifiers are discarded, so only the second request for them
+    /// can show that the note is spent. Each of those requests takes one of `nullifier_faults`.
+    async fn assert_refetch_detects_the_spend(nullifier_faults: Vec<Fault>) {
+        const SHARD_ENDS: [u32; 2] = [20, 30];
+
+        let mut net = MockNet::launch().await;
+        let seed = crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED;
+        let mut sender = net.client(seed).await;
+        let mut restored = net.client(seed).await;
+
+        net.chain.write().await.mine_empty_blocks(15);
+        let address = get_base_address(&sender, PoolType::Shielded(ShieldedPool::Orchard)).await;
+        fund(&net, vec![(&address, FUNDING, None)], 20).await;
+        sender.sync_and_await().await.unwrap();
+        let spend_txid = from_inputs::quick_send(
+            &mut sender,
+            vec![(&external_address(PoolType::ORCHARD), 90_000, None)],
+        )
+        .await
+        .unwrap()
+        .head;
+        net.generate_blocks(5).await;
+
+        {
+            let chain_type = net.chain_type();
+            let mut wallet = restored.wallet().write().await;
+            wallet.wallet_settings.sync_config.performance_level = PerformanceLevel::Low;
+            for pool in [ShieldedPool::Sapling, ShieldedPool::Orchard] {
+                wallet.sync_state.add_shard_ranges(
+                    &chain_type,
+                    pool,
+                    SHARD_ENDS.map(BlockHeight::from_u32),
+                );
+            }
+        }
+        let fault_count = nullifier_faults.len();
+        {
+            let mut chain = net.chain.write().await;
+            for fault in [
+                Fault::Delay(Duration::ZERO),
+                Fault::Delay(Duration::ZERO),
+                Fault::TruncateStream { after: 1 },
+            ] {
+                chain.faults.inject(Rpc::BlockRange, fault);
+            }
+            for fault in nullifier_faults {
+                chain.faults.inject(Rpc::BlockRangeNullifiers, fault);
+            }
+        }
+
+        restored.sync_and_await().await.unwrap();
+
+        let unused_fault_count = net
+            .chain
+            .read()
+            .await
+            .faults
+            .pending(Rpc::BlockRangeNullifiers);
+        assert!(
+            unused_fault_count < fault_count,
+            "the scan order did not cause a refetch"
+        );
+        let wallet = restored.wallet().read().await;
+        assert_eq!(wallet.wallet_transactions.len(), 2);
+        assert!(
+            wallet.wallet_transactions[&spend_txid]
+                .status()
+                .is_confirmed()
+        );
+        drop(wallet);
+        check_client_balances!(restored, i: 0 o: 0 s: 0 t: 0);
+    }
+
+    #[tokio::test]
+    async fn sync_detects_a_spend_from_refetched_nullifiers() {
+        assert_refetch_detects_the_spend(vec![Fault::Delay(Duration::ZERO)]).await;
+    }
+
+    #[tokio::test]
+    async fn sync_detects_a_spend_after_interrupted_nullifier_streams() {
+        assert_refetch_detects_the_spend(vec![Fault::TruncateStream { after: 7 }; 20]).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "reproduces a failure: the retry for full blocks requests an empty range"]
+    async fn sync_recovers_from_a_stream_interrupted_after_its_last_block() {
+        let mut net = MockNet::launch().await;
+        let mut client = net
+            .client(crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
+            .await;
+        net.chain.write().await.mine_empty_blocks(5);
+        let block_count = net.chain_height().await as usize;
+        net.chain.write().await.faults.inject(
+            Rpc::BlockRange,
+            Fault::TruncateStream { after: block_count },
+        );
+
+        client.sync_and_await().await.unwrap();
     }
 
     #[tokio::test]

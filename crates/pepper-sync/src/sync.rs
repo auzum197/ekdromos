@@ -241,6 +241,7 @@ where
     });
 
     let mut wallet_guard = wallet.write().await;
+    remove_unrecorded_data(&mut *wallet_guard)?;
 
     let mut intervals = tip::REPETITION_INTERVALS.iter();
     let chain_tip = loop {
@@ -337,14 +338,17 @@ where
     )
     .await?;
 
-    state::update_scan_ranges(
+    if let Some(reverted_to) = state::update_scan_ranges(
         consensus_parameters,
         fetch_request_sender.clone(),
         last_known_chain_height,
         chain_height,
         &mut *wallet_guard,
     )
-    .await?;
+    .await?
+    {
+        events.emit(SyncEvent::Reorg { reverted_to });
+    }
 
     state::set_initial_state(
         consensus_parameters,
@@ -1665,6 +1669,44 @@ where
         .then_some(SyncEvent::TxDiscovered { txid, status }))
 }
 
+/// Removes the wallet data above the highest scanned block if a shard tree has note commitments above it.
+///
+/// The scan of a block can stop after its note commitments are in the trees and before the block is recorded. If
+/// the block is then replaced, its note commitments conflict with those of the new chain, and no comparison of block
+/// hashes finds them.
+fn remove_unrecorded_data<W>(wallet: &mut W) -> Result<(), SyncError<W::Error>>
+where
+    W: SyncWallet + SyncBlocks + SyncTransactions + SyncNullifiers + SyncOutPoints + SyncShardTrees,
+{
+    let Some(highest_scanned_height) = wallet
+        .get_sync_state()
+        .map_err(SyncError::WalletError)?
+        .highest_scanned_height()
+    else {
+        return Ok(());
+    };
+    if wallet.get_wallet_block(highest_scanned_height).is_err() {
+        return Ok(());
+    }
+    let shard_trees = wallet.get_shard_trees().map_err(SyncError::WalletError)?;
+    if !witness::is_ahead(&shard_trees.sapling, highest_scanned_height)
+        && !witness::is_ahead(&shard_trees.orchard, highest_scanned_height)
+        && !witness::is_ahead(&shard_trees.ironwood, highest_scanned_height)
+    {
+        return Ok(());
+    }
+
+    tracing::warn!(
+        "Removing wallet data above block {highest_scanned_height}, which is not recorded."
+    );
+    truncate_wallet_data(wallet, highest_scanned_height)?;
+    wallet
+        .get_sync_state_mut()
+        .map_err(SyncError::WalletError)?
+        .truncate_shard_ranges(highest_scanned_height);
+    wallet.set_save_flag().map_err(SyncError::WalletError)
+}
+
 /// Removes wallet blocks, transactions, nullifiers, outpoints and shard tree data above the given `truncate_height`.
 fn truncate_wallet_data<W>(
     wallet: &mut W,
@@ -1949,6 +1991,10 @@ where
     wallet
         .get_nullifiers_mut()?
         .orchard
+        .retain(|_, scan_target| scan_target.block_height > fully_scanned_height);
+    wallet
+        .get_nullifiers_mut()?
+        .ironwood
         .retain(|_, scan_target| scan_target.block_height > fully_scanned_height);
     wallet
         .get_sync_state_mut()?

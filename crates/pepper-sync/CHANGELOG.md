@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Fixed
+- Ironwood nullifiers are removed from the wallet when all blocks up to their height are scanned, as for the
+  other pools. Before, the wallet file kept each Ironwood nullifier of the chain, and they counted toward the
+  limit of the nullifier map.
+- A tip block that is replaced between the tip request and the block request at the start of a sync run is
+  removed with its note commitments and nullifiers. Before, its blocks were scanned again over the old data, and
+  a later run stopped with `Inserted root conflicts with existing root`.
+- A sync run starts with the removal of note commitments above the highest scanned block. This repairs a
+  wallet file with such data, and a wallet whose last commit stopped before it recorded the block.
 - The second request for discarded nullifiers uses the new `chain_router::chain::BlockNullifiers`.
   Before, the sync stopped with `action commitment: expected 32 bytes, found 0`.
 - The start of a sync run compares block hashes when the tip of the source is at or below the wallet

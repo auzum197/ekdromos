@@ -23,12 +23,15 @@
 use std::time::Duration;
 
 use ekdromos_common::status::ConfirmationStatus;
+use ekdromos_common::wallet::MAX_REORG_ALLOWANCE;
 use pepper_sync::SyncEvent;
+use shardtree::store::ShardStore as _;
 use zcash_protocol::PoolType;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::BlockHeight;
 
 use crate::check_client_balances;
+use crate::lightclient::LightClient;
 use crate::testutils::lightclient::{from_inputs, get_base_address};
 use crate::testutils::mock_indexer::{Fault, MockNet, Rpc, faucet_funding_transaction};
 
@@ -257,4 +260,140 @@ async fn reorg_expires_outgoing_transaction() {
     recipient.sync_and_await().await.unwrap();
     check_client_balances!(sender, i: FUNDING o: 0 s: 0 t: 0);
     check_client_balances!(recipient, i: 0 o: 0 s: 0 t: 0);
+}
+
+/// A wallet, and a net whose blocks each pay another wallet, at the returned address.
+async fn net_with_a_commitment_in_each_block() -> (MockNet, LightClient, String) {
+    let mut net = MockNet::launch().await;
+    let wallet = net
+        .client(crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        .await;
+    let miner = net
+        .client(crate::testutils::vectors::seeds::ABANDON_ART_SEED)
+        .await;
+    let address = get_base_address(&miner, PoolType::Shielded(ShieldedPool::Orchard)).await;
+    net.set_miner_address(&address);
+    (net, wallet, address)
+}
+
+async fn assert_ironwood_root_at_the_tip(net: &MockNet, wallet: &LightClient) {
+    let chain = net.chain.read().await;
+    let wallet = wallet.wallet().read().await;
+    let root = wallet
+        .shard_trees
+        .ironwood
+        .root_at_checkpoint_id(&BlockHeight::from_u32(chain.tip()))
+        .unwrap();
+    assert_eq!(root, Some(chain.ironwood_root()));
+}
+
+#[tokio::test]
+async fn rollback_within_the_allowance_restores_the_tree() {
+    for depth in [1, 10, 100, MAX_REORG_ALLOWANCE] {
+        let (net, mut wallet, _) = net_with_a_commitment_in_each_block().await;
+        net.generate_blocks(MAX_REORG_ALLOWANCE + 50).await;
+        wallet.sync_and_await().await.unwrap();
+
+        let tip = net.chain_height().await;
+        net.chain.write().await.reorg_to(tip - depth);
+        net.generate_blocks(depth + 3).await;
+
+        wallet.sync_and_await().await.unwrap();
+        assert_ironwood_root_at_the_tip(&net, &wallet).await;
+    }
+}
+
+/// The nullifiers of scanned blocks can show no new spend, because all notes in and below those
+/// blocks are known.
+#[tokio::test]
+async fn nullifiers_are_removed_when_all_blocks_are_scanned() {
+    let (net, mut wallet, _) = net_with_a_commitment_in_each_block().await;
+    for _ in 0..2 {
+        net.generate_blocks(20).await;
+        wallet.sync_and_await().await.unwrap();
+        let wallet = wallet.wallet().read().await;
+        assert_eq!(wallet.nullifier_map.sapling.len(), 0);
+        assert_eq!(wallet.nullifier_map.orchard.len(), 0);
+        assert_eq!(wallet.nullifier_map.ironwood.len(), 0);
+    }
+}
+
+/// The tip is the block of the wallet when the run requests it, and is replaced before the run
+/// compares the block itself. The next tip request is slower than the scan of the replacement.
+#[tokio::test]
+async fn tip_replaced_at_the_start_of_a_sync_leaves_no_old_commitments() {
+    let (net, mut wallet, _) = net_with_a_commitment_in_each_block().await;
+    net.generate_blocks(30).await;
+    wallet.sync_and_await().await.unwrap();
+
+    {
+        let faults = &mut net.chain.write().await.faults;
+        faults.inject(Rpc::SubtreeRoots, Fault::Delay(Duration::from_millis(500)));
+        faults.inject(Rpc::LatestBlock, Fault::Delay(Duration::ZERO));
+        faults.inject(Rpc::LatestBlock, Fault::Delay(Duration::from_secs(2)));
+    }
+    let chain = net.chain.clone();
+    let replacement = tokio::spawn(async move {
+        while chain.read().await.faults.pending(Rpc::SubtreeRoots) > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let mut chain = chain.write().await;
+        let tip = chain.tip();
+        chain.reorg_to(tip - 1);
+        chain.mine_empty_blocks(1);
+    });
+    wallet.sync_and_await().await.unwrap();
+    replacement.await.unwrap();
+    {
+        let wallet = wallet.wallet().read().await;
+        let tree = &wallet.shard_trees.ironwood;
+        let tip = BlockHeight::from_u32(net.chain_height().await);
+        let checkpoint = tree.store().get_checkpoint(&tip).unwrap().unwrap();
+        assert_eq!(tree.max_leaf_position(None).unwrap(), checkpoint.position());
+    }
+
+    net.generate_blocks(5).await;
+    wallet.sync_and_await().await.unwrap();
+    assert_ironwood_root_at_the_tip(&net, &wallet).await;
+}
+
+/// The spend of the wallet is found during the commit of its block, after the commitments are in
+/// the tree. The request for its transaction fails, and the block is then replaced.
+#[tokio::test]
+async fn sync_recovers_if_a_block_is_replaced_after_its_commit_failed() {
+    let (mut net, mut wallet, external_address) = net_with_a_commitment_in_each_block().await;
+    let address = get_base_address(&wallet, PoolType::Shielded(ShieldedPool::Orchard)).await;
+    let funding = faucet_funding_transaction(vec![(address.as_str(), FUNDING, None)]).await;
+    net.generate_blocks(15).await;
+    net.chain.write().await.mine_block(vec![funding]);
+    net.generate_blocks(5).await;
+    let mut sender = net
+        .client(crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        .await;
+    sender.sync_and_await().await.unwrap();
+    wallet.sync_and_await().await.unwrap();
+
+    from_inputs::quick_send(
+        &mut sender,
+        vec![(&external_address, FUNDING - 10_000, None)],
+    )
+    .await
+    .unwrap();
+    net.generate_blocks(1).await;
+    {
+        let mut chain = net.chain.write().await;
+        chain.garble_tip_ciphertexts();
+        chain.faults.inject(
+            Rpc::Transaction,
+            Fault::Fail(tonic::Code::NotFound, "no such transaction".into()),
+        );
+    }
+    wallet.sync_and_await().await.unwrap_err();
+
+    let tip = net.chain_height().await;
+    net.chain.write().await.reorg_to(tip - 1);
+    net.generate_blocks(5).await;
+
+    wallet.sync_and_await().await.unwrap();
+    assert_ironwood_root_at_the_tip(&net, &wallet).await;
 }

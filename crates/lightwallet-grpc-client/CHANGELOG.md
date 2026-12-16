@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The bindings are `lightwallet-protocol` 0.7.0 from `auzum197/lightwallet-protocol-rust`.
+- `Request::Nullifiers` returns `Response::Nullifiers`. It failed on each block with an Orchard or
+  Ironwood action, because the server sends no commitment, key or ciphertext for that request.
 - Moved into the wallet library workspace from `auzum197/zingo-common` at `0cc4060`.
 
 ### Removed

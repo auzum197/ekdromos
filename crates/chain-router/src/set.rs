@@ -9,7 +9,9 @@ use crate::{
     ChainSource, EventReceiver, Failover, Integrity, Request, RequestEvent, RequestKind, Response,
     ResponseStream, Route, Router, SourceError, SourceId, SourceInfo, TransportInfo, TxidRule,
     WalletIdentifier,
-    chain::{BlockId, CompactBlock, RawTransaction, ServerInfo, SubtreeRoot, TreeState},
+    chain::{
+        BlockId, BlockNullifiers, CompactBlock, RawTransaction, ServerInfo, SubtreeRoot, TreeState,
+    },
 };
 
 /// Why the caller can accept a result.
@@ -218,8 +220,8 @@ impl SourceSet {
     pub async fn nullifiers(
         &self,
         range: Range<BlockHeight>,
-    ) -> Result<Fetched<ResponseStream<CompactBlock>>, SourceError> {
-        typed!(self.send(Request::Nullifiers(range)).await?, Blocks)
+    ) -> Result<Fetched<ResponseStream<BlockNullifiers>>, SourceError> {
+        typed!(self.send(Request::Nullifiers(range)).await?, Nullifiers)
     }
 
     /// See [`Request::PqBlocks`].
@@ -305,6 +307,9 @@ impl SourceSet {
                 Ok(match response {
                     Response::Blocks(blocks) => {
                         Response::Blocks(self.watch(id, kind, start, blocks))
+                    }
+                    Response::Nullifiers(blocks) => {
+                        Response::Nullifiers(self.watch(id, kind, start, blocks))
                     }
                     Response::SubtreeRoots(roots) => {
                         Response::SubtreeRoots(self.watch(id, kind, start, roots))
@@ -464,6 +469,7 @@ enum Collected {
     Tip(BlockId),
     Block(CompactBlock),
     Blocks(Vec<CompactBlock>),
+    Nullifiers(Vec<BlockNullifiers>),
     TreeState(TreeState),
     SubtreeRoots(Vec<SubtreeRoot>),
     Transaction(RawTransaction),
@@ -478,6 +484,7 @@ impl Collected {
             Response::Tip(tip) => Collected::Tip(tip),
             Response::Block(block) => Collected::Block(block),
             Response::Blocks(blocks) => Collected::Blocks(blocks.try_collect().await?),
+            Response::Nullifiers(blocks) => Collected::Nullifiers(blocks.try_collect().await?),
             Response::TreeState(tree_state) => Collected::TreeState(tree_state),
             Response::SubtreeRoots(roots) => Collected::SubtreeRoots(roots.try_collect().await?),
             Response::Transaction(tx) => Collected::Transaction(tx),
@@ -496,6 +503,7 @@ impl Collected {
             Collected::Tip(tip) => Response::Tip(tip),
             Collected::Block(block) => Response::Block(block),
             Collected::Blocks(blocks) => Response::Blocks(restream(blocks)),
+            Collected::Nullifiers(blocks) => Response::Nullifiers(restream(blocks)),
             Collected::TreeState(tree_state) => Response::TreeState(tree_state),
             Collected::SubtreeRoots(roots) => Response::SubtreeRoots(restream(roots)),
             Collected::Transaction(tx) => Response::Transaction(tx),
@@ -539,7 +547,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        AllowedIdentifiers, Bandwidth, Quorum, SourceExposure, SourceHealth, chain::BlockHash,
+        AllowedIdentifiers, Bandwidth, Quorum, SourceExposure, SourceHealth,
+        chain::{BlockHash, TxNullifiers},
     };
 
     struct Mock {
@@ -551,6 +560,7 @@ mod tests {
         submit_error: Option<SourceError>,
         breaks_streams: bool,
         wrong_kind: bool,
+        nullifier: u8,
         delay: Duration,
         calls: AtomicUsize,
     }
@@ -567,6 +577,7 @@ mod tests {
             submit_error: None,
             breaks_streams: false,
             wrong_kind: false,
+            nullifier: 1,
             delay: Duration::ZERO,
             calls: AtomicUsize::new(0),
         })
@@ -619,6 +630,13 @@ mod tests {
                         Response::Blocks(stream::iter([cut]).boxed())
                     }
                     Request::Blocks(_) => Response::Blocks(stream::empty().boxed()),
+                    Request::Nullifiers(range) => {
+                        let mut blocks = vec![Ok(nullifiers_at(range.start, self.nullifier))];
+                        if self.breaks_streams {
+                            blocks.push(Err(SourceError::Interrupted("cut".into())));
+                        }
+                        Response::Nullifiers(stream::iter(blocks).boxed())
+                    }
                     Request::Transaction(_) => Response::Transaction(RawTransaction {
                         data: Vec::new(),
                         mined_height: None,
@@ -649,6 +667,18 @@ mod tests {
                     _ => return Err(SourceError::Unsupported("mock".into())),
                 })
             })
+        }
+    }
+
+    fn nullifiers_at(height: BlockHeight, byte: u8) -> BlockNullifiers {
+        BlockNullifiers {
+            height,
+            transactions: vec![TxNullifiers {
+                txid: TxId::from_bytes([0; 32]),
+                sapling: vec![sapling_crypto::Nullifier([byte; 32])],
+                orchard: Vec::new(),
+                ironwood: Vec::new(),
+            }],
         }
     }
 
@@ -703,7 +733,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn each_request_to_a_source_gives_one_event() {
+    async fn each_request_to_a_source_emits_one_event() {
         let (down, up) = (failing(), mock(UNVERIFIED, 10, "a"));
         let (events, receiver) = recorded();
         let sources = set(&[&down, &up], Failover::default()).with_events(receiver);
@@ -727,7 +757,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failure_inside_a_stream_gives_a_second_event() {
+    async fn failure_inside_a_stream_emits_a_second_event() {
         let broken = custom(|source| source.breaks_streams = true);
         let (events, receiver) = recorded();
         let sources = set(&[&broken], Failover::default()).with_events(receiver);
@@ -746,6 +776,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failure_inside_a_nullifier_stream_reaches_the_router_and_the_events() {
+        let broken = custom(|source| source.breaks_streams = true);
+        let router = Arc::new(Failover::default());
+        let (events, receiver) = recorded();
+        let sources = set(&[&broken], router.clone()).with_events(receiver);
+
+        let mut blocks = sources.nullifiers(HEIGHT..HEIGHT + 5).await.unwrap().value;
+        assert_eq!(blocks.try_next().await, Ok(Some(nullifiers_at(HEIGHT, 1))));
+        assert_eq!(router.health(SourceId(0)), SourceHealth::Healthy);
+        let cut = SourceError::Interrupted("cut".into());
+        assert_eq!(blocks.try_next().await, Err(cut.clone()));
+
+        assert_eq!(router.health(SourceId(0)), SourceHealth::Failing(1));
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].kind, RequestKind::Nullifiers);
+        assert_eq!(events[1].result, Err(cut));
+    }
+
+    #[tokio::test]
+    async fn quorum_needs_two_sources_with_equal_nullifiers() {
+        let source = |nullifier| custom(|source| source.nullifier = nullifier);
+        let range = HEIGHT..HEIGHT + 1;
+
+        for (nullifiers, agreed) in [
+            ([1, 1, 1], Some(1)),
+            ([1, 1, 2], Some(1)),
+            ([1, 2, 1], Some(1)),
+            ([2, 1, 1], Some(1)),
+            ([1, 2, 3], None),
+        ] {
+            let [a, b, c] = nullifiers.map(source);
+            let fetched = set(&[&a, &b, &c], AskAll).nullifiers(range.clone()).await;
+            match (fetched, agreed) {
+                (Ok(fetched), Some(nullifier)) => {
+                    assert_eq!(fetched.basis, IntegrityBasis::Quorum(2));
+                    let blocks: Vec<_> = fetched.value.try_collect().await.unwrap();
+                    assert_eq!(blocks, [nullifiers_at(HEIGHT, nullifier)]);
+                }
+                (Err(error), None) => assert_eq!(error, SourceError::Disagreement),
+                (fetched, _) => panic!("{nullifiers:?}: {:?}", fetched.map(|f| f.basis)),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn response_with_the_wrong_block_type_is_unexpected() {
+        struct WrongBlockType(SourceInfo);
+
+        impl ChainSource for WrongBlockType {
+            fn info(&self) -> &SourceInfo {
+                &self.0
+            }
+
+            fn execute(&self, request: Request) -> BoxFuture<'_, Result<Response, SourceError>> {
+                let response = match request {
+                    Request::Nullifiers(_) => Response::Blocks(stream::empty().boxed()),
+                    _ => Response::Nullifiers(stream::empty().boxed()),
+                };
+                Box::pin(async move { Ok(response) })
+            }
+        }
+
+        let info = SourceInfo::new("wrong block type", UNVERIFIED, TransportInfo::direct());
+        let sources = SourceSet::single(WrongBlockType(info));
+        let range = HEIGHT..HEIGHT + 1;
+        for error in [
+            sources.nullifiers(range.clone()).await.err(),
+            sources.blocks(range.clone()).await.err(),
+            sources.pq_blocks(range).await.err(),
+        ] {
+            assert_eq!(error, Some(SourceError::UnexpectedResponse));
+        }
+    }
+
+    #[tokio::test]
     async fn event_has_the_duration_of_the_request() {
         let delay = Duration::from_millis(20);
         let slow = custom(|source| source.delay = delay);
@@ -758,7 +864,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn router_in_an_arc_gives_the_health_of_each_source() {
+    async fn router_in_an_arc_returns_the_health_of_each_source() {
         let router = Arc::new(Failover::default());
         let (down, up) = (failing(), mock(UNVERIFIED, 10, "a"));
         let sources = set(&[&down, &up], router.clone());
@@ -922,7 +1028,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn route_info_gives_the_weakest_transport_on_the_route() {
+    async fn route_info_returns_the_weakest_transport_on_the_route() {
         let (direct, private) = (
             mock(UNVERIFIED, 10, "a"),
             custom(|source| {

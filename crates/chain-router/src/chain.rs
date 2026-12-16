@@ -159,6 +159,28 @@ impl PartialEq for CompactTx {
 
 impl Eq for CompactTx {}
 
+/// The nullifiers in a block. A source returns no other data of the spends and the outputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockNullifiers {
+    /// Block height.
+    pub height: BlockHeight,
+    /// Nullifiers of each transaction of the block.
+    pub transactions: Vec<TxNullifiers>,
+}
+
+/// The nullifiers in a transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxNullifiers {
+    /// Transaction ID.
+    pub txid: TxId,
+    /// Nullifiers of the Sapling spends.
+    pub sapling: Vec<sapling_crypto::Nullifier>,
+    /// Nullifiers of the Orchard actions.
+    pub orchard: Vec<orchard::note::Nullifier>,
+    /// Nullifiers of the Ironwood actions.
+    pub ironwood: Vec<orchard::note::Nullifier>,
+}
+
 impl fmt::Debug for CompactTx {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CompactTx")

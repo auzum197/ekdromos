@@ -19,7 +19,6 @@ use zip32::AccountId;
 use crate::{
     client::{self, FetchRequest},
     error::{ScanError, ServerError},
-    sync::ScanPriority,
     utils::{get_compact_block_height, get_compact_tx_txid},
     wallet::{NullifierMap, OutputId, ScanTarget, WalletBlock, WalletTransaction},
     witness::{self, Frontiers, LocatedTreeData, WitnessData},
@@ -190,34 +189,6 @@ where
             != scan_range.block_range().end - 1
     {
         panic!("compact blocks do not match scan range!")
-    }
-
-    if scan_range.priority() == ScanPriority::ScannedWithoutMapping {
-        let mut nullifiers = NullifierMap::new();
-        for block in &compact_blocks {
-            for transaction in &block.transactions {
-                collect_nullifiers(
-                    &mut nullifiers,
-                    get_compact_block_height(block),
-                    transaction,
-                );
-            }
-        }
-
-        return Ok(ScanResults {
-            nullifiers,
-            outpoints: BTreeMap::new(),
-            scanned_blocks: BTreeMap::new(),
-            wallet_transactions: HashMap::new(),
-            sapling_located_trees: Vec::new(),
-            orchard_located_trees: Vec::new(),
-            ironwood_located_trees: Vec::new(),
-            chain_height,
-            // this path only collects nullifiers, so none of the timed phases run
-            fetch_duration: Duration::ZERO,
-            decryption_duration: Duration::ZERO,
-            tree_duration: Duration::ZERO,
-        });
     }
 
     // each phase is timed separately so consumers see where a batch spends its time and can

@@ -7,7 +7,9 @@ use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight};
 
 use crate::{
     RequestKind, SourceError,
-    chain::{BlockId, CompactBlock, RawTransaction, ServerInfo, SubtreeRoot, TreeState},
+    chain::{
+        BlockId, BlockNullifiers, CompactBlock, RawTransaction, ServerInfo, SubtreeRoot, TreeState,
+    },
 };
 
 /// A stream of items from a source.
@@ -25,7 +27,7 @@ pub enum Request {
     Block(BlockHeight),
     /// A range of compact blocks.
     Blocks(Range<BlockHeight>),
-    /// A range of compact blocks with nullifiers only.
+    /// The nullifiers in a range of blocks.
     Nullifiers(Range<BlockHeight>),
     /// A range of compact blocks with post-quantum transparent inputs and outputs only. A source
     /// that does not have this data must fail with [`SourceError::Unsupported`], because blocks
@@ -120,8 +122,10 @@ pub enum Response {
     Tip(BlockId),
     /// Response to [`Request::Block`].
     Block(CompactBlock),
-    /// Response to [`Request::Blocks`], [`Request::Nullifiers`] and [`Request::PqBlocks`].
+    /// Response to [`Request::Blocks`] and [`Request::PqBlocks`].
     Blocks(ResponseStream<CompactBlock>),
+    /// Response to [`Request::Nullifiers`].
+    Nullifiers(ResponseStream<BlockNullifiers>),
     /// Response to [`Request::TreeState`].
     TreeState(TreeState),
     /// Response to [`Request::SubtreeRoots`].
@@ -141,6 +145,7 @@ impl fmt::Debug for Response {
             Response::Tip(_) => "Tip",
             Response::Block(_) => "Block",
             Response::Blocks(_) => "Blocks",
+            Response::Nullifiers(_) => "Nullifiers",
             Response::TreeState(_) => "TreeState",
             Response::SubtreeRoots(_) => "SubtreeRoots",
             Response::Transaction(_) => "Transaction",

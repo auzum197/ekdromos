@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{RwLock, mpsc};
-use tokio_stream::Stream;
+use tokio_stream::{Stream, StreamExt as _};
 
 use lightwallet_grpc_client::lightwallet_protocol::{
     Address, AddressList, Balance, BlockId, BlockRange, ChainMetadata, ChainSpec, CompactBlock,
@@ -393,6 +393,8 @@ pub enum Rpc {
     Block,
     /// `GetBlockRange` and `GetBlockRangeNullifiers`.
     BlockRange,
+    /// `GetBlockRangeNullifiers` only.
+    BlockRangeNullifiers,
     /// `GetTreeState`.
     TreeState,
     /// `GetLatestTreeState`.
@@ -1739,6 +1741,33 @@ fn without_pq(mut transaction: CompactTx) -> CompactTx {
     transaction
 }
 
+/// Keeps only the data that lightwalletd sends for `GetBlockNullifiers` and
+/// `GetBlockRangeNullifiers`.
+fn with_nullifiers_only(mut block: CompactBlock) -> CompactBlock {
+    for transaction in &mut block.vtx {
+        for action in transaction
+            .actions
+            .iter_mut()
+            .chain(&mut transaction.ironwood_actions)
+        {
+            action.cmx.clear();
+            action.ephemeral_key.clear();
+            action.ciphertext.clear();
+        }
+        transaction.outputs.clear();
+        transaction.vin.clear();
+        transaction.vout.clear();
+        transaction.pq_vin.clear();
+        transaction.pq_vout.clear();
+    }
+    if let Some(sizes) = &mut block.chain_metadata {
+        sizes.sapling_commitment_tree_size = 0;
+        sizes.orchard_commitment_tree_size = 0;
+        sizes.ironwood_commitment_tree_size = 0;
+    }
+    block
+}
+
 type ResponseStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
 fn stream_with_fault<T: Send + 'static>(items: Vec<T>, fault: Option<Fault>) -> ResponseStream<T> {
@@ -1838,7 +1867,8 @@ impl CompactTxStreamer for MockIndexerService {
         &self,
         request: Request<BlockId>,
     ) -> Result<Response<CompactBlock>, Status> {
-        self.get_block(request).await
+        let block = self.get_block(request).await?;
+        Ok(block.map(with_nullifiers_only))
     }
 
     type GetBlockRangeStream = ResponseStream<CompactBlock>;
@@ -1872,11 +1902,18 @@ impl CompactTxStreamer for MockIndexerService {
         &self,
         request: Request<BlockRange>,
     ) -> Result<Response<Self::GetBlockRangeNullifiersStream>, Status> {
+        let fault = self.fault_for(Rpc::BlockRangeNullifiers).await?;
         let mut range = request.into_inner();
         range
             .pool_types
             .retain(|pool| *pool != ProtoPoolType::PqTransparent as i32);
-        self.get_block_range(Request::new(range)).await
+        let blocks = self.get_block_range(Request::new(range)).await?;
+        let blocks = blocks
+            .into_inner()
+            .map(|block| block.map(with_nullifiers_only))
+            .collect::<Result<_, _>>()
+            .await?;
+        Ok(Response::new(stream_with_fault(blocks, fault)))
     }
 
     async fn get_tree_state(
@@ -2562,7 +2599,6 @@ pub async fn faucet_funding_transaction_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio_stream::StreamExt as _;
 
     const REWARD: Zatoshis = Zatoshis::const_from_u64(1_000_000);
     const SPEND_VALUE: Zatoshis = Zatoshis::const_from_u64(990_000);

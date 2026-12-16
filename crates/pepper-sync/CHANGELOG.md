@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Fixed
+- The second request for discarded nullifiers uses the new `chain_router::chain::BlockNullifiers`.
+  Before, the sync stopped with `action commitment: expected 32 bytes, found 0`.
 - The start of a sync run compares block hashes when the tip of the source is at or below the wallet
   height. A source that is behind on the wallet's chain removes no wallet data: the run requests the
   tip again after 1, 2, 4 and 8 seconds, then fails with the new `error::ServerError::SourceBehind`.

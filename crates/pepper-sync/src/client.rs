@@ -10,7 +10,7 @@ use zcash_protocol::consensus::{self, BlockHeight};
 
 use chain_router::{
     Fetched, IntegrityBasis, ResponseStream, SourceError, SourceId, SourceSet,
-    chain::{BlockId, CompactBlock, RawTransaction, TreeState},
+    chain::{BlockId, BlockNullifiers, CompactBlock, RawTransaction, TreeState},
 };
 #[cfg(not(feature = "darkside_test"))]
 use futures::TryStreamExt as _;
@@ -37,9 +37,9 @@ pub(crate) enum Policy {
 }
 
 /// A block range, and its source if the blocks need verification.
-pub struct BlockStream {
-    /// The compact blocks.
-    pub blocks: ResponseStream<CompactBlock>,
+pub struct BlockStream<T> {
+    /// The blocks.
+    pub blocks: ResponseStream<T>,
     /// The source of the blocks, if they need verification.
     pub unverified_source: Option<SourceId>,
 }
@@ -59,11 +59,11 @@ impl Policy {
 
     /// `checkable` is whether the tree states have a better basis than one unverified source.
     /// Without that, the check of a block range proves nothing.
-    pub(crate) fn admit_blocks(
+    pub(crate) fn admit_blocks<T>(
         self,
-        fetched: Result<Fetched<ResponseStream<CompactBlock>>, SourceError>,
+        fetched: Result<Fetched<ResponseStream<T>>, SourceError>,
         checkable: bool,
-    ) -> Result<BlockStream, ServerError> {
+    ) -> Result<BlockStream<T>, ServerError> {
         let fetched = fetched?;
         let assumed = fetched.basis == IntegrityBasis::Assumed;
         let unverified_source = match self {
@@ -137,12 +137,12 @@ pub enum FetchRequest {
     ),
     /// Gets the specified range of compact blocks from the server (end exclusive).
     CompactBlockRange(
-        oneshot::Sender<Result<BlockStream, ServerError>>,
+        oneshot::Sender<Result<BlockStream<CompactBlock>, ServerError>>,
         Range<BlockHeight>,
     ),
     /// Gets the specified range of nullifiers from the server (end exclusive).
     NullifierRange(
-        oneshot::Sender<Result<BlockStream, ServerError>>,
+        oneshot::Sender<Result<BlockStream<BlockNullifiers>, ServerError>>,
         Range<BlockHeight>,
     ),
     /// Gets the specified range of compact blocks with post-quantum transparent data only (end
@@ -235,7 +235,7 @@ pub(crate) async fn get_compact_block(
 pub(crate) async fn get_compact_block_range(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     block_range: Range<BlockHeight>,
-) -> Result<BlockStream, ServerError> {
+) -> Result<BlockStream<CompactBlock>, ServerError> {
     let (reply_sender, reply_receiver) = oneshot::channel();
     fetch_request_sender
         .send(FetchRequest::CompactBlockRange(reply_sender, block_range))
@@ -255,13 +255,11 @@ pub(crate) async fn get_compact_block_range(
 
 /// Gets the specified range of nullifiers from the server (end exclusive).
 ///
-/// Nullifiers are stored in compact blocks where the actions contain only nullifiers.
-///
 /// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
 pub(crate) async fn get_nullifier_range(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     block_range: Range<BlockHeight>,
-) -> Result<BlockStream, ServerError> {
+) -> Result<BlockStream<BlockNullifiers>, ServerError> {
     let (reply_sender, reply_receiver) = oneshot::channel();
     fetch_request_sender
         .send(FetchRequest::NullifierRange(reply_sender, block_range))

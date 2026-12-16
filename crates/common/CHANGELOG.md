@@ -45,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `keys`: `UnifiedKeyStore`, `UnifiedAddressId`, `ReceiverSelection` and `KeyError` moved from
   `ekdromos::wallet`, and `TransparentScope` moved from `pepper_sync::keys::transparent`.
 - `keys::KeyError::SaplingClosedToDeposits`.
+- `config::SyncConfig::unrecognized_bundles`: `Store` (the default) or `Fail` for a transaction of
+  the wallet with bundles unknown to this version. A config without it is read as `Store`.
+- `transaction::ChainTransaction`: reads a v7 transaction that has bundle types, bundle variants
+  or a consensus branch unknown to the build. The known bundles are read and the unknown ones are
+  left out. `wallet::WalletTransaction::unrecognized` gives the unknown bundles and the original
+  bytes, which the wallet file keeps for a later build.
+- `pq`: post-quantum transparent receivers and coins. `external_receivers` derives the ZIP 333
+  receivers from the seed. `PqLedger` holds the watched receivers, the coins and the last scanned
+  block. `encode_viewing_key` and `decode_viewing_key` convert receivers to and from a Revision 2
+  unified incoming viewing key.
 - `wallet::WalletTransaction::zip233_amount`: the amount a v7 transaction removes from
   circulation.
 
@@ -52,8 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `wallet::WalletTransaction::total_value_sent` counts the post-quantum transparent outputs of a
   v7 transaction.
-- The zakura-common crates are at 7.0.0-alpha.8, which adds NU8. NU8 is active on testnet from
-  height 4,726,000 and has no mainnet height. `LocalNetwork` has the field `nu8`, and
+- The zakura-common crates are at 7.0.0, which adds NU8. NU8 is active on testnet from height
+  4,726,000 and on mainnet from height 3,685,000. `LocalNetwork` has the field `nu8`, and
   `REGTEST_NETWORK` leaves it unset. `keys::decode_unified_address` and the types of these crates
   in the public API follow the new versions.
 - `shardtree` is the package `zcashlabs-shardtree`

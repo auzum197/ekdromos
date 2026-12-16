@@ -14,6 +14,7 @@ pub enum RequestKind {
     Block,
     Blocks,
     Nullifiers,
+    PqBlocks,
     TreeState,
     SubtreeRoots,
     Transaction,

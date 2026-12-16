@@ -363,6 +363,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         value: recipient_initial_funds,
         fee: Some(10_000),
         zip233_amount: 0,
+        unrecognized: None,
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             recipient_initial_funds,
@@ -398,6 +399,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         value: first_send_to_sapling,
         fee: Some(20_000),
         zip233_amount: 0,
+        unrecognized: None,
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             99_960_000,
@@ -434,6 +436,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         value: first_send_to_transparent,
         fee: Some(15_000),
         zip233_amount: 0,
+        unrecognized: None,
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             99_925_000,
@@ -518,6 +521,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         value: recipient_second_funding,
         fee: Some(10_000),
         zip233_amount: 0,
+        unrecognized: None,
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             recipient_second_funding,
@@ -561,6 +565,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         value: second_send_to_transparent,
         fee: Some(15_000),
         zip233_amount: 0,
+        unrecognized: None,
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             965_000,
@@ -585,6 +590,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         value: second_send_to_sapling,
         fee: Some(20_000),
         zip233_amount: 0,
+        unrecognized: None,
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             99_885_000,
@@ -628,6 +634,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         value: external_transparent_3,
         fee: Some(15_000),
         zip233_amount: 0,
+        unrecognized: None,
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             930_000,
@@ -1748,5 +1755,1088 @@ mod verification {
             "{error}"
         );
         assert_eq!(*router.0.lock().unwrap(), [SourceId(1)]);
+    }
+}
+
+mod nu8 {
+    use ekdromos_common::serialization::ReadableWriteable as _;
+    use lightwallet_grpc_client::lightwallet_protocol::{
+        BlockId, BlockRange, CompactPqTxOut, CompactTx, CompactTxStreamerClient,
+        PoolType as ProtoPoolType,
+    };
+    use pepper_sync::wallet::WalletTransaction;
+    use zcash_primitives::transaction::{
+        Transaction, TransactionData, TxVersion,
+        v7::{PqParts, PqTxOut, V7Fields},
+    };
+    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::value::ZatBalance;
+    use zcash_transparent::pq::ParameterSet;
+
+    use crate::config::{LocalNetwork, REGTEST_NETWORK};
+    use crate::lightclient::LightClient;
+    use crate::testutils::mock_indexer::{
+        MockChain, PqSupport, Rejection, faucet_funding_transaction_for,
+    };
+
+    use super::*;
+
+    const ACTIVATION: u32 = 10;
+    const FUNDING: u64 = 100_000;
+    const PAYMENT: u64 = 20_000;
+    const FEE: u64 = 10_000;
+    const PQ_OUTPUT: u64 = 1_000;
+
+    const NU7_NETWORK: LocalNetwork = LocalNetwork {
+        nu7: Some(BlockHeight::from_u32(1)),
+        ..REGTEST_NETWORK
+    };
+    const NU8_NETWORK: LocalNetwork = LocalNetwork {
+        nu8: Some(BlockHeight::from_u32(ACTIVATION)),
+        ..NU7_NETWORK
+    };
+
+    async fn launch() -> (MockNet, LightClient, String) {
+        let mut net = MockNet::launch_with(MockChain::with_activation_heights(NU8_NETWORK)).await;
+        let client = net
+            .client(crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
+            .await;
+        let address = get_base_address(&client, PoolType::Shielded(ShieldedPool::Orchard)).await;
+        (net, client, address)
+    }
+
+    /// Mines empty blocks until `height` is the next block.
+    async fn mine_until_next_is(net: &MockNet, height: u32) {
+        let mut chain = net.chain.write().await;
+        let count = height - 1 - chain.tip();
+        chain.mine_empty_blocks(count);
+    }
+
+    /// Sends [`PAYMENT`] through the strict mempool rules and returns the branch ID the
+    /// transaction was signed for.
+    async fn send_and_mine(net: &MockNet, sender: &mut LightClient) -> BranchId {
+        let txids = from_inputs::quick_send(
+            sender,
+            vec![(&external_address(PoolType::ORCHARD), PAYMENT, None)],
+        )
+        .await
+        .unwrap();
+        net.chain.write().await.mine_mempool();
+        sender.sync_and_await().await.unwrap();
+        let wallet = sender.wallet().read().await;
+        let sent = &wallet.wallet_transactions[&txids[0]];
+        assert!(sent.status().is_confirmed());
+        sent.transaction().consensus_branch_id()
+    }
+
+    /// A v7 transaction that pays `address` in the Ironwood pool and has one post-quantum
+    /// output. The Ironwood bundle is from a v6 transaction, so its signatures are not valid
+    /// for v7. Neither the mock chain nor the wallet verifies them.
+    async fn v7_payment(address: &str, value: u64) -> Vec<u8> {
+        let v6 = faucet_funding_transaction_for(NU8_NETWORK, vec![(address, value, None)]).await;
+        let v6 = Transaction::read(&v6[..], BranchId::Nu8).unwrap();
+        let ironwood = v6.ironwood_bundle().unwrap().clone();
+
+        let pq_output = ZatBalance::const_from_i64(PQ_OUTPUT as i64);
+        let mut fields = V7Fields::default();
+        fields.value_deltas.transparent = -pq_output;
+        fields.value_deltas.fee = (pq_output - *ironwood.value_balance()).unwrap();
+        let outputs = vec![PqTxOut::new(
+            Zatoshis::const_from_u64(PQ_OUTPUT),
+            ParameterSet::Bonsai,
+            [7; 32],
+        )];
+        let mut bytes = vec![];
+        TransactionData::from_parts_v7_with_pq(
+            BranchId::Nu8,
+            0,
+            BlockHeight::from_u32(0),
+            None,
+            None,
+            None,
+            Some(ironwood),
+            fields,
+            Some(PqParts::from_parts(vec![], outputs)),
+        )
+        .unwrap()
+        .freeze()
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
+        bytes
+    }
+
+    #[tokio::test]
+    async fn sends_are_accepted_on_each_side_of_the_activation_height() {
+        let (net, mut sender, address) = launch().await;
+        let funding =
+            faucet_funding_transaction_for(NU7_NETWORK, vec![(&address, FUNDING, None)]).await;
+        net.chain.write().await.mine_block(vec![funding]);
+
+        mine_until_next_is(&net, ACTIVATION - 1).await;
+        sender.sync_and_await().await.unwrap();
+        assert_eq!(send_and_mine(&net, &mut sender).await, BranchId::Nu7);
+
+        assert_eq!(net.chain_height().await, ACTIVATION - 1);
+        assert_eq!(send_and_mine(&net, &mut sender).await, BranchId::Nu8);
+
+        let remaining = FUNDING - 2 * (PAYMENT + FEE);
+        check_client_balances!(sender, i: remaining o: 0 s: 0 t: 0);
+    }
+
+    #[tokio::test]
+    async fn a_transaction_signed_without_nu8_is_rejected_from_the_activation_height() {
+        let (net, _, address) = launch().await;
+        mine_until_next_is(&net, ACTIVATION).await;
+        let stale =
+            faucet_funding_transaction_for(NU7_NETWORK, vec![(&address, FUNDING, None)]).await;
+
+        assert!(matches!(
+            net.chain.write().await.submit_transaction(stale),
+            Err(Rejection::BranchId {
+                expected: BranchId::Nu8,
+                found: BranchId::Nu7,
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_v7_transaction_is_rejected_below_the_activation_height() {
+        let (net, _, address) = launch().await;
+        mine_until_next_is(&net, ACTIVATION - 1).await;
+        let payment = v7_payment(&address, FUNDING).await;
+
+        assert!(matches!(
+            net.chain.write().await.submit_transaction(payment),
+            Err(Rejection::BranchId {
+                expected: BranchId::Nu7,
+                found: BranchId::Nu8,
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_note_received_in_a_v7_transaction_is_stored_and_spent() {
+        let (net, mut recipient, address) = launch().await;
+        mine_until_next_is(&net, ACTIVATION).await;
+        let payment = v7_payment(&address, FUNDING).await;
+        let txid = {
+            let mut chain = net.chain.write().await;
+            // The faucet spends a note that is not on this chain.
+            chain.rules.anchors = false;
+            let txid = chain.submit_transaction(payment).unwrap();
+            chain.rules.anchors = true;
+            chain.mine_mempool();
+            txid
+        };
+
+        recipient.sync_and_await().await.unwrap();
+        check_client_balances!(recipient, i: FUNDING o: 0 s: 0 t: 0);
+        {
+            let wallet = recipient.wallet().read().await;
+            let received = &wallet.wallet_transactions[&txid];
+            assert_eq!(received.transaction().version(), TxVersion::V7);
+
+            let chain_type = net.chain_type();
+            let mut stored = vec![];
+            received.write(&mut stored, &chain_type).unwrap();
+            let restored = WalletTransaction::read(&stored[..], &chain_type).unwrap();
+            assert_eq!(restored.transaction().txid(), txid);
+            assert_eq!(restored.total_value_received(), FUNDING);
+        }
+
+        assert_eq!(send_and_mine(&net, &mut recipient).await, BranchId::Nu8);
+        let remaining = FUNDING - PAYMENT - FEE;
+        check_client_balances!(recipient, i: remaining o: 0 s: 0 t: 0);
+    }
+
+    async fn compact_transactions(
+        net: &MockNet,
+        pool_types: Vec<i32>,
+    ) -> Result<Vec<CompactTx>, tonic::Status> {
+        let mut client = CompactTxStreamerClient::connect(net.indexer_uri().to_string())
+            .await
+            .unwrap();
+        let block_id = |height| {
+            Some(BlockId {
+                height,
+                hash: vec![],
+            })
+        };
+        let range = BlockRange {
+            start: block_id(1),
+            end: block_id(net.chain_height().await.into()),
+            pool_types,
+        };
+        let mut blocks = client.get_block_range(range).await?.into_inner();
+        let mut transactions = vec![];
+        while let Some(block) = blocks.message().await? {
+            transactions.extend(block.vtx);
+        }
+        Ok(transactions)
+    }
+
+    #[tokio::test]
+    async fn compact_blocks_have_pq_outputs_only_on_request() {
+        let (net, _, address) = launch().await;
+        mine_until_next_is(&net, ACTIVATION).await;
+        let payment = v7_payment(&address, FUNDING).await;
+        net.chain.write().await.mine_block(vec![payment]);
+
+        let served = compact_transactions(&net, vec![ProtoPoolType::PqTransparent as i32]).await;
+        assert_eq!(
+            served.unwrap()[0].pq_vout,
+            [CompactPqTxOut {
+                value: PQ_OUTPUT,
+                format: 0,
+                scheme: 1,
+                commitment: vec![7; 32],
+                index: 0,
+            }]
+        );
+        let default_pools = compact_transactions(&net, vec![]).await.unwrap();
+        assert!(default_pools[0].pq_vout.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_request_for_pq_outputs_fails_without_server_support() {
+        let (net, _, _) = launch().await;
+        {
+            let mut chain = net.chain.write().await;
+            chain.pq_support = PqSupport::Refused;
+            chain.mine_empty_blocks(1);
+        }
+
+        let refused = compact_transactions(&net, vec![ProtoPoolType::PqTransparent as i32]).await;
+        assert_eq!(refused.unwrap_err().code(), tonic::Code::Unimplemented);
+        assert!(compact_transactions(&net, vec![]).await.is_ok());
+    }
+
+    mod pq_scan {
+        use std::num::NonZeroU32;
+
+        use ekdromos_common::pq::{PqReceiver, SETTLEMENT_DEPTH};
+        use zcash_primitives::transaction::v7::{BundleId, Envelope, PqTxIn};
+        use zcash_transparent::{address::Script, bundle::OutPoint};
+
+        use crate::config::{Birthday, WalletConfig};
+        use crate::lightclient::{Encryption, store::MemoryStore};
+        use crate::testutils::default_test_wallet_settings;
+        use crate::wallet::summary::data::{SendType, TransactionKind};
+
+        use super::*;
+
+        const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
+        const VALUE: u64 = 40_000;
+
+        /// A v7 transaction with only post-quantum inputs and outputs. The mock chain takes it
+        /// in a block without validation, so the inputs have no signatures.
+        fn pq_transaction(spent: &[(TxId, u32)], paid: &[(PqReceiver, u64)]) -> (TxId, Vec<u8>) {
+            let inputs = spent
+                .iter()
+                .map(|(txid, index)| {
+                    let prevout = OutPoint::new(*txid.as_ref(), *index);
+                    PqTxIn::from_parts(prevout, Script::default(), u32::MAX)
+                })
+                .collect();
+            let outputs = paid
+                .iter()
+                .map(|(receiver, value)| {
+                    let value = Zatoshis::const_from_u64(*value);
+                    PqTxOut::new(value, receiver.parameters, receiver.commitment)
+                })
+                .collect();
+            let transaction = TransactionData::from_parts_v7_with_pq(
+                BranchId::Nu8,
+                0,
+                BlockHeight::from_u32(0),
+                None,
+                None,
+                None,
+                None,
+                V7Fields::default(),
+                Some(PqParts::from_parts(inputs, outputs)),
+            )
+            .unwrap()
+            .freeze()
+            .unwrap();
+            let mut bytes = vec![];
+            transaction.write(&mut bytes).unwrap();
+            (transaction.txid(), bytes)
+        }
+
+        fn other_receiver() -> PqReceiver {
+            PqReceiver {
+                parameters: ParameterSet::Bonsai,
+                commitment: [7; 32],
+            }
+        }
+
+        /// The receivers that the seed of the test wallet derives.
+        fn derived(key_index: u32) -> PqReceiver {
+            let phrase = crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED;
+            let mnemonic: bip0039::Mnemonic = bip0039::Mnemonic::from_phrase(phrase).unwrap();
+            let seed = secrecy::SecretVec::new(mnemonic.to_seed("").to_vec());
+            let chain_type = crate::config::ChainType::Regtest(NU8_NETWORK);
+            let key_indices = key_index..key_index + 1;
+            ekdromos_common::pq::external_receivers(chain_type, &seed, ACCOUNT, key_indices)
+                .unwrap()[0]
+        }
+
+        async fn create(net: &MockNet, config: WalletConfig) -> LightClient {
+            LightClient::create(
+                MemoryStore::default(),
+                net.chain_type(),
+                net.indexer_uri(),
+                config,
+                Encryption::None,
+            )
+            .await
+            .unwrap()
+        }
+
+        async fn seed_client(net: &MockNet) -> LightClient {
+            let config = WalletConfig::MnemonicPhrase {
+                mnemonic_phrase: crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED.into(),
+                no_of_accounts: NonZeroU32::MIN,
+                birthday: Birthday::Height(1),
+                wallet_settings: default_test_wallet_settings(),
+            };
+            create(net, config).await
+        }
+
+        /// A wallet with the unified full viewing key of `client` only.
+        async fn view_client(net: &MockNet, client: &LightClient) -> LightClient {
+            let ufvk = {
+                let wallet = client.wallet().read().await;
+                let keys = &wallet.unified_key_store[&ACCOUNT];
+                zcash_keys::keys::UnifiedFullViewingKey::try_from(keys)
+                    .unwrap()
+                    .encode(&net.chain_type())
+                    .unwrap()
+            };
+            let config = WalletConfig::Ufvk {
+                ufvk,
+                birthday: Birthday::Height(1),
+                wallet_settings: default_test_wallet_settings(),
+            };
+            create(net, config).await
+        }
+
+        async fn net_at_activation() -> MockNet {
+            let net = MockNet::launch_with(MockChain::with_activation_heights(NU8_NETWORK)).await;
+            mine_until_next_is(&net, ACTIVATION).await;
+            net
+        }
+
+        async fn mine(net: &MockNet, transactions: Vec<Vec<u8>>) {
+            net.chain.write().await.mine_block(transactions);
+        }
+
+        /// The unspent value and the scanned height.
+        async fn balance(client: &LightClient) -> (u64, Option<u32>) {
+            let balance = client.pq_balance(ACCOUNT).await.unwrap().unwrap();
+            (
+                balance.unspent.into_u64(),
+                balance.scanned_height.map(u32::from),
+            )
+        }
+
+        async fn kind_and_value(client: &LightClient, txid: TxId) -> (TransactionKind, u64) {
+            let summary = client.transaction_summary(txid).await.unwrap().unwrap();
+            (summary.kind, summary.value)
+        }
+
+        #[tokio::test]
+        async fn seed_wallet_finds_a_payment_and_its_spend() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let (paid, payment) =
+                pq_transaction(&[], &[(other_receiver(), 5), (derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (VALUE, Some(ACTIVATION)));
+            assert_eq!(
+                kind_and_value(&client, paid).await,
+                (TransactionKind::Received, VALUE)
+            );
+            check_client_balances!(client, i: 0 o: 0 s: 0 t: 0);
+
+            let change = VALUE - 30_000;
+            let (spent, spend) = pq_transaction(
+                &[(paid, 1)],
+                &[(other_receiver(), 30_000), (derived(0), change)],
+            );
+            mine(&net, vec![spend]).await;
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (change, Some(ACTIVATION + 1)));
+            assert_eq!(
+                kind_and_value(&client, spent).await,
+                (TransactionKind::Sent(SendType::Send), 30_000)
+            );
+            let summary = client.transaction_summary(spent).await.unwrap().unwrap();
+            assert_eq!(summary.outgoing_transparent_coins.len(), 1);
+            assert_eq!(summary.transparent_coins[0].value, change);
+        }
+
+        #[tokio::test]
+        async fn payment_and_spend_in_one_block_leave_no_balance() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let (paid, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            let (_, spend) = pq_transaction(&[(paid, 0)], &[(other_receiver(), VALUE)]);
+            mine(&net, vec![payment, spend]).await;
+
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (0, Some(ACTIVATION)));
+        }
+
+        #[tokio::test]
+        async fn view_wallet_finds_a_payment_below_its_tip_after_the_import() {
+            let net = net_at_activation().await;
+            let mut seed_client = seed_client(&net).await;
+            let mut client = view_client(&net, &seed_client).await;
+            let (paid, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            net.chain.write().await.mine_empty_blocks(5);
+
+            client.sync_and_await().await.unwrap();
+            assert_eq!(client.pq_balance(ACCOUNT).await.unwrap(), None);
+
+            seed_client.sync_and_await().await.unwrap();
+            let viewing_key = seed_client.export_pq_viewing_key(ACCOUNT).await.unwrap();
+            client
+                .import_pq_viewing_key(ACCOUNT, &viewing_key)
+                .await
+                .unwrap();
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (VALUE, Some(ACTIVATION + 5)));
+            assert_eq!(
+                kind_and_value(&client, paid).await,
+                (TransactionKind::Received, VALUE)
+            );
+        }
+
+        #[tokio::test]
+        async fn restored_wallet_finds_payments_to_later_receivers() {
+            let net = net_at_activation().await;
+            for key_index in 0..3 {
+                let (_, payment) = pq_transaction(&[], &[(derived(key_index), VALUE)]);
+                mine(&net, vec![payment]).await;
+                net.chain
+                    .write()
+                    .await
+                    .mine_empty_blocks(SETTLEMENT_DEPTH - 1);
+            }
+
+            let mut client = seed_client(&net).await;
+            client.sync_and_await().await.unwrap();
+            let tip = net.chain_height().await;
+            assert_eq!(balance(&client).await, (3 * VALUE, Some(tip)));
+            let wallet = client.wallet().read().await;
+            assert_eq!(wallet.pq_receivers(ACCOUNT).len(), 4);
+        }
+
+        #[tokio::test]
+        async fn payments_in_different_block_requests_are_found() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            for _ in 0..2 {
+                let height = net.chain_height().await;
+                let value = VALUE + u64::from(height);
+                let (_, payment) = pq_transaction(&[], &[(derived(0), value)]);
+                mine(&net, vec![payment]).await;
+                net.chain.write().await.mine_empty_blocks(1_100);
+            }
+
+            client.sync_and_await().await.unwrap();
+            let first = u64::from(ACTIVATION) - 1;
+            let expected = 2 * VALUE + first + (first + 1_101);
+            let tip = net.chain_height().await;
+            assert_eq!(balance(&client).await, (expected, Some(tip)));
+        }
+
+        #[tokio::test]
+        async fn reorg_replaces_the_payment() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            net.chain.write().await.mine_empty_blocks(2);
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (VALUE, Some(ACTIVATION + 2)));
+
+            net.chain.write().await.reorg_to(ACTIVATION - 1);
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE + 1)]);
+            net.chain.write().await.mine_empty_blocks(1);
+            mine(&net, vec![payment]).await;
+            net.chain.write().await.mine_empty_blocks(2);
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (VALUE + 1, Some(ACTIVATION + 3)));
+        }
+
+        #[tokio::test]
+        async fn server_without_pq_data_leaves_the_scanned_height() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            mine(&net, vec![]).await;
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (0, Some(ACTIVATION)));
+
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            for support in [PqSupport::Refused, PqSupport::Ignored] {
+                net.chain.write().await.pq_support = support;
+                client.sync_and_await().await.unwrap();
+                assert_eq!(balance(&client).await, (0, Some(ACTIVATION)), "{support:?}");
+            }
+
+            net.chain.write().await.pq_support = PqSupport::Served;
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (VALUE, Some(ACTIVATION + 1)));
+        }
+
+        #[tokio::test]
+        async fn rescan_finds_the_payment_again() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            client.sync_and_await().await.unwrap();
+
+            client.wallet().write().await.clear_all();
+            assert_eq!(balance(&client).await, (0, None));
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (VALUE, Some(ACTIVATION)));
+        }
+
+        #[tokio::test]
+        async fn wallet_file_keeps_the_coins() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            client.sync_and_await().await.unwrap();
+
+            let wallet = client.wallet().read().await;
+            let chain_type = net.chain_type();
+            let mut bytes = vec![];
+            wallet.write(&mut bytes, &chain_type).unwrap();
+            let restored = crate::wallet::LightWallet::read(&bytes[..], chain_type).unwrap();
+            assert_eq!(restored.pq_ledger(), wallet.pq_ledger());
+            assert_eq!(restored.pq_ledger().coins().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn coins_of_two_accounts_have_their_own_balances() {
+            let net = net_at_activation().await;
+            let config = WalletConfig::MnemonicPhrase {
+                mnemonic_phrase: crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED.into(),
+                no_of_accounts: NonZeroU32::new(2).unwrap(),
+                birthday: Birthday::Height(1),
+                wallet_settings: default_test_wallet_settings(),
+            };
+            let mut client = create(&net, config).await;
+            client.sync_and_await().await.unwrap();
+            let second = zip32::AccountId::try_from(1).unwrap();
+            let receiver = client.wallet().read().await.pq_receivers(second)[0];
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE), (receiver, 7)]);
+            mine(&net, vec![payment]).await;
+
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (VALUE, Some(ACTIVATION)));
+            let balance = client.pq_balance(second).await.unwrap().unwrap();
+            assert_eq!(balance.unspent, Zatoshis::const_from_u64(7));
+        }
+
+        #[tokio::test]
+        async fn payment_is_found_after_an_interrupted_block_stream() {
+            use crate::testutils::mock_indexer::{Fault, Rpc};
+
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            let interrupted = Fault::TruncateStream { after: 0 };
+            net.chain
+                .write()
+                .await
+                .faults
+                .inject(Rpc::BlockRange, interrupted);
+
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (VALUE, Some(ACTIVATION)));
+        }
+
+        #[tokio::test]
+        async fn move_to_ironwood_is_a_shield_and_a_move_in_the_pool_is_a_send_to_self() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let ironwood = get_base_address(&client, PoolType::ORCHARD).await;
+            let (paid, payment) =
+                pq_transaction(&[], &[(derived(0), VALUE), (derived(0), VALUE + 1)]);
+            mine(&net, vec![payment]).await;
+            client.sync_and_await().await.unwrap();
+
+            let (moved, own_payment) = pq_transaction(&[(paid, 0)], &[(derived(0), VALUE)]);
+            let (header, deltas, mut effects, mut auths) =
+                Envelope::read(&v7_payment(&ironwood, VALUE).await[..])
+                    .unwrap()
+                    .into_parts();
+            // the payment in Ironwood, with the transparent bundle of a spend of the second coin
+            let (_, spend) = pq_transaction(&[(paid, 1)], &[]);
+            let (_, _, spend_effects, spend_auths) =
+                Envelope::read(&spend[..]).unwrap().into_parts();
+            effects.retain(|effect| effect.bundle != BundleId::TRANSPARENT);
+            effects.splice(0..0, spend_effects);
+            auths.splice(0..0, spend_auths);
+            let mut shield = vec![];
+            Envelope::new(header, deltas, effects, auths)
+                .unwrap()
+                .write(&mut shield)
+                .unwrap();
+            let shielded = Transaction::read(&shield[..], BranchId::Nu8)
+                .unwrap()
+                .txid();
+            mine(&net, vec![own_payment, shield]).await;
+
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await.0, VALUE);
+            assert_eq!(
+                kind_and_value(&client, moved).await,
+                (TransactionKind::Sent(SendType::SendToSelf), VALUE)
+            );
+            assert_eq!(
+                kind_and_value(&client, shielded).await,
+                (TransactionKind::Sent(SendType::Shield), VALUE)
+            );
+        }
+
+        #[tokio::test]
+        async fn shorter_chain_replaces_the_payment() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            net.chain.write().await.mine_empty_blocks(5);
+            client.sync_and_await().await.unwrap();
+
+            net.chain.write().await.reorg_to(ACTIVATION - 1);
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE + 1)]);
+            mine(&net, vec![payment]).await;
+            net.chain.write().await.mine_empty_blocks(4);
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (VALUE + 1, Some(ACTIVATION + 4)));
+        }
+
+        /// A wallet that an earlier release synced past a payment has no ledger.
+        #[tokio::test]
+        async fn wallet_file_of_layout_41_finds_an_old_payment() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let (paid, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            net.chain.write().await.mine_empty_blocks(3);
+            net.chain.write().await.pq_support = PqSupport::Refused;
+            client.sync_and_await().await.unwrap();
+
+            let chain_type = net.chain_type();
+            let mut file = vec![];
+            {
+                let wallet = client.wallet().read().await;
+                wallet.write(&mut file, &chain_type).unwrap();
+                let mut ledger = vec![];
+                wallet.pq_ledger().write(&mut ledger, ()).unwrap();
+                file.truncate(file.len() - ledger.len());
+                file[..8].copy_from_slice(&41u64.to_le_bytes());
+            }
+            let restored = crate::wallet::LightWallet::read(&file[..], chain_type).unwrap();
+            assert!(restored.pq_ledger().receivers().is_empty());
+            *client.wallet().write().await = restored;
+
+            net.chain.write().await.pq_support = PqSupport::Served;
+            client.sync_and_await().await.unwrap();
+            assert_eq!(balance(&client).await, (VALUE, Some(ACTIVATION + 3)));
+            assert_eq!(
+                kind_and_value(&client, paid).await,
+                (TransactionKind::Received, VALUE)
+            );
+        }
+
+        #[tokio::test]
+        async fn viewing_key_is_refused_where_it_has_no_use() {
+            use crate::wallet::pq::PqKeyError;
+
+            let net = net_at_activation().await;
+            let mut seed_client = seed_client(&net).await;
+            let mut client = view_client(&net, &seed_client).await;
+            let exported = seed_client.export_pq_viewing_key(ACCOUNT).await;
+            assert!(matches!(exported, Err(PqKeyError::NoReceivers)));
+
+            seed_client.sync_and_await().await.unwrap();
+            let viewing_key = seed_client.export_pq_viewing_key(ACCOUNT).await.unwrap();
+            let refused = seed_client
+                .import_pq_viewing_key(ACCOUNT, &viewing_key)
+                .await;
+            assert!(matches!(refused, Err(PqKeyError::DerivedFromSeed)));
+            let other = zip32::AccountId::try_from(1).unwrap();
+            let refused = client.import_pq_viewing_key(other, &viewing_key).await;
+            assert!(matches!(refused, Err(PqKeyError::NoAccountKeys)));
+            let refused = client.import_pq_viewing_key(ACCOUNT, "uivk").await;
+            assert!(matches!(refused, Err(PqKeyError::ViewingKey(_))));
+        }
+    }
+
+    mod unrecognized_bundles {
+        use std::num::{NonZeroI64, NonZeroU32};
+
+        use pepper_sync::{error::SyncError, keys::decode_address};
+        use zcash_client_backend::address::Address;
+        use zcash_primitives::transaction::v7::{
+            BundleData, BundleId, BundleType, BundleVariant, Envelope, Header, ValuePoolDelta,
+        };
+        use zcash_transparent::bundle::{Authorized, Bundle, TxOut};
+
+        use super::*;
+
+        use crate::config::{Birthday, WalletConfig};
+        use crate::lightclient::{Encryption, error::LightClientError};
+        use crate::wallet::UnrecognizedBundlePolicy;
+
+        const NEW_TYPE: BundleId = BundleId::new(BundleType::new(9), BundleVariant::V0);
+        const NEW_VARIANT: BundleId = BundleId::new(BundleType::SAPLING, BundleVariant::new(1));
+        const LATER_BRANCH: u32 = 0x1234_5678;
+
+        /// Adds `bundle` to a v7 transaction and puts it in a branch after NU8.
+        fn add_bundle(bytes: &[u8], bundle: BundleId) -> Vec<u8> {
+            let (header, mut deltas, mut effects, mut auths) =
+                Envelope::read(bytes).unwrap().into_parts();
+            let value = NonZeroI64::new(-5).unwrap();
+            deltas.push(ValuePoolDelta { bundle, value });
+            deltas.sort_by_key(|delta| delta.bundle);
+            for (map, data) in [(&mut effects, vec![1, 2, 3]), (&mut auths, vec![4])] {
+                map.push(BundleData { bundle, data });
+                map.sort_by_key(|entry| entry.bundle);
+            }
+            let header = Header {
+                consensus_branch_id: LATER_BRANCH,
+                ..header
+            };
+            let mut bytes = vec![];
+            Envelope::new(header, deltas, effects, auths)
+                .unwrap()
+                .write(&mut bytes)
+                .unwrap();
+            bytes
+        }
+
+        /// The Ironwood bundle of a v6 transaction in a v7 transaction.
+        fn as_v7(v6: &[u8]) -> Vec<u8> {
+            let v6 = Transaction::read(v6, BranchId::Nu8).unwrap();
+            let mut bytes = vec![];
+            TransactionData::from_parts_v7(
+                BranchId::Nu8,
+                0,
+                BlockHeight::from_u32(0),
+                None,
+                None,
+                None,
+                v6.ironwood_bundle().cloned(),
+                V7Fields::default(),
+            )
+            .unwrap()
+            .freeze()
+            .unwrap()
+            .write(&mut bytes)
+            .unwrap();
+            bytes
+        }
+
+        /// The only transaction of the wallet.
+        async fn stored(client: &LightClient) -> (TxId, Vec<u8>, Vec<BundleId>) {
+            let wallet = client.wallet().read().await;
+            let [transaction] = wallet.wallet_transactions.values().collect::<Vec<_>>()[..] else {
+                panic!("the wallet has one transaction");
+            };
+            let parts = transaction.unrecognized().unwrap();
+            let mut original = vec![];
+            transaction.write_original(&mut original).unwrap();
+            assert_eq!(original, parts.bytes());
+            (transaction.txid(), original, parts.bundles().to_vec())
+        }
+
+        #[tokio::test]
+        async fn note_is_found_and_the_original_bytes_are_stored() {
+            for bundle in [NEW_TYPE, NEW_VARIANT] {
+                let (net, mut client, address) = launch().await;
+                mine_until_next_is(&net, ACTIVATION).await;
+                let payment = add_bundle(&v7_payment(&address, FUNDING).await, bundle);
+                net.chain.write().await.mine_block(vec![payment.clone()]);
+
+                client.sync_and_await().await.unwrap();
+                check_client_balances!(client, i: FUNDING o: 0 s: 0 t: 0);
+                let (txid, original, bundles) = stored(&client).await;
+                assert_eq!(original, payment);
+                assert_eq!(bundles, [bundle]);
+                let summary = client.transaction_summary(txid).await.unwrap().unwrap();
+                assert_eq!(summary.unrecognized.unwrap().bundles(), [bundle]);
+
+                let chain_type = net.chain_type();
+                let mut file = vec![];
+                let wallet = client.wallet().read().await;
+                wallet.write(&mut file, &chain_type).unwrap();
+                let restored = crate::wallet::LightWallet::read(&file[..], chain_type).unwrap();
+                assert_eq!(
+                    restored.wallet_transactions[&txid].unrecognized(),
+                    wallet.wallet_transactions[&txid].unrecognized()
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn note_is_spent_and_a_reorg_removes_it() {
+            let (net, mut client, address) = launch().await;
+            mine_until_next_is(&net, ACTIVATION).await;
+            let payment = add_bundle(&v7_payment(&address, FUNDING).await, NEW_TYPE);
+            net.chain.write().await.mine_block(vec![payment]);
+            client.sync_and_await().await.unwrap();
+            assert_eq!(send_and_mine(&net, &mut client).await, BranchId::Nu8);
+            let remaining = FUNDING - PAYMENT - FEE;
+            check_client_balances!(client, i: remaining o: 0 s: 0 t: 0);
+
+            net.chain.write().await.reorg_to(ACTIVATION - 1);
+            net.chain.write().await.mine_empty_blocks(4);
+            client.sync_and_await().await.unwrap();
+            check_client_balances!(client, i: 0 o: 0 s: 0 t: 0);
+        }
+
+        /// A v7 transaction with one output to the transparent address of `client`.
+        async fn transparent_payment(net: &MockNet, client: &LightClient) -> Vec<u8> {
+            let address = get_base_address(client, PoolType::Transparent).await;
+            let Ok(Address::Transparent(address)) = decode_address(&net.chain_type(), &address)
+            else {
+                panic!("the wallet has a transparent address");
+            };
+            let bundle = Bundle {
+                vin: vec![],
+                vout: vec![TxOut::new(
+                    Zatoshis::const_from_u64(FUNDING),
+                    address.script().into(),
+                )],
+                authorization: Authorized,
+            };
+            let mut payment = vec![];
+            TransactionData::from_parts_v7(
+                BranchId::Nu8,
+                0,
+                BlockHeight::from_u32(0),
+                Some(bundle),
+                None,
+                None,
+                None,
+                V7Fields::default(),
+            )
+            .unwrap()
+            .freeze()
+            .unwrap()
+            .write(&mut payment)
+            .unwrap();
+            payment
+        }
+
+        #[tokio::test]
+        async fn coin_of_a_transparent_address_is_found() {
+            let (net, mut client, _) = launch().await;
+            mine_until_next_is(&net, ACTIVATION).await;
+            let payment = transparent_payment(&net, &client).await;
+            let payment = add_bundle(&payment, NEW_TYPE);
+            net.chain.write().await.mine_block(vec![payment.clone()]);
+            net.chain.write().await.mine_empty_blocks(2);
+
+            client.sync_and_await().await.unwrap();
+            check_client_balances!(client, i: 0 o: 0 s: 0 t: FUNDING);
+            assert_eq!(stored(&client).await.1, payment);
+        }
+
+        async fn configure(client: &LightClient, policy: UnrecognizedBundlePolicy) {
+            let mut wallet = client.wallet().write().await;
+            wallet.wallet_settings.sync_config.unrecognized_bundles = policy;
+        }
+
+        /// Syncs and returns the bundles and the height of the failure.
+        async fn failure(client: &mut LightClient) -> (Vec<BundleId>, u32) {
+            let error = client.sync_and_await().await.unwrap_err();
+            let LightClientError::SyncError(SyncError::UnrecognizedBundles {
+                bundles,
+                block_height,
+                ..
+            }) = error
+            else {
+                panic!("{error}");
+            };
+            (bundles, block_height.into())
+        }
+
+        #[tokio::test]
+        async fn sync_fails_before_it_stores_the_transaction_if_configured() {
+            let (net, mut client, address) = launch().await;
+            configure(&client, UnrecognizedBundlePolicy::Fail).await;
+            mine_until_next_is(&net, ACTIVATION).await;
+            let payment = add_bundle(&v7_payment(&address, FUNDING).await, NEW_VARIANT);
+            net.chain.write().await.enter_mempool(payment);
+            client.sync_and_await().await.unwrap();
+
+            net.chain.write().await.mine_mempool();
+            for _ in 0..2 {
+                assert_eq!(failure(&mut client).await, (vec![NEW_VARIANT], ACTIVATION));
+                assert!(client.wallet().read().await.wallet_transactions.is_empty());
+            }
+
+            configure(&client, UnrecognizedBundlePolicy::Store).await;
+            client.sync_and_await().await.unwrap();
+            check_client_balances!(client, i: FUNDING o: 0 s: 0 t: 0);
+            configure(&client, UnrecognizedBundlePolicy::Fail).await;
+            assert_eq!(failure(&mut client).await, (vec![NEW_VARIANT], ACTIVATION));
+        }
+
+        #[tokio::test]
+        async fn spend_without_change_is_recorded_before_the_failure() {
+            let (mut net, mut client, address) = launch().await;
+            mine_until_next_is(&net, ACTIVATION).await;
+            let payment = v7_payment(&address, FUNDING).await;
+            net.chain.write().await.mine_block(vec![payment]);
+            client.sync_and_await().await.unwrap();
+            check_client_balances!(client, i: FUNDING o: 0 s: 0 t: 0);
+
+            let seed = crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED;
+            let config = WalletConfig::MnemonicPhrase {
+                mnemonic_phrase: seed.into(),
+                no_of_accounts: NonZeroU32::MIN,
+                birthday: Birthday::Height(1),
+                wallet_settings: crate::testutils::default_test_wallet_settings(),
+            };
+            let (store, chain_type, uri) = net.client_target();
+            let mut other = LightClient::create(store, chain_type, uri, config, Encryption::None)
+                .await
+                .unwrap();
+            other.sync_and_await().await.unwrap();
+            let recipient = external_address(PoolType::ORCHARD);
+            from_inputs::quick_send(&mut other, vec![(&recipient, FUNDING - FEE, None)])
+                .await
+                .unwrap();
+            let v6 = net.chain.write().await.take_mempool().remove(0);
+            let spend = add_bundle(&as_v7(&v6), NEW_TYPE);
+            net.chain.write().await.mine_block(vec![spend]);
+
+            configure(&client, UnrecognizedBundlePolicy::Fail).await;
+            let expected = (vec![NEW_TYPE], ACTIVATION + 1);
+            assert_eq!(failure(&mut client).await, expected);
+            configure(&client, UnrecognizedBundlePolicy::Store).await;
+            client.sync_and_await().await.unwrap();
+            check_client_balances!(client, i: 0 o: 0 s: 0 t: 0);
+        }
+
+        /// Changes the variant of the bundle of `bundle_type` to an unknown one.
+        fn change_variant(bytes: &[u8], bundle_type: BundleType) -> Vec<u8> {
+            let (header, mut deltas, mut effects, mut auths) =
+                Envelope::read(bytes).unwrap().into_parts();
+            deltas
+                .iter_mut()
+                .map(|delta| &mut delta.bundle)
+                .chain(effects.iter_mut().map(|effect| &mut effect.bundle))
+                .chain(auths.iter_mut().map(|auth| &mut auth.bundle))
+                .filter(|bundle| bundle.bundle_type == bundle_type)
+                .for_each(|bundle| bundle.variant = BundleVariant::new(1));
+            let mut bytes = vec![];
+            Envelope::new(header, deltas, effects, auths)
+                .unwrap()
+                .write(&mut bytes)
+                .unwrap();
+            bytes
+        }
+
+        /// The address query finds the transaction, although the wallet cannot read its outputs.
+        #[tokio::test]
+        async fn unknown_transparent_variant_is_identified_and_stored() {
+            let (net, mut client, _) = launch().await;
+            mine_until_next_is(&net, ACTIVATION).await;
+            let payment = transparent_payment(&net, &client).await;
+            let payment = change_variant(&payment, BundleType::TRANSPARENT);
+            let other = add_bundle(
+                &v7_payment(&external_address(PoolType::ORCHARD), 5).await,
+                NEW_TYPE,
+            );
+            {
+                let mut chain = net.chain.write().await;
+                chain.mine_block(vec![other, payment.clone()]);
+                let address = get_base_address(&client, PoolType::Transparent).await;
+                chain.reveal_transaction(&address, &payment);
+            }
+
+            client.sync_and_await().await.unwrap();
+            check_client_balances!(client, i: 0 o: 0 s: 0 t: 0);
+            let (_, original, bundles) = stored(&client).await;
+            assert_eq!(original, payment);
+            assert_eq!(bundles[0].bundle_type, BundleType::TRANSPARENT);
+        }
+
+        #[tokio::test]
+        async fn fee_of_an_unknown_variant_is_not_shown_as_zero() {
+            let (net, mut client, address) = launch().await;
+            mine_until_next_is(&net, ACTIVATION).await;
+            let payment = v7_payment(&address, FUNDING).await;
+            let payment = change_variant(&payment, BundleType::FEE);
+            net.chain.write().await.mine_block(vec![payment]);
+
+            client.sync_and_await().await.unwrap();
+            let (txid, ..) = stored(&client).await;
+            let summary = client.transaction_summary(txid).await.unwrap().unwrap();
+            assert_eq!((summary.value, summary.fee), (FUNDING, None));
+            assert!(!summary.to_string().contains("unrecognized bundles: none"));
+        }
+
+        #[tokio::test]
+        async fn policy_of_the_wallet_config_applies_from_the_first_sync() {
+            let (mut net, _, address) = launch().await;
+            mine_until_next_is(&net, ACTIVATION).await;
+            let payment = add_bundle(&v7_payment(&address, FUNDING).await, NEW_TYPE);
+            net.chain.write().await.mine_block(vec![payment]);
+
+            for (policy, fails) in [
+                (UnrecognizedBundlePolicy::default(), false),
+                (UnrecognizedBundlePolicy::Fail, true),
+            ] {
+                let mut wallet_settings = crate::testutils::default_test_wallet_settings();
+                wallet_settings.sync_config.unrecognized_bundles = policy;
+                let config = WalletConfig::MnemonicPhrase {
+                    mnemonic_phrase: crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED.into(),
+                    no_of_accounts: NonZeroU32::MIN,
+                    birthday: Birthday::Height(1),
+                    wallet_settings,
+                };
+                let (store, chain_type, uri) = net.client_target();
+                let mut client =
+                    LightClient::create(store, chain_type, uri, config, Encryption::None)
+                        .await
+                        .unwrap();
+                assert_eq!(client.sync_and_await().await.is_err(), fails, "{policy:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn mempool_transaction_is_stored_when_it_is_mined() {
+            let (net, mut client, address) = launch().await;
+            mine_until_next_is(&net, ACTIVATION).await;
+            let payment = add_bundle(&v7_payment(&address, FUNDING).await, NEW_VARIANT);
+            net.chain.write().await.enter_mempool(payment.clone());
+            client.sync_and_await().await.unwrap();
+            check_client_balances!(client, i: 0 o: 0 s: 0 t: 0);
+
+            net.chain.write().await.mine_mempool();
+            client.sync_and_await().await.unwrap();
+            check_client_balances!(client, i: FUNDING o: 0 s: 0 t: 0);
+            assert_eq!(stored(&client).await.1, payment);
+        }
     }
 }

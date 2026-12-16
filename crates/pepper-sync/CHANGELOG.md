@@ -33,6 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncation there and was cleared with a truncation error instead.
 
 ### Added
+- Sync reads the known bundles of a v7 transaction with unknown bundles and stores its original
+  bytes. Before, such a transaction stopped the sync, also if it was in the mempool and did not
+  belong to the wallet. The ID of the transaction comes from its block and is not checked, because
+  it depends on the digest of each unknown bundle.
+- BREAKING: `error::SyncError::UnrecognizedBundles` variant, for `UnrecognizedBundlePolicy::Fail`. The
+  block of a new transaction stays unscanned, so a later version scans it again. A bundle that the
+  running version knows does not cause the error.
+- BREAKING: `scan_pending_transaction` takes the transaction ID and a `ChainTransaction`.
+- BREAKING: `error::ServerError::UnidentifiedTransaction` variant.
+- The post-quantum transparent coins of the wallet are scanned in height order from the NU8
+  activation, at the start of a sync run. `wallet::traits::SyncWallet` has the new required methods
+  `get_pq_ledger`, `get_pq_ledger_mut` and `add_pq_receivers`.
 - BREAKING: `error::ServerError::SourceBehind` variant.
 - `engine` module: re-export of `ekdromos_common::engine`, the sealed traits that hold the
   operations only the sync engine performs on the wallet data.

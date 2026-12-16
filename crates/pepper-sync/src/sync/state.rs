@@ -122,8 +122,7 @@ where
             let txid = transaction.txid();
             let mut bytes = Vec::new();
             transaction
-                .transaction()
-                .write(&mut bytes)
+                .write_original(&mut bytes)
                 .map_err(|_| ScanError::InvalidWalletTransaction { txid })?;
             Ok((txid, bytes))
         })

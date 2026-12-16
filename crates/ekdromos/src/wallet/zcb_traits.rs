@@ -1005,7 +1005,8 @@ impl WalletWrite for LightWallet {
             &chain_type,
             &SyncWallet::get_unified_full_viewing_keys(self)?,
             self,
-            transaction,
+            transaction.txid(),
+            transaction.into(),
             ConfirmationStatus::Mempool(target_height),
             seen_at,
         ) {
@@ -1048,7 +1049,8 @@ impl WalletWrite for LightWallet {
                 &chain_type,
                 &SyncWallet::get_unified_full_viewing_keys(self)?,
                 self,
-                transaction,
+                transaction.txid(),
+                transaction.into(),
                 ConfirmationStatus::Calculated(sent_transaction.target_height().into()),
                 sent_transaction.created().unix_timestamp() as u32,
             ) {

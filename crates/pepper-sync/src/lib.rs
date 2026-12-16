@@ -121,7 +121,7 @@ pub(crate) mod utils;
 pub mod wallet;
 pub(crate) mod witness;
 
-pub use ekdromos_common::config;
+pub use ekdromos_common::{config, pq, transaction};
 pub use events::{CommitTiming, ScanTiming, SequencedSyncEvent, SyncEmitter, SyncEvent};
 use shardtree::store::ShardStore;
 pub use strategy::{AssumedOnly, Auto, SyncContext, SyncStrategy, Verified};

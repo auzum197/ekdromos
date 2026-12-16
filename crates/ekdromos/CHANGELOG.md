@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Added
+- `wallet::UnrecognizedBundlePolicy`, the setting `unrecognized_bundles` of `SyncConfig` in the wallet
+  settings. `Store` reads the known bundles and keeps the original bytes. `Fail` stops the sync.
+- `wallet::summary::data::TransactionSummary::unrecognized`: the bundles of the transaction that
+  this version does not know. The balance does not include funds in them, so tell the user.
+- Sync finds post-quantum transparent payments and their spends from the NU8 activation. A wallet
+  with a seed derives its receivers. A wallet without one watches the receivers of
+  `import_pq_viewing_key`, which `export_pq_viewing_key` makes in a wallet with the seed.
+  `LightWallet::pq_balance` and `LightClient::pq_balance` give the balance and the height to which
+  it was scanned. The coins are not in `AccountBalance`. The server must report
+  `pqCompactSupport`.
 - `wallet::summary::data::TransactionSummary::zip233_amount`: the amount a v7 transaction removes
   from circulation. `balance_delta` subtracts it for a sent transaction.
 - `address_signature`, re-exported from `ekdromos_common`: Orchard address signatures.
@@ -37,8 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fail with `KeyError::SaplingClosedToDeposits` for a Sapling receiver when NU8 is active at the
   next block. The Sapling pool takes no new value from NU8 (ZIP 219). The wallet still scans and
   spends Sapling notes.
-- A transaction summary lists the post-quantum transparent outputs of a v7 transaction in
-  `outgoing_transparent_coins`. The recipient is the `tu` address of the receiver.
+- The wallet file layout is version 42, which appends the post-quantum receivers and coins. Layout
+  41 is still read. Earlier releases cannot read layout 42.
+- A transaction summary lists the post-quantum transparent outputs of a v7 transaction. Those that
+  pay the wallet are in `transparent_coins`. The others are in `outgoing_transparent_coins`, with
+  the `tu` address of the receiver as the recipient.
 - An error reply to a submitted transaction no longer sets the transaction to `Failed`. The
   transaction gets `Transmitted` status and the send returns
   `TransmissionError::OutcomeUnknown` with the txid. Sync sets `Mempool` or `Confirmed` when it

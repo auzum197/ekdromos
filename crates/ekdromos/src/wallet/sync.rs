@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use ekdromos_common::pq::PqLedger;
 use pepper_sync::{
     keys::transparent::TransparentAddressId,
     wallet::{
@@ -30,6 +31,18 @@ impl SyncWallet for LightWallet {
 
     fn get_sync_state_mut(&mut self) -> Result<&mut SyncState, Self::Error> {
         Ok(&mut self.sync_state)
+    }
+
+    fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error> {
+        Ok(&self.pq_ledger)
+    }
+
+    fn get_pq_ledger_mut(&mut self) -> Result<&mut PqLedger, Self::Error> {
+        Ok(&mut self.pq_ledger)
+    }
+
+    fn add_pq_receivers(&mut self) -> Result<(), Self::Error> {
+        Ok(self.derive_pq_receivers()?)
     }
 
     fn get_unified_full_viewing_keys(

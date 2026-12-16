@@ -15,6 +15,7 @@ use zcash_encoding::Vector;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade, Parameters};
 
+use ekdromos_common::pq::PqLedger;
 use ekdromos_common::price::PriceList;
 use ekdromos_common::sync::SyncState;
 use ekdromos_common::{
@@ -81,6 +82,8 @@ pub struct WalletFile {
     pub wallet_settings: WalletSettings,
     /// Cached ZEC prices.
     pub price_list: PriceList,
+    /// Post-quantum transparent receivers and coins.
+    pub pq_ledger: PqLedger,
 }
 
 /// Borrowed view of what goes into a wallet file, so a wallet can be written without
@@ -114,6 +117,8 @@ pub struct WalletFileRef<'a> {
     pub wallet_settings: &'a WalletSettings,
     /// Cached ZEC prices.
     pub price_list: &'a PriceList,
+    /// Post-quantum transparent receivers and coins.
+    pub pq_ledger: &'a PqLedger,
 }
 
 impl<'a> From<&'a WalletFile> for WalletFileRef<'a> {
@@ -133,14 +138,18 @@ impl<'a> From<&'a WalletFile> for WalletFileRef<'a> {
             sync_state: &file.sync_state,
             wallet_settings: &file.wallet_settings,
             price_list: &file.price_list,
+            pq_ledger: &file.pq_ledger,
         }
     }
 }
 
 impl WalletFile {
-    /// The only layout accepted. The first pendrake-watch release wrote version 41, and no
+    /// The layout that is written. Version 42 appends the post-quantum ledger.
+    pub const VERSION: u64 = 42;
+
+    /// The oldest layout accepted. The first pendrake-watch release wrote version 41, and no
     /// older layout was ever released, so nothing before it is readable.
-    pub const VERSION: u64 = 41;
+    const OLDEST_VERSION: u64 = 41;
 
     /// Read a wallet file, transparently decrypting it first if it is an encrypted envelope.
     ///
@@ -195,12 +204,12 @@ impl WalletFile {
     /// `chain_type` is also what the keys and transactions are decoded against, so a regtest
     /// wallet is read with the activation heights the caller configured.
     pub fn read<R: Read>(mut reader: R, chain_type: ChainType) -> Result<Self, WalletFileError> {
-        Self::read_version(&mut reader)?;
+        let version = Self::read_version(&mut reader)?;
         let stored = ChainType::read(&mut reader)?;
         if stored.to_string() != chain_type.to_string() {
             return Err(WalletFileError::WrongChain(stored));
         }
-        Ok(Self::read_body(reader, chain_type)?)
+        Ok(Self::read_body(reader, chain_type, version)?)
     }
 
     /// Deserialize into `reader`, taking the chain from the file itself.
@@ -216,22 +225,22 @@ impl WalletFile {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn read_any<R: Read>(mut reader: R) -> Result<Self, WalletFileError> {
-        Self::read_version(&mut reader)?;
+        let version = Self::read_version(&mut reader)?;
         let chain_type = ChainType::read(&mut reader)?;
-        Ok(Self::read_body(reader, chain_type)?)
+        Ok(Self::read_body(reader, chain_type, version)?)
     }
 
-    fn read_version<R: Read>(mut reader: R) -> Result<(), WalletFileError> {
+    fn read_version<R: Read>(mut reader: R) -> Result<u64, WalletFileError> {
         let version = reader.read_u64::<LittleEndian>()?;
         info!("Reading wallet version {version}");
         match version {
-            Self::VERSION => Ok(()),
+            Self::OLDEST_VERSION..=Self::VERSION => Ok(version),
             encryption::MAGIC_AS_VERSION => Err(WalletEncryptionError::PassphraseRequired.into()),
             _ => Err(WalletFileError::UnsupportedVersion(version)),
         }
     }
 
-    fn read_body<R: Read>(mut reader: R, chain_type: ChainType) -> io::Result<Self> {
+    fn read_body<R: Read>(mut reader: R, chain_type: ChainType, version: u64) -> io::Result<Self> {
         let seed_bytes = Vector::read(&mut reader, byteorder::ReadBytesExt::read_u8)?;
         let mnemonic = if seed_bytes.is_empty() {
             None
@@ -338,9 +347,14 @@ impl WalletFile {
         }
         let wallet_settings = WalletSettings::read(&mut reader)?;
         let price_list = PriceList::read(&mut reader, ())?;
+        let pq_ledger = if version >= 42 {
+            PqLedger::read(&mut reader, ())?
+        } else {
+            PqLedger::default()
+        };
 
         Ok(Self {
-            read_version: Self::VERSION,
+            read_version: version,
             chain_type,
             mnemonic,
             birthday,
@@ -355,6 +369,7 @@ impl WalletFile {
             sync_state,
             wallet_settings,
             price_list,
+            pq_ledger,
         })
     }
 }
@@ -437,7 +452,8 @@ impl WalletFileRef<'_> {
         self.shard_trees.write(&mut writer, ())?;
         self.sync_state.write(&mut writer, ())?;
         self.wallet_settings.write(&mut writer)?;
-        self.price_list.write(&mut writer, ())
+        self.price_list.write(&mut writer, ())?;
+        self.pq_ledger.write(&mut writer, ())
     }
 }
 
@@ -507,6 +523,7 @@ mod tests {
             sync_state: SyncState::new(),
             wallet_settings: WalletSettings::default(),
             price_list: PriceList::new(),
+            pq_ledger: PqLedger::default(),
         }
     }
 
@@ -591,7 +608,7 @@ mod tests {
     #[test]
     fn older_and_newer_layouts_are_rejected_by_both_readers() {
         let written = bytes(&fresh(ChainType::Mainnet));
-        for version in [40u64, 42] {
+        for version in [40u64, 43] {
             let mut patched = written.clone();
             patched[..8].copy_from_slice(&version.to_le_bytes());
             for read in [

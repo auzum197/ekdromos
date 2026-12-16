@@ -1,4 +1,4 @@
-use zcash_primitives::transaction::TxId;
+use zcash_primitives::transaction::{TxId, v7::BundleType};
 use zcash_protocol::PoolType;
 use zcash_protocol::value::Zatoshis;
 
@@ -72,6 +72,12 @@ impl LightWallet {
         &self,
         transaction: &WalletTransaction,
     ) -> Result<Zatoshis, FeeError> {
+        if transaction
+            .unrecognized()
+            .is_some_and(|parts| parts.has_type(BundleType::FEE))
+        {
+            return Err(FeeError::UnrecognizedFeeBundle(transaction.txid()));
+        }
         Ok(transaction
             .transaction()
             .fee_paid(|outpoint| -> Result<Option<Zatoshis>, FeeError> {
@@ -122,8 +128,10 @@ impl LightWallet {
         let sapling_spends = self.find_spends::<SaplingNote>(transaction, false)?;
         let orchard_spends = self.find_spends::<OrchardNote>(transaction, false)?;
         let ironwood_spends = self.find_spends::<IronwoodNote>(transaction, false)?;
+        let has_transparent_spends =
+            !transparent_spends.is_empty() || self.spends_pq_coins(transaction.txid());
 
-        if transparent_spends.is_empty()
+        if !has_transparent_spends
             && sapling_spends.is_empty()
             && orchard_spends.is_empty()
             && ironwood_spends.is_empty()
@@ -132,7 +140,8 @@ impl LightWallet {
             && transaction.outgoing_ironwood_notes().is_empty()
         {
             Ok(TransactionKind::Received)
-        } else if !transparent_spends.is_empty()
+        } else if has_transparent_spends
+            && !self.pays_other_pq_receivers(transaction)
             && sapling_spends.is_empty()
             && orchard_spends.is_empty()
             && ironwood_spends.is_empty()
@@ -148,6 +157,7 @@ impl LightWallet {
             .transaction()
             .transparent_bundle()
             .is_none_or(|bundle| bundle.vout.len() == transaction.transparent_coins().len())
+            && !self.pays_other_pq_receivers(transaction)
             && transaction
                 .outgoing_sapling_notes()
                 .iter()
@@ -197,6 +207,7 @@ impl LightWallet {
         if !self
             .find_spends::<TransparentCoin>(transaction, false)?
             .is_empty()
+            || self.spends_pq_coins(transaction.txid())
         {
             pools.push(PoolType::TRANSPARENT);
         }
@@ -229,7 +240,8 @@ impl LightWallet {
         let received = [
             (
                 PoolType::TRANSPARENT,
-                transaction.total_output_value::<TransparentCoin>(),
+                transaction.total_output_value::<TransparentCoin>()
+                    + self.pq_value_received(transaction),
             ),
             (
                 PoolType::SAPLING,

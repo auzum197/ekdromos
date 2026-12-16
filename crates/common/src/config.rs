@@ -79,6 +79,18 @@ impl std::fmt::Display for PerformanceLevel {
     }
 }
 
+/// What sync does with a transaction of the wallet that has bundles unknown to this version.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnrecognizedBundlePolicy {
+    /// Sync reads the known bundles and stores the original bytes of the transaction. The balance
+    /// does not include funds in the unknown bundles.
+    #[default]
+    Store,
+    /// Sync stops with an error. A new transaction is not stored and its block stays unscanned, so
+    /// that a later version scans the block again.
+    Fail,
+}
+
 /// Sync configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncConfig {
@@ -88,6 +100,8 @@ pub struct SyncConfig {
     pub performance_level: PerformanceLevel,
     /// Capacity of the sync event broadcast channel. See `pepper_sync::events`.
     pub event_channel_capacity: usize,
+    /// What sync does with a transaction that has unknown bundles.
+    pub unrecognized_bundles: UnrecognizedBundlePolicy,
 }
 
 impl Default for SyncConfig {
@@ -96,16 +110,18 @@ impl Default for SyncConfig {
             transparent_address_discovery: TransparentAddressDiscovery::default(),
             performance_level: PerformanceLevel::default(),
             event_channel_capacity: DEFAULT_EVENT_CHANNEL_CAPACITY,
+            unrecognized_bundles: UnrecognizedBundlePolicy::default(),
         }
     }
 }
 
 impl ReadableWriteable for SyncConfig {
-    const VERSION: u8 = 2;
+    // Version 3 appends `unrecognized_bundles`, and is written only if it is not the default.
+    const VERSION: u8 = 3;
 
     fn read<R: Read>(mut reader: R, _input: ()) -> std::io::Result<Self> {
         let version = Self::get_version(&mut reader)?;
-        if version < Self::VERSION {
+        if version < 2 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("sync config version {version} is no longer readable"),
@@ -130,6 +146,20 @@ impl ReadableWriteable for SyncConfig {
                     "event channel capacity must be at least 1",
                 )
             })?;
+        let unrecognized_bundles = if version >= 3 {
+            match reader.read_u8()? {
+                0 => UnrecognizedBundlePolicy::Store,
+                1 => UnrecognizedBundlePolicy::Fail,
+                other => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("unknown setting for unrecognized bundles {other}"),
+                    ));
+                }
+            }
+        } else {
+            UnrecognizedBundlePolicy::Store
+        };
         Ok(Self {
             transparent_address_discovery: TransparentAddressDiscovery {
                 gap_limit,
@@ -141,11 +171,15 @@ impl ReadableWriteable for SyncConfig {
             },
             performance_level,
             event_channel_capacity,
+            unrecognized_bundles,
         })
     }
 
     fn write<W: Write>(&self, mut writer: W, _input: ()) -> std::io::Result<()> {
-        writer.write_u8(Self::VERSION)?;
+        writer.write_u8(match self.unrecognized_bundles {
+            UnrecognizedBundlePolicy::Store => 2,
+            UnrecognizedBundlePolicy::Fail => 3,
+        })?;
         writer.write_u8(self.transparent_address_discovery.gap_limit)?;
         let mut scopes = 0;
         if self.transparent_address_discovery.scopes.external {
@@ -160,6 +194,9 @@ impl ReadableWriteable for SyncConfig {
         writer.write_u8(scopes)?;
         self.performance_level.write(&mut writer, ())?;
         writer.write_u64::<LittleEndian>(self.event_channel_capacity as u64)?;
+        if self.unrecognized_bundles == UnrecognizedBundlePolicy::Fail {
+            writer.write_u8(1)?;
+        }
 
         Ok(())
     }
@@ -271,6 +308,20 @@ mod tests {
             SyncConfig::read(bytes.as_slice(), ()).unwrap(),
             SyncConfig::default()
         );
+    }
+
+    #[test]
+    fn setting_for_unrecognized_bundles_round_trips() {
+        let config = SyncConfig {
+            unrecognized_bundles: UnrecognizedBundlePolicy::Fail,
+            ..SyncConfig::default()
+        };
+        let mut bytes = Vec::new();
+        config.write(&mut bytes, ()).unwrap();
+        assert_eq!(SyncConfig::read(bytes.as_slice(), ()).unwrap(), config);
+
+        *bytes.last_mut().unwrap() = 2;
+        assert!(SyncConfig::read(bytes.as_slice(), ()).is_err());
     }
 
     #[test]

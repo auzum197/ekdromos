@@ -21,6 +21,7 @@ use pepper_sync::{
     sync::SyncResult, wallet::SyncMode,
 };
 
+use crate::wallet::pq::{PqBalance, PqKeyError};
 use crate::{
     address_signature::{ReceiveAuthoritySignature, SignError, SpendAuthoritySignature},
     config::{Birthday, ChainType, WalletConfig},
@@ -443,6 +444,34 @@ impl LightClient {
         account_id: zip32::AccountId,
     ) -> Result<AccountBalance, BalanceError> {
         self.wallet().read().await.account_balance(account_id)
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::pq_balance`].
+    pub async fn pq_balance(
+        &self,
+        account_id: zip32::AccountId,
+    ) -> Result<Option<PqBalance>, zcash_protocol::value::BalanceError> {
+        self.wallet().read().await.pq_balance(account_id)
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::export_pq_viewing_key`].
+    pub async fn export_pq_viewing_key(
+        &self,
+        account_id: zip32::AccountId,
+    ) -> Result<String, PqKeyError> {
+        self.wallet().read().await.export_pq_viewing_key(account_id)
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::import_pq_viewing_key`].
+    pub async fn import_pq_viewing_key(
+        &mut self,
+        account_id: zip32::AccountId,
+        viewing_key: &str,
+    ) -> Result<(), PqKeyError> {
+        self.wallet()
+            .write()
+            .await
+            .import_pq_viewing_key(account_id, viewing_key)
     }
 
     /// Wrapper for [`crate::wallet::LightWallet::transaction_summaries`].

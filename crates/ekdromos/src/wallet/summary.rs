@@ -79,11 +79,13 @@ impl LightWallet {
         let kind = self.transaction_kind(transaction)?;
         let value = match kind {
             TransactionKind::Received | TransactionKind::Sent(SendType::Shield) => {
-                transaction.total_value_received()
+                transaction.total_value_received() + self.pq_value_received(transaction)
             }
-            TransactionKind::Sent(SendType::Send) => transaction.total_value_sent(),
+            TransactionKind::Sent(SendType::Send) => {
+                transaction.total_value_sent() - self.pq_value_received(transaction)
+            }
             TransactionKind::Sent(SendType::SendToSelf) => {
-                intended_value(&SelfIntent::SendToSelf, &self_outputs(transaction))
+                intended_value(&SelfIntent::SendToSelf, &self.self_outputs(transaction))
             }
             TransactionKind::Sent(SendType::PoolMove { .. }) => self
                 .pools_moved_into(transaction)?
@@ -155,6 +157,7 @@ impl LightWallet {
                     output.output_id().output_index(),
                 )
             })
+            .chain(self.pq_coin_summaries(transaction))
             .collect::<Vec<_>>();
 
         let outgoing_ironwood_notes = transaction
@@ -228,6 +231,10 @@ impl LightWallet {
                 .transaction()
                 .pq_parts()
                 .map_or(&[][..], |pq| pq.outputs());
+            let is_own = |output_index| {
+                self.pq_coins_of(transaction)
+                    .any(|(output_id, _)| output_id.output_index() == output_index)
+            };
             legacy_outputs
                 .iter()
                 .enumerate()
@@ -242,21 +249,27 @@ impl LightWallet {
                                 .expect("output index should be valid u32"),
                         })
                 })
-                .chain(pq_outputs.iter().enumerate().map(|(pq_index, pq_output)| {
-                    OutgoingCoinSummary {
-                        value: pq_output.value().into_u64(),
-                        recipient: UnifiedAddress::from_pq_transparent_receiver(
-                            pq_output.parameters().address_scheme(),
-                            *pq_output.commitment(),
-                            None,
-                            None,
-                        )
-                        .encode(&self.chain_type),
-                        // Post-quantum outputs follow the legacy outputs in one index space.
-                        output_index: pq_output_index(legacy_outputs.len(), pq_index)
-                            .expect("output index should be valid u32"),
-                    }
-                }))
+                .chain(
+                    pq_outputs
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(pq_index, pq_output)| {
+                            // Post-quantum outputs follow the legacy outputs in one index space.
+                            let output_index = pq_output_index(legacy_outputs.len(), pq_index)
+                                .expect("output index should be valid u32");
+                            (!is_own(output_index)).then(|| OutgoingCoinSummary {
+                                value: pq_output.value().into_u64(),
+                                recipient: UnifiedAddress::from_pq_transparent_receiver(
+                                    pq_output.parameters().address_scheme(),
+                                    *pq_output.commitment(),
+                                    None,
+                                    None,
+                                )
+                                .encode(&self.chain_type),
+                                output_index,
+                            })
+                        }),
+                )
                 .collect()
         };
 
@@ -269,6 +282,7 @@ impl LightWallet {
             value,
             fee,
             zip233_amount: transaction.zip233_amount(),
+            unrecognized: transaction.unrecognized().cloned(),
             zec_price: None,
             ironwood_notes,
             orchard_notes,
@@ -675,6 +689,19 @@ impl LightWallet {
         Ok(ValuesSentToAddress(amount_by_address))
     }
 
+    /// Every output `transaction` created for the wallet itself.
+    fn self_outputs(&self, transaction: &WalletTransaction) -> Vec<SelfOutput> {
+        let mut outputs = pool_outputs(transaction);
+        // The wallet watches external keys only.
+        outputs.extend(self.pq_coins_of(transaction).map(|(_, coin)| SelfOutput {
+            pool: PoolType::TRANSPARENT,
+            value: coin.value.into_u64(),
+            external: true,
+            memo: None,
+        }));
+        outputs
+    }
+
     /// Events for what `transaction` sent back to the wallet: one per pool, each carrying
     /// the full value of the outputs it stands for.
     ///
@@ -686,7 +713,7 @@ impl LightWallet {
         let Some(wallet_transaction) = self.wallet_transactions.get(&transaction.txid) else {
             return Ok(Vec::new());
         };
-        let outputs = self_outputs(wallet_transaction);
+        let outputs = self.self_outputs(wallet_transaction);
         let intent = match transaction.kind {
             TransactionKind::Sent(SendType::PoolMove { .. }) => SelfIntent::Move(
                 self.pools_moved_into(wallet_transaction)?
@@ -803,8 +830,8 @@ fn text_memo(memo: &Memo) -> Option<String> {
     }
 }
 
-/// Every output `transaction` created for the wallet itself.
-fn self_outputs(transaction: &WalletTransaction) -> Vec<SelfOutput> {
+/// Every output in the pools of `WalletTransaction` that `transaction` created for the wallet.
+fn pool_outputs(transaction: &WalletTransaction) -> Vec<SelfOutput> {
     let external = zip32::Scope::External;
     let mut outputs = Vec::new();
     for note in transaction.ironwood_notes() {

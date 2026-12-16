@@ -14,6 +14,7 @@ use zcash_protocol::{TxId, consensus::BlockHeight};
 pub use orchard::note_encryption::CompactAction;
 pub use sapling_crypto::note_encryption::CompactOutputDescription;
 pub use zcash_primitives::block::BlockHash;
+pub use zcash_primitives::transaction::v7::PqTxOut;
 pub use zcash_transparent::bundle::{OutPoint, TxOut};
 
 /// The frontier of the Sapling note commitment tree.
@@ -82,6 +83,11 @@ pub struct CompactTx {
     pub transparent_inputs: Vec<OutPoint>,
     /// Transparent outputs.
     pub transparent_outputs: Vec<TxOut>,
+    /// Outpoints that the post-quantum transparent inputs spend.
+    pub pq_inputs: Vec<OutPoint>,
+    /// Post-quantum transparent outputs with their index in the outpoint space, which follows
+    /// the transparent outputs. Outputs of an unknown format or scheme are left out.
+    pub pq_outputs: Vec<(u32, PqTxOut)>,
 }
 
 impl CompactTx {
@@ -97,6 +103,8 @@ impl CompactTx {
             ironwood_actions: Vec::new(),
             transparent_inputs: Vec::new(),
             transparent_outputs: Vec::new(),
+            pq_inputs: Vec::new(),
+            pq_outputs: Vec::new(),
         }
     }
 }
@@ -144,6 +152,8 @@ impl PartialEq for CompactTx {
             && actions(&self.ironwood_actions) == actions(&other.ironwood_actions)
             && self.transparent_inputs == other.transparent_inputs
             && self.transparent_outputs == other.transparent_outputs
+            && self.pq_inputs == other.pq_inputs
+            && self.pq_outputs == other.pq_outputs
     }
 }
 
@@ -161,6 +171,8 @@ impl fmt::Debug for CompactTx {
             .field("ironwood_actions", &self.ironwood_actions.len())
             .field("transparent_inputs", &self.transparent_inputs.len())
             .field("transparent_outputs", &self.transparent_outputs.len())
+            .field("pq_inputs", &self.pq_inputs.len())
+            .field("pq_outputs", &self.pq_outputs.len())
             .finish()
     }
 }

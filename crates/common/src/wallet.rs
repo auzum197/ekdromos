@@ -25,6 +25,7 @@ use zcash_transparent::bundle::OutPoint;
 use crate::{
     keys::{KeyId, TransparentAddressId},
     status::ConfirmationStatus,
+    transaction::UnrecognizedParts,
 };
 
 pub mod serialization;
@@ -232,6 +233,7 @@ pub struct WalletTransaction {
     pub(crate) txid: TxId,
     pub(crate) status: ConfirmationStatus,
     pub(crate) transaction: zcash_primitives::transaction::Transaction,
+    pub(crate) unrecognized: Option<UnrecognizedParts>,
     pub(crate) datetime: u32,
     pub(crate) transparent_coins: Vec<TransparentCoin>,
     pub(crate) sapling_notes: Vec<SaplingNote>,
@@ -255,7 +257,23 @@ impl WalletTransaction {
         self.status
     }
 
-    /// [`zcash_primitives::transaction::Transaction`]
+    /// The parts that the build did not know when it scanned the transaction. The wallet can have
+    /// funds in them that its notes and coins do not include.
+    #[must_use]
+    pub fn unrecognized(&self) -> Option<&UnrecognizedParts> {
+        self.unrecognized.as_ref()
+    }
+
+    /// Writes the original encoding of the transaction, with its unrecognized parts.
+    pub fn write_original<W: std::io::Write>(&self, mut writer: W) -> std::io::Result<()> {
+        match &self.unrecognized {
+            Some(unrecognized) => writer.write_all(unrecognized.bytes()),
+            None => self.transaction.write(writer),
+        }
+    }
+
+    /// The known parts of the transaction. Use [`Self::txid`] for the transaction ID, because
+    /// the ID of the known parts is different if there are unrecognized parts.
     #[must_use]
     pub fn transaction(&self) -> &zcash_primitives::transaction::Transaction {
         &self.transaction
@@ -456,6 +474,7 @@ impl WalletTransaction {
             txid,
             status,
             transaction,
+            unrecognized: None,
             datetime: 0,
             transparent_coins: Vec::new(),
             sapling_notes: Vec::new(),
@@ -661,6 +680,7 @@ impl std::fmt::Debug for WalletTransaction {
         f.debug_struct("WalletTransaction")
             .field("txid", &self.txid)
             .field("confirmation_status", &self.status)
+            .field("unrecognized", &self.unrecognized)
             .field("datetime", &self.datetime)
             .field("transparent_coins", &self.transparent_coins)
             .field("sapling_notes", &self.sapling_notes)
@@ -1575,7 +1595,7 @@ impl Default for ShardTrees {
 mod tests {
     use zcash_primitives::transaction::{
         TransactionData,
-        v7::{PqParts, PqTxOut, V7Fields},
+        v7::{BundleId, PqParts, PqTxOut, V7Fields},
     };
     use zcash_protocol::{
         consensus::{BlockHeight, BranchId},
@@ -1583,7 +1603,10 @@ mod tests {
     };
     use zcash_transparent::pq::ParameterSet;
 
-    use super::{ConfirmationStatus, Memo, TxId, WalletTransaction, decode_memo_relaxed};
+    use super::{
+        ConfirmationStatus, Memo, TxId, UnrecognizedParts, WalletTransaction, decode_memo_relaxed,
+    };
+    use crate::{chain::ChainType, serialization::ReadableWriteable as _};
 
     #[test]
     fn v7_sent_value_has_pq_outputs_and_not_the_zip233_amount() {
@@ -1614,6 +1637,7 @@ mod tests {
             txid: TxId::from_bytes([1; 32]),
             status: ConfirmationStatus::Mempool(BlockHeight::from_u32(1)),
             transaction,
+            unrecognized: None,
             datetime: 0,
             transparent_coins: Vec::new(),
             sapling_notes: Vec::new(),
@@ -1633,6 +1657,69 @@ mod tests {
                 .unwrap(),
             Some(Zatoshis::const_from_u64(200))
         );
+    }
+
+    /// A build that knows a bundle reads it from the bytes of a build that did not, and still has
+    /// the list of the bundles that the scan left out.
+    #[test]
+    fn later_build_reads_the_bundles_that_the_scan_did_not_know() {
+        let output = PqTxOut::new(
+            Zatoshis::const_from_u64(1_000),
+            ParameterSet::Bonsai,
+            [7; 32],
+        );
+        let transaction = TransactionData::from_parts_v7_with_pq(
+            BranchId::Nu8,
+            0,
+            BlockHeight::from_u32(0),
+            None,
+            None,
+            None,
+            None,
+            V7Fields::default(),
+            Some(PqParts::from_parts(vec![], vec![output])),
+        )
+        .unwrap()
+        .freeze()
+        .unwrap();
+        let mut bytes = vec![];
+        transaction.write(&mut bytes).unwrap();
+        let nothing_known = TransactionData::from_parts_v7(
+            BranchId::Nu8,
+            0,
+            BlockHeight::from_u32(0),
+            None,
+            None,
+            None,
+            None,
+            V7Fields::default(),
+        )
+        .unwrap()
+        .freeze()
+        .unwrap();
+        let scanned = WalletTransaction {
+            txid: transaction.txid(),
+            status: ConfirmationStatus::Confirmed(BlockHeight::from_u32(4_000_000)),
+            transaction: nothing_known,
+            unrecognized: Some(UnrecognizedParts {
+                bundles: vec![BundleId::TRANSPARENT],
+                bytes,
+            }),
+            datetime: 0,
+            transparent_coins: Vec::new(),
+            sapling_notes: Vec::new(),
+            orchard_notes: Vec::new(),
+            ironwood_notes: Vec::new(),
+            outgoing_sapling_notes: Vec::new(),
+            outgoing_orchard_notes: Vec::new(),
+            outgoing_ironwood_notes: Vec::new(),
+        };
+
+        let mut stored = vec![];
+        scanned.write(&mut stored, &ChainType::Mainnet).unwrap();
+        let read = WalletTransaction::read(&stored[..], &ChainType::Mainnet).unwrap();
+        assert_eq!(read.transaction().pq_parts().unwrap().outputs().len(), 1);
+        assert_eq!(read.unrecognized(), scanned.unrecognized());
     }
 
     fn memo_field(leading: u8, body: u8) -> [u8; 512] {

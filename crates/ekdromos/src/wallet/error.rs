@@ -15,6 +15,8 @@ pub use ekdromos_common::keys::KeyError;
 pub enum WalletError {
     #[error("Key error. {0}")]
     KeyError(#[from] KeyError),
+    #[error(transparent)]
+    PqReceiver(#[from] ekdromos_common::pq::PqReceiverError),
     #[error("Mnemonic not found.")]
     MnemonicNotFound,
     #[error("Mnemonic error. {0}")]
@@ -93,6 +95,8 @@ pub enum FeeError {
         spend: String,
     },
     BalanceError(zcash_protocol::value::BalanceError),
+    /// The fee bundle has a variant that this version does not know.
+    UnrecognizedFeeBundle(TxId),
 }
 
 impl std::error::Error for FeeError {}
@@ -100,6 +104,9 @@ impl std::error::Error for FeeError {}
 impl std::fmt::Display for FeeError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match &self {
+            Self::UnrecognizedFeeBundle(txid) => {
+                write!(f, "the fee bundle of {txid} is not known to this version")
+            }
             Self::SpendNotFound { txid, spend } => {
                 write!(
                     f,

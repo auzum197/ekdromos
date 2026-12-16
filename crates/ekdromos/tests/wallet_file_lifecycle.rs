@@ -38,7 +38,7 @@ use ekdromos::wallet::keys::unified::ReceiverSelection;
 use ekdromos::wallet::summary::data::TransactionSummaries;
 use ekdromos::wallet::{
     LightWallet, PerformanceLevel, SyncConfig, TransparentAddressDiscovery,
-    TransparentAddressDiscoveryScopes, WalletSettings,
+    TransparentAddressDiscoveryScopes, UnrecognizedBundlePolicy, WalletSettings,
 };
 use ekdromos_common::price::PriceList;
 use ekdromos_common::serialization::ReadableWriteable;
@@ -728,6 +728,7 @@ fn custom_settings() -> WalletSettings {
             },
             performance_level: PerformanceLevel::Medium,
             event_channel_capacity: 97,
+            unrecognized_bundles: UnrecognizedBundlePolicy::Fail,
         },
         min_confirmations: NonZeroU32::new(7).expect("7 is non-zero"),
     }

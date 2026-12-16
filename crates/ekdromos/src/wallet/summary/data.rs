@@ -1,6 +1,7 @@
 //! Data structures for wallet summaries.
 
 use chrono::DateTime;
+use ekdromos_common::transaction::UnrecognizedParts;
 
 use zcash_protocol::{TxId, consensus::BlockHeight};
 
@@ -132,6 +133,10 @@ pub struct TransactionSummary {
     pub fee: Option<u64>,
     /// The ZIP 233 amount, which the transaction removes from circulation.
     pub zip233_amount: u64,
+    /// The parts of the transaction that the build did not know when it scanned the transaction. If present, the
+    /// wallet can have funds in the transaction that this summary and the balance do not include, and the user must
+    /// be told so.
+    pub unrecognized: Option<UnrecognizedParts>,
     pub zec_price: Option<f32>,
     pub ironwood_notes: Vec<BasicNoteSummary>,
     pub orchard_notes: Vec<BasicNoteSummary>,
@@ -247,6 +252,7 @@ impl std::fmt::Display for TransactionSummary {
     outgoing orchard notes: {}
     outgoing sapling notes: {}
     outgoing transparent coins: {}
+    unrecognized bundles: {}
 }}",
             self.txid,
             datetime,
@@ -264,6 +270,10 @@ impl std::fmt::Display for TransactionSummary {
             outgoing_orchard_notes,
             outgoing_sapling_notes,
             outgoing_transparent_coins,
+            self.unrecognized.as_ref().map_or_else(
+                || "none".to_string(),
+                |parts| format!("{:?}", parts.bundles())
+            ),
         )
     }
 }

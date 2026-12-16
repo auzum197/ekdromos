@@ -11,7 +11,7 @@ use std::{
 use chain_router::{
     AllowedIdentifiers, ChainSource, Connection, Connector, Integrity, Request, Response,
     SourceError, SourceInfo, TransportInfo,
-    chain::{self, BlockHash, CompactAction, CompactOutputDescription, OutPoint, TxOut},
+    chain::{self, BlockHash, CompactAction, CompactOutputDescription, OutPoint, PqTxOut, TxOut},
 };
 use futures::{StreamExt, TryStreamExt, future::BoxFuture};
 use hyper_util::rt::TokioIo;
@@ -25,6 +25,7 @@ use tonic::codegen::Service;
 use zcash_encoding::CompactSize;
 use zcash_note_encryption::EphemeralKeyBytes;
 use zcash_primitives::merkle_tree::{HashSer, read_commitment_tree};
+use zcash_primitives::transaction::v7::pq_parameters;
 use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight, value::Zatoshis};
 use zcash_transparent::address::Script;
 
@@ -139,6 +140,13 @@ fn block_range(range: std::ops::Range<BlockHeight>) -> BlockRange {
         start: Some(block_id(range.start)),
         end: Some(block_id(range.end - 1)),
         pool_types: vec![],
+    }
+}
+
+fn pq_block_range(range: std::ops::Range<BlockHeight>) -> BlockRange {
+    BlockRange {
+        pool_types: vec![proto::PoolType::PqTransparent.into()],
+        ..block_range(range)
     }
 }
 
@@ -259,6 +267,31 @@ fn transparent_output(output: proto::TxOut) -> Result<TxOut, SourceError> {
     ))
 }
 
+fn outpoint(input: proto::CompactTxIn) -> Result<OutPoint, SourceError> {
+    Ok(OutPoint::new(
+        bytes("input txid", &input.prevout_txid)?,
+        input.prevout_index,
+    ))
+}
+
+/// A post-quantum output with its outpoint index, or `None` if its format or scheme is unknown.
+fn pq_output(output: proto::CompactPqTxOut) -> Result<Option<(u32, PqTxOut)>, SourceError> {
+    let parameters = match (output.format.try_into(), output.scheme.try_into()) {
+        (Ok(format), Ok(scheme)) => pq_parameters(format, scheme),
+        _ => None,
+    };
+    let Some(parameters) = parameters else {
+        return Ok(None);
+    };
+    let value = Zatoshis::from_u64(output.value).map_err(|e| invalid("output value", e))?;
+    let commitment = bytes("output commitment", &output.commitment)?;
+
+    Ok(Some((
+        output.index,
+        PqTxOut::new(value, parameters, commitment),
+    )))
+}
+
 fn compact_tx(tx: proto::CompactTx) -> Result<chain::CompactTx, SourceError> {
     Ok(chain::CompactTx {
         index: tx.index,
@@ -289,20 +322,21 @@ fn compact_tx(tx: proto::CompactTx) -> Result<chain::CompactTx, SourceError> {
             .into_iter()
             .map(compact_action)
             .collect::<Result<_, _>>()?,
-        transparent_inputs: tx
-            .vin
-            .into_iter()
-            .map(|input| {
-                Ok(OutPoint::new(
-                    bytes("input txid", &input.prevout_txid)?,
-                    input.prevout_index,
-                ))
-            })
-            .collect::<Result<_, SourceError>>()?,
+        transparent_inputs: tx.vin.into_iter().map(outpoint).collect::<Result<_, _>>()?,
         transparent_outputs: tx
             .vout
             .into_iter()
             .map(transparent_output)
+            .collect::<Result<_, _>>()?,
+        pq_inputs: tx
+            .pq_vin
+            .into_iter()
+            .map(outpoint)
+            .collect::<Result<_, _>>()?,
+        pq_outputs: tx
+            .pq_vout
+            .into_iter()
+            .filter_map(|output| pq_output(output).transpose())
             .collect::<Result<_, _>>()?,
     })
 }
@@ -423,6 +457,24 @@ impl ChainSource for GrpcIndexer {
                     .get_block_range_nullifiers(block_range(range), HEAVY_TIMEOUT)
                     .await
                     .map(|blocks| Ok(Response::Blocks(stream(blocks, compact_block)))),
+                Request::PqBlocks(range) => {
+                    let info = client
+                        .clear_net_client
+                        .get_lightd_info(timed(Empty {}, UNARY_TIMEOUT))
+                        .await
+                        .map_err(source_error)?
+                        .into_inner();
+                    // A server from before the post-quantum fields ignores the pool type and
+                    // returns blocks without them.
+                    if !info.pq_compact_support {
+                        let unsupported = "post-quantum transparent data";
+                        return Err(SourceError::Unsupported(unsupported.into()));
+                    }
+                    client
+                        .get_block_range(pq_block_range(range), HEAVY_TIMEOUT)
+                        .await
+                        .map(|blocks| Ok(Response::Blocks(stream(blocks, compact_block))))
+                }
                 Request::TreeState(height) => client
                     .get_tree_state(block_id(height), UNARY_TIMEOUT)
                     .await

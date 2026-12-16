@@ -303,6 +303,21 @@ async fn rollback_within_the_allowance_restores_the_tree() {
     }
 }
 
+/// The nullifiers of scanned blocks can show no new spend, because all notes in and below those
+/// blocks are known.
+#[tokio::test]
+async fn nullifiers_are_removed_when_all_blocks_are_scanned() {
+    let (net, mut wallet, _) = net_with_a_commitment_in_each_block().await;
+    for _ in 0..2 {
+        net.generate_blocks(20).await;
+        wallet.sync_and_await().await.unwrap();
+        let wallet = wallet.wallet().read().await;
+        assert_eq!(wallet.nullifier_map.sapling.len(), 0);
+        assert_eq!(wallet.nullifier_map.orchard.len(), 0);
+        assert_eq!(wallet.nullifier_map.ironwood.len(), 0);
+    }
+}
+
 /// The tip is the block of the wallet when the run requests it, and is replaced before the run
 /// compares the block itself. The next tip request is slower than the scan of the replacement.
 #[tokio::test]

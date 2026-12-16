@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Fixed
+- Ironwood nullifiers are removed from the wallet when all blocks up to their height are scanned, as for the
+  other pools. Before, the wallet file kept each Ironwood nullifier of the chain, and they counted toward the
+  limit of the nullifier map.
 - A tip block that is replaced between the tip request and the block request at the start of a sync run is
   removed with its note commitments and nullifiers. Before, its blocks were scanned again over the old data, and
   a later run stopped with `Inserted root conflicts with existing root`.

@@ -7,6 +7,7 @@ use std::{
     ops::Range,
 };
 
+use chain_router::chain::BlockId;
 use tokio::sync::mpsc;
 
 use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade};
@@ -19,44 +20,46 @@ use crate::{
     scan::task::ScanTask,
     wallet::{
         TreeBounds,
-        traits::{SyncBlocks, SyncNullifiers, SyncTransactions, SyncWallet},
+        traits::{
+            SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees, SyncTransactions, SyncWallet,
+        },
     },
 };
 
-use super::{ScanPriority, VerifyEnd};
+use super::ScanPriority;
 
 /// Update scan ranges for scanning.
-/// Returns the block height that reorg detection will start from.
+///
+/// Compares the block at the chain tip with the wallet if the wallet has it. Returns the height that the wallet data
+/// was truncated to if the block is different, see [`super::revert_to_reported_chain`].
 pub(super) async fn update_scan_ranges<W>(
     consensus_parameters: &impl consensus::Parameters,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     last_known_chain_height: BlockHeight,
     chain_height: BlockHeight,
     wallet: &mut W,
-) -> Result<BlockHeight, SyncError<W::Error>>
+) -> Result<Option<BlockHeight>, SyncError<W::Error>>
 where
-    W: SyncWallet + SyncBlocks,
+    W: SyncWallet + SyncBlocks + SyncTransactions + SyncNullifiers + SyncOutPoints + SyncShardTrees,
 {
     let reorg_detection_start_height = wallet
         .get_sync_state_mut()
         .map_err(SyncError::WalletError)?
         .update_scan_ranges(consensus_parameters, last_known_chain_height, chain_height);
 
-    if reorg_detection_start_height > chain_height {
-        let chain_height_server_block =
-            client::get_compact_block(fetch_request_sender, chain_height).await?;
-        let chain_height_wallet_block = wallet
-            .get_wallet_block(chain_height)
-            .map_err(SyncError::WalletError)?;
-        if chain_height_wallet_block.block_hash() != chain_height_server_block.hash {
-            wallet
-                .get_sync_state_mut()
-                .map_err(SyncError::WalletError)?
-                .set_verify_scan_range(chain_height, VerifyEnd::VerifyHighest);
-        }
+    if reorg_detection_start_height <= chain_height {
+        return Ok(None);
     }
+    let server_block = client::get_compact_block(fetch_request_sender, chain_height).await?;
 
-    Ok(reorg_detection_start_height)
+    super::revert_to_reported_chain(
+        wallet,
+        BlockId {
+            height: chain_height,
+            hash: Some(server_block.hash),
+        },
+        last_known_chain_height,
+    )
 }
 
 /// Creates a scan task to be sent to a [`crate::scan::task::ScanWorker`] for scanning.

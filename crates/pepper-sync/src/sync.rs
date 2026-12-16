@@ -337,14 +337,17 @@ where
     )
     .await?;
 
-    state::update_scan_ranges(
+    if let Some(reverted_to) = state::update_scan_ranges(
         consensus_parameters,
         fetch_request_sender.clone(),
         last_known_chain_height,
         chain_height,
         &mut *wallet_guard,
     )
-    .await?;
+    .await?
+    {
+        events.emit(SyncEvent::Reorg { reverted_to });
+    }
 
     state::set_initial_state(
         consensus_parameters,

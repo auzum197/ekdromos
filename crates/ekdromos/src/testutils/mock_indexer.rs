@@ -1460,6 +1460,11 @@ impl MockChain {
         }
     }
 
+    /// Returns the root of the Ironwood note commitment tree at the tip.
+    pub fn ironwood_root(&self) -> MerkleHashOrchard {
+        self.ironwood_tree.root()
+    }
+
     /// Rewinds the chain to `height`, discarding every block above it,
     /// the reorg primitive. Blocks mined afterwards carry a new branch
     /// seed in their hashes, so a syncing wallet sees a hash mismatch

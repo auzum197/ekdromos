@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Fixed
+- A tip block that is replaced between the tip request and the block request at the start of a sync run is
+  removed with its note commitments and nullifiers. Before, its blocks were scanned again over the old data, and
+  a later run stopped with `Inserted root conflicts with existing root`.
 - The second request for discarded nullifiers uses the new `chain_router::chain::BlockNullifiers`.
   Before, the sync stopped with `action commitment: expected 32 bytes, found 0`.
 - The start of a sync run compares block hashes when the tip of the source is at or below the wallet

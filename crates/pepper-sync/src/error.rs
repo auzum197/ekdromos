@@ -3,7 +3,10 @@
 use std::convert::Infallible;
 
 use shardtree::error::ShardTreeError;
-use zcash_primitives::{block::BlockHash, transaction::TxId};
+use zcash_primitives::{
+    block::BlockHash,
+    transaction::{TxId, v7::BundleId},
+};
 use zcash_protocol::PoolType;
 use zcash_protocol::consensus::BlockHeight;
 
@@ -15,6 +18,19 @@ pub enum SyncError<E>
 where
     E: std::fmt::Debug + std::fmt::Display,
 {
+    /// A transaction of the wallet has bundles that this version does not know, and the sync config does not
+    /// permit them.
+    #[error(
+        "transaction {txid} at height {block_height} has bundles that this version does not know: {bundles:?}. a later version can be necessary."
+    )]
+    UnrecognizedBundles {
+        /// Transaction ID.
+        txid: TxId,
+        /// Height of the block.
+        block_height: BlockHeight,
+        /// The unknown bundles.
+        bundles: Vec<BundleId>,
+    },
     /// Mempool error.
     #[error("mempool error. {0}")]
     MempoolError(#[from] MempoolError),
@@ -67,6 +83,7 @@ impl<E: std::fmt::Debug + std::fmt::Display> SyncError<E> {
             SyncError::ScanError(_)
             | SyncError::SyncModeError(_)
             | SyncError::ChainError(..)
+            | SyncError::UnrecognizedBundles { .. }
             | SyncError::BirthdayBelowSapling(..)
             | SyncError::ShardTreeError(_)
             | SyncError::TruncationError(..)
@@ -95,6 +112,7 @@ impl ServerError {
 
             // Bad data from server — retrying the same server won't help.
             ServerError::InvalidTransaction(_)
+            | ServerError::UnidentifiedTransaction { .. }
             | ServerError::InvalidSubtreeRoot
             | ServerError::ChainVerificationError
             | ServerError::FrontierMismatch { .. }
@@ -137,6 +155,7 @@ impl<E: std::fmt::Debug + std::fmt::Display> SyncError<E> {
 
             SyncError::SyncModeError(_)
             | SyncError::ChainError(..)
+            | SyncError::UnrecognizedBundles { .. }
             | SyncError::BirthdayBelowSapling(..)
             | SyncError::ShardTreeError(_)
             | SyncError::TruncationError(..)
@@ -157,6 +176,7 @@ impl ServerError {
             // gRPC request failure or bad data — try a different server.
             ServerError::RequestFailed(_)
             | ServerError::InvalidTransaction(_)
+            | ServerError::UnidentifiedTransaction { .. }
             | ServerError::InvalidSubtreeRoot
             | ServerError::ChainVerificationError
             | ServerError::FrontierMismatch { .. } => SyncRecoveryObservables::ServerUnavailable,
@@ -281,6 +301,15 @@ pub enum ServerError {
     /// Server returned invalid transaction.
     #[error("server returned invalid transaction. {0}")]
     InvalidTransaction(std::io::Error),
+    /// A transaction of a transparent address has an unknown bundle, so its ID cannot be computed, and its
+    /// block has no transaction with the same bytes.
+    #[error(
+        "a transaction of the wallet at height {block_height} has a bundle that this version does not know, and it was not found in its block."
+    )]
+    UnidentifiedTransaction {
+        /// Height of the block.
+        block_height: BlockHeight,
+    },
     /// Server returned invalid subtree root.
     // TODO: add more info
     #[error("server returned invalid subtree root.")]

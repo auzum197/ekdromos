@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Added
+- `wallet::UnrecognizedBundlePolicy`, the setting `unrecognized_bundles` of `SyncConfig` in the wallet
+  settings. `Store` reads the known bundles and keeps the original bytes. `Fail` stops the sync.
+- `wallet::summary::data::TransactionSummary::unrecognized`: the bundles of the transaction that
+  this version does not know. The balance does not include funds in them, so tell the user.
 - `wallet::summary::data::TransactionSummary::zip233_amount`: the amount a v7 transaction removes
   from circulation. `balance_delta` subtracts it for a sent transaction.
 - `address_signature`, re-exported from `ekdromos_common`: Orchard address signatures.

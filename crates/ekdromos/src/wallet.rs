@@ -42,6 +42,7 @@ mod zcb_traits;
 pub use ekdromos_persistence::{WalletSettings, encryption};
 pub use pepper_sync::config::{
     PerformanceLevel, SyncConfig, TransparentAddressDiscovery, TransparentAddressDiscoveryScopes,
+    UnrecognizedBundlePolicy,
 };
 
 /// The address set every wallet starts with: the default unified address of account 0

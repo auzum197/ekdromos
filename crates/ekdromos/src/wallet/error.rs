@@ -93,6 +93,8 @@ pub enum FeeError {
         spend: String,
     },
     BalanceError(zcash_protocol::value::BalanceError),
+    /// The fee bundle has a variant that this version does not know.
+    UnrecognizedFeeBundle(TxId),
 }
 
 impl std::error::Error for FeeError {}
@@ -100,6 +102,9 @@ impl std::error::Error for FeeError {}
 impl std::fmt::Display for FeeError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match &self {
+            Self::UnrecognizedFeeBundle(txid) => {
+                write!(f, "the fee bundle of {txid} is not known to this version")
+            }
             Self::SpendNotFound { txid, spend } => {
                 write!(
                     f,

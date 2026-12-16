@@ -40,6 +40,7 @@ use crate::{
     },
     error::{ScanError, ServerError},
     keys::{self, KeyId, transparent::TransparentAddressId},
+    transaction::ChainTransaction,
     wallet::{
         IronwoodNote, NoteInterface, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
         OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, OutputInterface,
@@ -129,7 +130,7 @@ pub(crate) async fn scan_transactions(
             .map(|bytes| {
                 let branch_id =
                     consensus::BranchId::for_height(consensus_parameters, scan_target.block_height);
-                Transaction::read(&bytes[..], branch_id)
+                ChainTransaction::read(bytes, branch_id)
                     .map_err(|_| ScanError::InvalidWalletTransaction { txid })
             })
             .transpose()?;
@@ -171,18 +172,19 @@ pub(crate) async fn scan_transactions(
             }
         };
 
-        if transaction.txid() != scan_target.txid {
+        if !transaction.can_have_txid(scan_target.txid) {
+            let txid_returned = transaction.transaction().txid();
             #[cfg(feature = "darkside_test")]
             tracing::error!(
                 "server returned incorrect txid.\ntxid: {}\nserver reported: {}",
                 scan_target.txid,
-                transaction.txid()
+                txid_returned
             );
 
             #[cfg(not(feature = "darkside_test"))]
             return Err(ScanError::IncorrectTxid {
                 txid_requested: scan_target.txid,
-                txid_returned: transaction.txid(),
+                txid_returned,
             });
         }
 
@@ -198,6 +200,13 @@ pub(crate) async fn scan_transactions(
         };
 
         let confirmation_status = ConfirmationStatus::Confirmed(block_height);
+        let (transaction, unrecognized) = transaction.into_parts();
+        if let Some(unrecognized) = &unrecognized {
+            tracing::warn!(
+                "Transaction {txid} has parts that this version does not know. Bundles: {:?}",
+                unrecognized.bundles()
+            );
+        }
         let wallet_transaction = scan_transaction(
             consensus_parameters,
             ufvks,
@@ -209,7 +218,8 @@ pub(crate) async fn scan_transactions(
             outpoint_map,
             &transparent_addresses,
             wallet_block.time(),
-        )?;
+        )?
+        .with_unrecognized(unrecognized);
         wallet_transactions.insert(scan_target.txid, wallet_transaction);
     }
 
@@ -225,7 +235,8 @@ pub(crate) async fn scan_transactions(
 /// All inputs in `transaction` are inserted into the `nullifier_map` and `outpoint_map` to be used for spend detection.
 /// For pending transactions, new maps are used instead of the wallet's maps as to keep confirmed spends isolated.
 ///
-/// `txid` is used instead of `transaction.txid()` due to darkside testing bug.
+/// `txid` is used instead of `transaction.txid()`, which is different if unknown bundles were left out of
+/// `transaction`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_transaction(
     consensus_parameters: &impl consensus::Parameters,

@@ -21,6 +21,7 @@ use crate::{
     keys::{KeyId, TransparentAddressId},
     status::ConfirmationStatus,
     sync::{InitialSyncState, ScanPriority, ScanRange, SyncState},
+    transaction::UnrecognizedParts,
     wallet::{
         IronwoodNote, OrchardNote, OutgoingIronwoodNote, OutgoingNote, OutgoingOrchardNote,
         OutgoingSaplingNote, OutputId, SaplingNote, ScanTarget, TransparentCoin, TreeBounds,
@@ -131,6 +132,10 @@ pub trait WalletTransactionOps: sealed::Sealed {
         outgoing_orchard_notes: Vec<OutgoingOrchardNote>,
         outgoing_ironwood_notes: Vec<OutgoingIronwoodNote>,
     ) -> Self;
+
+    /// Records the parts that the scan did not know.
+    #[must_use]
+    fn with_unrecognized(self, unrecognized: Option<UnrecognizedParts>) -> Self;
 }
 
 impl WalletTransactionOps for WalletTransaction {
@@ -151,6 +156,7 @@ impl WalletTransactionOps for WalletTransaction {
             txid,
             status,
             transaction,
+            unrecognized: None,
             datetime,
             transparent_coins,
             sapling_notes,
@@ -160,6 +166,11 @@ impl WalletTransactionOps for WalletTransaction {
             outgoing_orchard_notes,
             outgoing_ironwood_notes,
         }
+    }
+
+    fn with_unrecognized(mut self, unrecognized: Option<UnrecognizedParts>) -> Self {
+        self.unrecognized = unrecognized;
+        self
     }
 }
 

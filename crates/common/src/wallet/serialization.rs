@@ -18,7 +18,10 @@ use zcash_encoding::{Optional, Vector};
 use zcash_primitives::{
     block::BlockHash,
     merkle_tree::HashSer,
-    transaction::{Transaction, TxId},
+    transaction::{
+        Transaction, TxId,
+        v7::{BundleId, BundleType, BundleVariant},
+    },
 };
 use zcash_protocol::{
     consensus::{self, BlockHeight},
@@ -30,6 +33,7 @@ use crate::{
     keys::{KeyId, TransparentAddressId, TransparentScope, decode_unified_address},
     serialization::{ReadableWriteable, check_oldest_version, collect_unique, invalid_data},
     status::ConfirmationStatus,
+    transaction::{ChainTransaction, UnrecognizedParts},
 };
 use zcash_transparent::keys::NonHardenedChildIndex;
 
@@ -342,17 +346,29 @@ impl ReadableWriteable for WalletBlock {
 }
 
 impl<P: consensus::Parameters> ReadableWriteable<&P, &P> for WalletTransaction {
-    // Version 1 appends the ironwood note collections.
-    const VERSION: u8 = 1;
+    // Version 1 appends the ironwood note collections. Version 2 has the original bytes in place of
+    // the transaction, and is written only for a transaction with unrecognized parts.
+    const VERSION: u8 = 2;
 
     fn read<R: Read>(mut reader: R, consensus_parameters: &P) -> std::io::Result<Self> {
         let version = <Self as ReadableWriteable<&P, &P>>::get_version(&mut reader)?;
         let txid = TxId::read(&mut reader)?;
         let status = ConfirmationStatus::read(&mut reader, ())?;
-        let transaction = Transaction::read(
-            &mut reader,
-            consensus::BranchId::for_height(consensus_parameters, status.get_height()),
-        )?;
+        let branch_id = consensus::BranchId::for_height(consensus_parameters, status.get_height());
+        let (transaction, unrecognized) = if version >= 2 {
+            let bytes = Vector::read(&mut reader, |r| r.read_u8())?;
+            // the stored bundles are those of the scan, which this build can know
+            let bundles = Vector::read(&mut reader, |r| {
+                Ok(BundleId::new(
+                    BundleType::new(r.read_u32::<LittleEndian>()?),
+                    BundleVariant::new(r.read_u32::<LittleEndian>()?),
+                ))
+            })?;
+            let (transaction, _) = ChainTransaction::read(&bytes, branch_id)?.into_parts();
+            (transaction, Some(UnrecognizedParts { bundles, bytes }))
+        } else {
+            (Transaction::read(&mut reader, branch_id)?, None)
+        };
         let datetime = reader.read_u32::<LittleEndian>()?;
         let transparent_coins = Vector::read(&mut reader, |r| TransparentCoin::read(r, ()))?;
         let sapling_notes = Vector::read(&mut reader, |r| SaplingNote::read(r, ()))?;
@@ -378,6 +394,7 @@ impl<P: consensus::Parameters> ReadableWriteable<&P, &P> for WalletTransaction {
             txid,
             status,
             transaction,
+            unrecognized,
             datetime,
             transparent_coins,
             sapling_notes,
@@ -390,10 +407,21 @@ impl<P: consensus::Parameters> ReadableWriteable<&P, &P> for WalletTransaction {
     }
 
     fn write<W: Write>(&self, mut writer: W, consensus_parameters: &P) -> std::io::Result<()> {
-        writer.write_u8(<Self as ReadableWriteable<&P, &P>>::VERSION)?;
+        writer.write_u8(if self.unrecognized.is_some() { 2 } else { 1 })?;
         self.txid.write(&mut writer)?;
         self.status.write(&mut writer, ())?;
-        self.transaction.write(&mut writer)?;
+        match &self.unrecognized {
+            Some(unrecognized) => {
+                Vector::write(&mut writer, &unrecognized.bytes, |w, byte| {
+                    w.write_u8(*byte)
+                })?;
+                Vector::write(&mut writer, &unrecognized.bundles, |w, bundle| {
+                    w.write_u32::<LittleEndian>(bundle.bundle_type.id())?;
+                    w.write_u32::<LittleEndian>(bundle.variant.id())
+                })?;
+            }
+            None => self.transaction.write(&mut writer)?,
+        }
         writer.write_u32::<LittleEndian>(self.datetime)?;
         Vector::write(&mut writer, self.transparent_coins(), |w, output| {
             output.write(w, ())

@@ -1,4 +1,4 @@
-use zcash_primitives::transaction::TxId;
+use zcash_primitives::transaction::{TxId, v7::BundleType};
 use zcash_protocol::PoolType;
 use zcash_protocol::value::Zatoshis;
 
@@ -72,6 +72,12 @@ impl LightWallet {
         &self,
         transaction: &WalletTransaction,
     ) -> Result<Zatoshis, FeeError> {
+        if transaction
+            .unrecognized()
+            .is_some_and(|parts| parts.has_type(BundleType::FEE))
+        {
+            return Err(FeeError::UnrecognizedFeeBundle(transaction.txid()));
+        }
         Ok(transaction
             .transaction()
             .fee_paid(|outpoint| -> Result<Option<Zatoshis>, FeeError> {

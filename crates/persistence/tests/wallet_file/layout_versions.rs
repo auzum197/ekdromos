@@ -49,7 +49,7 @@ fn struct_versions_are_pinned() {
     );
     assert_eq!(
         <WalletTransaction as ReadableWriteable<&ChainType, &ChainType>>::VERSION,
-        1,
+        2,
         "WalletTransaction::VERSION"
     );
     assert_eq!(
@@ -99,7 +99,7 @@ fn struct_versions_are_pinned() {
     );
     assert_eq!(
         <SyncConfig as ReadableWriteable>::VERSION,
-        2,
+        3,
         "SyncConfig::VERSION"
     );
 

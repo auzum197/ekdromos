@@ -16,4 +16,5 @@ pub mod price;
 pub mod serialization;
 pub mod status;
 pub mod sync;
+pub mod transaction;
 pub mod wallet;

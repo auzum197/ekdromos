@@ -5,7 +5,7 @@ use std::{ops::Range, time::Duration};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use zcash_primitives::transaction::{Transaction, TxId};
+use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
 
 use chain_router::{
@@ -17,6 +17,7 @@ use futures::TryStreamExt as _;
 
 use crate::{
     error::{MempoolError, ServerError},
+    transaction::ChainTransaction,
     witness::Frontiers,
 };
 
@@ -361,7 +362,7 @@ pub(crate) async fn get_transaction_and_block_height(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     consensus_parameters: &impl consensus::Parameters,
     txid: TxId,
-) -> Result<(Transaction, BlockHeight), ServerError> {
+) -> Result<(ChainTransaction, BlockHeight), ServerError> {
     let (reply_sender, reply_receiver) = oneshot::channel();
     fetch_request_sender
         .send(FetchRequest::Transaction(reply_sender, txid))
@@ -372,22 +373,23 @@ pub(crate) async fn get_transaction_and_block_height(
     parse_transaction(consensus_parameters, &raw_transaction, txid)
 }
 
-/// Reads `raw_transaction`, which must have the ID `txid`.
+/// Reads `raw_transaction`, which must have the ID `txid`. An unknown bundle prevents the check of
+/// the ID.
 pub(crate) fn parse_transaction(
     consensus_parameters: &impl consensus::Parameters,
     raw_transaction: &RawTransaction,
     txid: TxId,
-) -> Result<(Transaction, BlockHeight), ServerError> {
+) -> Result<(ChainTransaction, BlockHeight), ServerError> {
     let block_height = raw_transaction
         .mined_height
         .unwrap_or(BlockHeight::from_u32(0));
 
-    let transaction = Transaction::read(
-        &raw_transaction.data[..],
+    let transaction = ChainTransaction::read(
+        &raw_transaction.data,
         consensus::BranchId::for_height(consensus_parameters, block_height),
     )
     .map_err(ServerError::InvalidTransaction)?;
-    if transaction.txid() != txid {
+    if !transaction.can_have_txid(txid) {
         return Err(ServerError::InvalidTransaction(std::io::Error::other(
             "transaction does not match the requested txid",
         )));
@@ -426,7 +428,8 @@ pub(crate) async fn get_transactions_among_decoys(
         .map_err(|_| ServerError::FetcherDropped)?
 }
 
-/// Gets transactions relevant to a given `transparent address` in the specified `block_range`.
+/// Gets the heights and IDs of the transactions relevant to a given `transparent address` in the specified
+/// `block_range`.
 ///
 /// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
 #[cfg(not(feature = "darkside_test"))]
@@ -435,7 +438,7 @@ pub(crate) async fn get_transparent_address_transactions(
     consensus_parameters: &impl consensus::Parameters,
     transparent_address: String,
     block_range: Range<BlockHeight>,
-) -> Result<Vec<(BlockHeight, Transaction)>, ServerError> {
+) -> Result<Vec<(BlockHeight, TxId)>, ServerError> {
     let mut raw_transactions: Vec<RawTransaction> = Vec::new();
     let mut retry_count = 0;
 
@@ -472,24 +475,56 @@ pub(crate) async fn get_transparent_address_transactions(
         break 'retry;
     }
 
-    let transactions = raw_transactions
+    let mut txids = Vec::new();
+    for raw_transaction in raw_transactions {
+        let block_height = raw_transaction
+            .mined_height
+            .unwrap_or(BlockHeight::from_u32(0));
+        let transaction = ChainTransaction::read(
+            &raw_transaction.data,
+            consensus::BranchId::for_height(consensus_parameters, block_height),
+        )
+        .map_err(ServerError::InvalidTransaction)?;
+        match transaction.txid() {
+            Some(txid) => txids.push((block_height, txid)),
+            None => {
+                let txid = find_txid(
+                    fetch_request_sender.clone(),
+                    block_height,
+                    &raw_transaction.data,
+                )
+                .await?;
+                txids.push((block_height, txid));
+            }
+        }
+    }
+
+    Ok(txids)
+}
+
+/// Finds the ID of the transaction with the encoding `bytes` in the block at `block_height`. An unknown bundle prevents
+/// the computation of the ID.
+#[cfg(not(feature = "darkside_test"))]
+async fn find_txid(
+    fetch_request_sender: UnboundedSender<FetchRequest>,
+    block_height: BlockHeight,
+    bytes: &[u8],
+) -> Result<TxId, ServerError> {
+    let block = get_compact_block(fetch_request_sender.clone(), block_height).await?;
+    let txids: Vec<_> = block
+        .transactions
+        .iter()
+        .map(|transaction| transaction.txid)
+        .collect();
+    let transactions =
+        get_transactions_among_decoys(fetch_request_sender, txids.clone(), false).await?;
+
+    txids
         .into_iter()
-        .map(|raw_transaction| {
-            let block_height = raw_transaction
-                .mined_height
-                .unwrap_or(BlockHeight::from_u32(0));
-
-            let transaction = Transaction::read(
-                &raw_transaction.data[..],
-                consensus::BranchId::for_height(consensus_parameters, block_height),
-            )
-            .map_err(ServerError::InvalidTransaction)?;
-
-            Ok((block_height, transaction))
-        })
-        .collect::<Result<Vec<(BlockHeight, Transaction)>, ServerError>>()?;
-
-    Ok(transactions)
+        .zip(transactions)
+        .find(|(_, transaction)| transaction.data == bytes)
+        .map(|(txid, _)| txid)
+        .ok_or(ServerError::UnidentifiedTransaction { block_height })
 }
 
 /// Gets stream of mempool transactions until the next block is mined.
@@ -592,7 +627,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(fetched.0.txid(), transaction.txid());
+        assert_eq!(fetched.0.txid(), Some(transaction.txid()));
 
         let other = get_transaction_and_block_height(
             serve(bytes),

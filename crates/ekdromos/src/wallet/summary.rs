@@ -269,6 +269,7 @@ impl LightWallet {
             value,
             fee,
             zip233_amount: transaction.zip233_amount(),
+            unrecognized: transaction.unrecognized().cloned(),
             zec_price: None,
             ironwood_notes,
             orchard_notes,

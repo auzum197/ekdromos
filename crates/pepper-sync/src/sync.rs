@@ -17,7 +17,7 @@ use incrementalmerkletree::{Marking, Retention};
 use orchard::tree::MerkleHashOrchard;
 use shardtree::store::ShardStore;
 use zcash_keys::keys::UnifiedFullViewingKey;
-use zcash_primitives::transaction::{Transaction, TxId};
+use zcash_primitives::transaction::TxId;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zip32::AccountId;
@@ -25,8 +25,10 @@ use zip32::AccountId;
 use ekdromos_common::status::ConfirmationStatus;
 
 use crate::client::{self, FetchRequest, Policy};
-use crate::config::{PerformanceLevel, SyncConfig};
-use crate::engine::{InitialSyncStateOps as _, SyncStateOps as _, WalletNoteOps as _};
+use crate::config::{PerformanceLevel, SyncConfig, UnrecognizedBundlePolicy};
+use crate::engine::{
+    InitialSyncStateOps as _, SyncStateOps as _, WalletNoteOps as _, WalletTransactionOps as _,
+};
 use crate::error::{
     ContinuityError, MempoolError, ScanError, ServerError, SyncError, SyncModeError,
     SyncStatusError,
@@ -37,6 +39,7 @@ use crate::scan::ScanResults;
 use crate::scan::decoys::Blocks;
 use crate::scan::task::{Scanner, ScannerState};
 use crate::scan::transactions::scan_transaction;
+use crate::transaction::ChainTransaction;
 use crate::wallet::traits::{
     ShardTreeTiming, SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees, SyncTransactions,
     SyncWallet,
@@ -325,6 +328,12 @@ where
         chain_height,
     )
     .await?;
+    check_bundles(
+        config.unrecognized_bundles,
+        wallet_guard
+            .get_wallet_transactions()
+            .map_err(SyncError::WalletError)?,
+    )?;
 
     expire_transactions(&mut *wallet_guard)?;
 
@@ -393,6 +402,9 @@ where
                         range: scan_range.block_range().clone(),
                     });
                 }
+                if let Ok(results) = &scan_results {
+                    check_bundles(config.unrecognized_bundles, &results.wallet_transactions)?;
+                }
                 let mut wallet_guard = wallet.write().await;
                 let scan_events = process_scan_results(
                     consensus_parameters,
@@ -407,6 +419,13 @@ where
                 )
                 .await?;
                 wallet_guard.set_save_flag().map_err(SyncError::WalletError)?;
+                // a spend without change is found during the commit, and its record must stay
+                check_bundles(
+                    config.unrecognized_bundles,
+                    wallet_guard
+                        .get_wallet_transactions()
+                        .map_err(SyncError::WalletError)?,
+                )?;
                 // release first, then announce, so the send never overlaps the wallet lock
                 drop(wallet_guard);
                 events.emit_all(scan_events);
@@ -584,6 +603,38 @@ where
     fetcher_handle.await.expect("task panicked");
 
     Ok(build_sync_result(sync_status, &initial_sync_state))
+}
+
+/// Fails if `policy` does not permit the unknown bundles of a confirmed transaction in `transactions`.
+fn check_bundles<E>(
+    policy: UnrecognizedBundlePolicy,
+    transactions: &HashMap<TxId, WalletTransaction>,
+) -> Result<(), SyncError<E>>
+where
+    E: std::fmt::Debug + std::fmt::Display,
+{
+    if policy == UnrecognizedBundlePolicy::Store {
+        return Ok(());
+    }
+    for transaction in transactions.values() {
+        let Some((block_height, parts)) = transaction
+            .status()
+            .get_confirmed_height()
+            .zip(transaction.unrecognized())
+        else {
+            continue;
+        };
+        let bundles: Vec<_> = parts.still_unknown().collect();
+        if !bundles.is_empty() {
+            return Err(SyncError::UnrecognizedBundles {
+                txid: transaction.txid(),
+                block_height,
+                bundles,
+            });
+        }
+    }
+
+    Ok(())
 }
 
 /// Starts the task that serves the fetch requests, and returns the sender of the requests with the task.
@@ -876,7 +927,7 @@ where
     })
 }
 
-/// Scans a pending `transaction` of a given `status`, adding to the wallet and updating output spend statuses.
+/// Scans a pending `transaction` with the ID `txid` and a given `status`, adding to the wallet and updating output spend statuses.
 ///
 /// Used both internally for scanning mempool transactions and externally for scanning calculated and transmitted
 /// transactions during send.
@@ -886,7 +937,8 @@ pub fn scan_pending_transaction<W>(
     consensus_parameters: &impl consensus::Parameters,
     ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
     wallet: &mut W,
-    transaction: Transaction,
+    txid: TxId,
+    transaction: ChainTransaction,
     status: ConfirmationStatus,
     datetime: u32,
 ) -> Result<(), SyncError<W::Error>>
@@ -905,10 +957,11 @@ where
         .iter()
         .map(|(id, address)| (address.clone(), *id))
         .collect();
+    let (transaction, unrecognized) = transaction.into_parts();
     let pending_transaction = scan_transaction(
         consensus_parameters,
         ufvks,
-        transaction.txid(),
+        txid,
         transaction,
         status,
         None,
@@ -916,7 +969,8 @@ where
         &mut pending_transaction_outpoints,
         &transparent_addresses,
         datetime,
-    )?;
+    )?
+    .with_unrecognized(unrecognized);
 
     let wallet_transactions = wallet
         .get_wallet_transactions()
@@ -1506,13 +1560,20 @@ where
         .expect("wallet height must exist after sync is initialised")
         + 1;
 
-    let transaction = zcash_primitives::transaction::Transaction::read(
-        &raw_transaction.data[..],
+    let transaction = ChainTransaction::read(
+        &raw_transaction.data,
         consensus::BranchId::for_height(consensus_parameters, mempool_height),
     )
     .map_err(ServerError::InvalidTransaction)?;
 
-    let txid = transaction.txid();
+    // The mempool stream has no IDs. The scan of its block gives the ID and stores the transaction.
+    let Some(txid) = transaction.txid() else {
+        tracing::warn!(
+            "A mempool transaction has bundles that this version does not know: {:?}",
+            transaction.unrecognized().map(|parts| parts.bundles())
+        );
+        return Ok(None);
+    };
     let status = ConfirmationStatus::Mempool(mempool_height);
 
     tracing::debug!(
@@ -1541,6 +1602,7 @@ where
         consensus_parameters,
         ufvks,
         wallet,
+        txid,
         transaction,
         status,
         SystemTime::now()

@@ -36,6 +36,7 @@ use ekdromos_common::chain::ChainType;
 use ekdromos_common::chain::REGTEST_NETWORK;
 use ekdromos_common::config::{
     PerformanceLevel, SyncConfig, TransparentAddressDiscovery, TransparentAddressDiscoveryScopes,
+    UnrecognizedBundlePolicy,
 };
 use ekdromos_common::keys::KeyId;
 use ekdromos_common::keys::TransparentAddressId;
@@ -193,6 +194,7 @@ fn wallet_settings_strategy() -> impl Strategy<Value = WalletSettings> {
         performance_level_strategy(),
         EVENT_CHANNEL_CAPACITY_RANGE,
         1u32..=u32::MAX,
+        any::<bool>(),
     )
         .prop_map(
             |(
@@ -203,6 +205,7 @@ fn wallet_settings_strategy() -> impl Strategy<Value = WalletSettings> {
                 performance_level,
                 event_channel_capacity,
                 min_confirmations,
+                fails,
             )| {
                 WalletSettings {
                     sync_config: SyncConfig {
@@ -216,6 +219,11 @@ fn wallet_settings_strategy() -> impl Strategy<Value = WalletSettings> {
                         },
                         performance_level,
                         event_channel_capacity: event_channel_capacity as usize,
+                        unrecognized_bundles: if fails {
+                            UnrecognizedBundlePolicy::Fail
+                        } else {
+                            UnrecognizedBundlePolicy::Store
+                        },
                     },
                     min_confirmations: NonZeroU32::new(min_confirmations).unwrap(),
                 }

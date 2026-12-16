@@ -41,10 +41,12 @@ use lightwallet_grpc_client::lightwallet_protocol::{
 use tonic::{Code, Request, Response, Status};
 
 use crate::config::{LocalNetwork, REGTEST_NETWORK};
+use ekdromos_common::transaction::ChainTransaction;
 use incrementalmerkletree::frontier::CommitmentTree;
 use orchard::tree::MerkleHashOrchard;
 use zcash_primitives::merkle_tree::{read_commitment_tree, write_commitment_tree};
 use zcash_primitives::transaction::fees::zip317::{GRACE_ACTIONS, MARGINAL_FEE};
+use zcash_primitives::transaction::v7::Envelope;
 use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxId, TxVersion};
 use zcash_protocol::consensus::{
     BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade, Parameters,
@@ -80,6 +82,8 @@ const BLOCK_TIME_BASE: u32 = 1_700_000_000;
 const OP_SMALL_INTEGER_BASE: u8 = 0x50;
 const SMALL_INTEGER_MAX: u32 = 16;
 const SIGN_BIT: u8 = 0x80;
+/// The digest that stands for the effects of each bundle unknown to this build.
+const UNKNOWN_BUNDLE_DIGEST: [u8; 32] = [0x77; 32];
 const GENESIS_HEIGHT: BlockHeight = BlockHeight::from_u32(0);
 const NO_EXPIRY: BlockHeight = BlockHeight::from_u32(0);
 const FAUCET_FUNDING: u64 = 1_000_000_000;
@@ -535,6 +539,9 @@ pub struct MockChain {
     /// requested range, and how many transactions were streamed back.
     /// Diagnostic surface for transparent-detection failures.
     taddr_request_log: Vec<String>,
+    /// Transactions that an address query returns although this build cannot read that they involve the address, as a
+    /// newer indexer does.
+    revealed_transactions: Vec<(String, Vec<u8>)>,
     /// Bumped by [`MockChain::reorg_to`]. Folded into the hashes of
     /// blocks mined afterwards so a re-mined branch is distinguishable
     /// from the branch it replaced. A wallet detects the reorg by hash
@@ -938,6 +945,38 @@ fn orchard_coinbase_bundle(
     )
 }
 
+/// A transaction with the ID that a validator gives it, which knows each bundle.
+struct IdentifiedTransaction {
+    txid: TxId,
+    transaction: Transaction,
+}
+
+impl IdentifiedTransaction {
+    fn read(bytes: &[u8], branch_id: BranchId) -> std::io::Result<Self> {
+        let parsed = ChainTransaction::read(bytes, branch_id)?;
+        let txid = match parsed.txid() {
+            Some(txid) => txid,
+            None => Envelope::read(bytes)?
+                .txid(|_| Some(UNKNOWN_BUNDLE_DIGEST))
+                .map_err(std::io::Error::other)?,
+        };
+        let (transaction, _) = parsed.into_parts();
+        Ok(Self { txid, transaction })
+    }
+
+    fn txid(&self) -> TxId {
+        self.txid
+    }
+}
+
+impl std::ops::Deref for IdentifiedTransaction {
+    type Target = Transaction;
+
+    fn deref(&self) -> &Transaction {
+        &self.transaction
+    }
+}
+
 impl Default for MockChain {
     fn default() -> Self {
         Self::new()
@@ -983,6 +1022,7 @@ impl MockChain {
             answer_sends_with_error_code: None,
             rejected_sends: 0,
             taddr_request_log: Vec::new(),
+            revealed_transactions: Vec::new(),
             branch_seed: 0,
         }
     }
@@ -1000,6 +1040,12 @@ impl MockChain {
                 unreachable!("the mock chain is always regtest")
             }
         }
+    }
+
+    /// Makes the address queries for `address` return the mined transaction `bytes`.
+    pub fn reveal_transaction(&mut self, address: &str, bytes: &[u8]) {
+        self.revealed_transactions
+            .push((address.to_string(), bytes.to_vec()));
     }
 
     /// The `GetTaddressTxids` requests served so far, for diagnosing
@@ -1343,7 +1389,7 @@ impl MockChain {
         let next_height = self.next_height();
         let chain_type = self.chain_type;
         self.mempool.retain(|bytes| {
-            let expiry = Transaction::read(
+            let expiry = IdentifiedTransaction::read(
                 bytes.as_slice(),
                 BranchId::for_height(&chain_type, next_height),
             )
@@ -1464,8 +1510,8 @@ impl MockChain {
         }
     }
 
-    fn parse_transaction(&self, bytes: &[u8], height: BlockHeight) -> Transaction {
-        Transaction::read(bytes, BranchId::for_height(&self.chain_type, height))
+    fn parse_transaction(&self, bytes: &[u8], height: BlockHeight) -> IdentifiedTransaction {
+        IdentifiedTransaction::read(bytes, BranchId::for_height(&self.chain_type, height))
             .expect("fabricated and wallet-built transactions parse")
     }
 
@@ -1552,7 +1598,7 @@ fn orchard_nullifier(raw: &[u8]) -> orchard::note::Nullifier {
         .expect("a mined orchard nullifier is a valid field element")
 }
 
-fn compact_transaction(index: u64, transaction: &Transaction) -> CompactTx {
+fn compact_transaction(index: u64, transaction: &IdentifiedTransaction) -> CompactTx {
     let spends = transaction
         .sapling_bundle()
         .iter()
@@ -1919,14 +1965,17 @@ impl CompactTxStreamer for MockIndexerService {
                 continue;
             }
             let transaction = chain.parse_transaction(&mined.bytes, mined.height);
-            let Some(bundle) = transaction.transparent_bundle() else {
-                continue;
-            };
-            let pays = bundle
-                .vout
+            let is_revealed = chain
+                .revealed_transactions
+                .iter()
+                .any(|(address, bytes)| *address == filter.address && *bytes == mined.bytes);
+            let (inputs, outputs) = transaction
+                .transparent_bundle()
+                .map_or((&[][..], &[][..]), |bundle| (&bundle.vin, &bundle.vout));
+            let pays = outputs
                 .iter()
                 .any(|txout| *txout.script_pubkey() == target_script);
-            let spends = bundle.vin.iter().any(|txin| {
+            let spends = inputs.iter().any(|txin| {
                 chain
                     .transactions
                     .get(txin.prevout().txid())
@@ -1941,7 +1990,7 @@ impl CompactTxStreamer for MockIndexerService {
                     })
                     .unwrap_or(false)
             });
-            if pays || spends {
+            if pays || spends || is_revealed {
                 let block = &chain.blocks[u32::from(mined.height) as usize - 1];
                 let index = block
                     .vtx

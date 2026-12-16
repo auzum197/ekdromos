@@ -47,7 +47,7 @@ use ekdromos_common::{
     chain::ChainType,
     config::{
         PerformanceLevel, SyncConfig, TransparentAddressDiscovery,
-        TransparentAddressDiscoveryScopes,
+        TransparentAddressDiscoveryScopes, UnrecognizedBundlePolicy,
     },
     keys::{
         KeyId, ReceiverSelection, TransparentAddressId, TransparentScope, UnifiedAddressId,
@@ -464,6 +464,7 @@ fn settings() -> WalletSettings {
             },
             performance_level: PerformanceLevel::Low,
             event_channel_capacity: 64,
+            unrecognized_bundles: UnrecognizedBundlePolicy::Store,
         },
         min_confirmations: NonZeroU32::new(7).unwrap(),
     }

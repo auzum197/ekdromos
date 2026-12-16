@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use chain_router::chain::TreeState;
-use incrementalmerkletree::{Hashable, Position, Retention, frontier::Frontier};
+use incrementalmerkletree::{Address, Hashable, Level, Position, Retention, frontier::Frontier};
 use orchard::tree::MerkleHashOrchard;
 use shardtree::LocatedPrunableTree;
 use zcash_primitives::block::BlockHash;
@@ -143,6 +143,39 @@ impl FromBytes for sapling_crypto::Node {
     fn from_bytes(array: [u8; 32]) -> CtOption<Self> {
         Self::from_bytes(array)
     }
+}
+
+/// Whether `shard_tree` has a checkpoint above `height`, or note commitments above its checkpoint at `height` in the
+/// same shard. The roots of later shards come from the server and do not count.
+pub(crate) fn is_ahead<S, const DEPTH: u8, const SHARD_HEIGHT: u8>(
+    shard_tree: &shardtree::ShardTree<S, DEPTH, SHARD_HEIGHT>,
+    height: BlockHeight,
+) -> bool
+where
+    S: shardtree::store::ShardStore<
+            H: Hashable + Clone + PartialEq,
+            CheckpointId = BlockHeight,
+            Error = std::convert::Infallible,
+        >,
+{
+    let store = shard_tree.store();
+    if store.max_checkpoint_id().expect("infallible") > Some(height) {
+        return true;
+    }
+    let Some(checkpoint) = store.get_checkpoint(&height).expect("infallible") else {
+        return false;
+    };
+    let position = checkpoint.position();
+    let shard_address = Address::above_position(
+        Level::from(SHARD_HEIGHT),
+        position.unwrap_or(Position::from(0)),
+    );
+
+    store
+        .get_shard(shard_address)
+        .expect("infallible")
+        .and_then(|shard| shard.max_position())
+        > position
 }
 
 /// Whether `leaves` appended to `start` give the root of `end`.
@@ -364,5 +397,39 @@ mod tests {
         assert!(!frontier_reaches(&Frontier::empty(), range, &end));
         assert!(!frontier_reaches(&start, &[], &end));
         assert!(frontier_reaches(&end, &[], &end));
+    }
+
+    #[test]
+    fn only_commitments_after_the_checkpoint_in_its_shard_are_ahead() {
+        use shardtree::{RetentionFlags, ShardTree, store::memory::MemoryShardStore};
+
+        let checkpoint_height = BlockHeight::from_u32(10);
+        let leaf = |byte: u8| sapling_crypto::Node::from_bytes([byte; 32]).unwrap();
+        let mut tree = ShardTree::<MemoryShardStore<_, BlockHeight>, 32, SHARD_HEIGHT>::new(
+            MemoryShardStore::empty(),
+            10,
+        );
+        assert!(!is_ahead(&tree, checkpoint_height));
+        tree.append(
+            leaf(1),
+            Retention::Checkpoint {
+                id: checkpoint_height,
+                marking: incrementalmerkletree::Marking::None,
+            },
+        )
+        .unwrap();
+        assert!(!is_ahead(&tree, checkpoint_height));
+        assert!(is_ahead(&tree, checkpoint_height - 1));
+
+        let later_shard = LocatedPrunableTree::with_root_value(
+            Address::from_parts(Level::from(SHARD_HEIGHT), 1),
+            (leaf(2), RetentionFlags::EPHEMERAL),
+        );
+        tree.store_mut().put_shard(later_shard).unwrap();
+        assert!(!is_ahead(&tree, checkpoint_height));
+
+        tree.store_mut().truncate_shards(1).unwrap();
+        tree.append(leaf(3), Retention::Ephemeral).unwrap();
+        assert!(is_ahead(&tree, checkpoint_height));
     }
 }

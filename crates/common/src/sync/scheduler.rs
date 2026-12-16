@@ -524,6 +524,16 @@ impl SyncStateOps for SyncState {
         debug_assert_eq!(self.check_invariants(), Ok(()));
     }
 
+    fn truncate_shard_ranges(&mut self, truncate_height: BlockHeight) {
+        for shard_ranges in [
+            &mut self.sapling_shard_ranges,
+            &mut self.orchard_shard_ranges,
+            &mut self.ironwood_shard_ranges,
+        ] {
+            shard_ranges.retain(|range| range.end - 1 <= truncate_height);
+        }
+    }
+
     fn truncate_scan_ranges(&mut self, truncate_height: BlockHeight) {
         if truncate_height == consensus::H0 {
             *self = SyncState::new();
@@ -1478,6 +1488,17 @@ mod tests {
                 range(260, 301, ScanPriority::Historic),
             ],
         );
+    }
+
+    #[test]
+    fn truncate_shard_ranges_keeps_the_shards_completed_at_or_below_the_height() {
+        let mut sync_state = with_shards(sync_state_with_ranges(BIRTHDAY, TIP));
+        let shard_ranges = sync_state.sapling_shard_ranges().to_vec();
+
+        sync_state.truncate_shard_ranges(h(199));
+
+        assert_eq!(sync_state.sapling_shard_ranges(), &shard_ranges[..2]);
+        assert_eq!(sync_state.orchard_shard_ranges(), &shard_ranges[..2]);
     }
 
     #[test]

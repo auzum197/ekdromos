@@ -1465,6 +1465,15 @@ impl MockChain {
         self.ironwood_tree.root()
     }
 
+    /// Makes the Ironwood outputs of the last block unreadable in its compact form, so a wallet
+    /// finds its own spend there only by the nullifier.
+    pub fn garble_tip_ciphertexts(&mut self) {
+        let tip = self.blocks.last_mut().expect("the chain has a block");
+        for action in tip.vtx.iter_mut().flat_map(|tx| &mut tx.ironwood_actions) {
+            action.ciphertext.fill(0);
+        }
+    }
+
     /// Rewinds the chain to `height`, discarding every block above it,
     /// the reorg primitive. Blocks mined afterwards carry a new branch
     /// seed in their hashes, so a syncing wallet sees a hash mismatch

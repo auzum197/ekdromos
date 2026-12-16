@@ -420,6 +420,9 @@ pub trait SyncStateOps: sealed::Sealed {
     /// If `truncate_height` is zero, the sync state will be cleared completely.
     fn truncate_scan_ranges(&mut self, truncate_height: BlockHeight);
 
+    /// Removes the shard ranges that end above `truncate_height`.
+    fn truncate_shard_ranges(&mut self, truncate_height: BlockHeight);
+
     /// Splits out the highest or lowest `VERIFY_BLOCK_RANGE_SIZE` blocks from the scan range containing the given `block height`
     /// and sets it's priority to `Verify`.
     /// Returns a clone of the scan range to be verified.

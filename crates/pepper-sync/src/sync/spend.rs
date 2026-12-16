@@ -157,7 +157,7 @@ where
 /// the `FoundNote` priorities will be automatically set for scan prioritisation. Transactions with incoming notes
 /// are required to be scanned in the context of a scan task to correctly derive the nullifiers and positions for
 /// spending.
-async fn scan_spending_transactions<L, P, W>(
+pub(super) async fn scan_spending_transactions<L, P, W>(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &P,
     wallet: &mut W,

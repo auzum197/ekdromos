@@ -145,6 +145,12 @@ pub enum FetchRequest {
         oneshot::Sender<Result<BlockStream, ServerError>>,
         Range<BlockHeight>,
     ),
+    /// Gets the specified range of compact blocks with post-quantum transparent data only (end
+    /// exclusive).
+    PqBlockRange(
+        oneshot::Sender<Result<ResponseStream<CompactBlock>, ServerError>>,
+        Range<BlockHeight>,
+    ),
     /// Gets the tree states for a specified block height.
     TreeState(oneshot::Sender<Result<TreeState, ServerError>>, BlockHeight),
     /// Gets the tree states for the check of a block range. `None` if the check must not run.
@@ -269,6 +275,45 @@ pub(crate) async fn get_nullifier_range(
     };
 
     Ok(block_stream)
+}
+
+/// Gets the specified range of compact blocks with post-quantum transparent data only (end
+/// exclusive).
+///
+/// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
+#[cfg(not(feature = "darkside_test"))]
+pub(crate) async fn get_pq_blocks(
+    fetch_request_sender: UnboundedSender<FetchRequest>,
+    block_range: Range<BlockHeight>,
+) -> Result<Vec<CompactBlock>, ServerError> {
+    let mut retry_count = 0;
+
+    'retry: loop {
+        let (reply_sender, reply_receiver) = oneshot::channel();
+        fetch_request_sender
+            .send(FetchRequest::PqBlockRange(
+                reply_sender,
+                block_range.clone(),
+            ))
+            .map_err(|_| ServerError::FetcherDropped)?;
+        let mut block_stream = recv_fetch_reply(reply_receiver, "PqBlockRange").await?;
+
+        let mut blocks = Vec::new();
+        loop {
+            match next_stream_item(&mut block_stream, "PqBlockRange").await {
+                Ok(Some(block)) => blocks.push(block),
+                Ok(None) => return Ok(blocks),
+                Err(SourceError::Timeout(_) | SourceError::Interrupted(_))
+                    if retry_count < MAX_RETRIES =>
+                {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    retry_count += 1;
+                    continue 'retry;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
 }
 
 /// Gets the stream of shards (subtree roots)

@@ -14,6 +14,7 @@ use zip32::AccountId;
 use ekdromos_common::chain::ChainType;
 use ekdromos_common::keys::TransparentAddressId;
 use ekdromos_common::keys::{TransparentScope, UnifiedAddressId, UnifiedKeyStore};
+use ekdromos_common::pq::PqLedger;
 use ekdromos_common::price::PriceList;
 use ekdromos_common::sync::SyncState;
 use ekdromos_common::wallet::{NullifierMap, ShardTrees};
@@ -95,6 +96,7 @@ pub fn fresh(chain_type: ChainType, seed: u8) -> WalletFile {
         sync_state: SyncState::new(),
         wallet_settings: WalletSettings::default(),
         price_list: PriceList::new(),
+        pq_ledger: PqLedger::default(),
     }
 }
 

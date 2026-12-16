@@ -51,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or a consensus branch unknown to the build. The known bundles are read and the unknown ones are
   left out. `wallet::WalletTransaction::unrecognized` gives the unknown bundles and the original
   bytes, which the wallet file keeps for a later build.
+- `pq`: post-quantum transparent receivers and coins. `external_receivers` derives the ZIP 333
+  receivers from the seed. `PqLedger` holds the watched receivers, the coins and the last scanned
+  block. `encode_viewing_key` and `decode_viewing_key` convert receivers to and from a Revision 2
+  unified incoming viewing key.
 - `wallet::WalletTransaction::zip233_amount`: the amount a v7 transaction removes from
   circulation.
 

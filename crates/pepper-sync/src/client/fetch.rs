@@ -119,6 +119,11 @@ async fn fetch_from_server(
                 policy.admit_blocks(sources.nullifiers(block_range).await, checkable);
             let _ignore_error = sender.send(block_stream);
         }
+        FetchRequest::PqBlockRange(sender, block_range) => {
+            tracing::debug!("Fetching post-quantum blocks. {:?}", &block_range);
+            let block_stream = policy.admit(sources.pq_blocks(block_range).await);
+            let _ignore_error = sender.send(block_stream);
+        }
         #[cfg(not(feature = "darkside_test"))]
         FetchRequest::SubtreeRoots(sender, start_index, pool, max_entries) => {
             tracing::debug!(

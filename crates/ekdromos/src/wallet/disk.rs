@@ -100,6 +100,7 @@ impl LightWallet {
             sync_state: &self.sync_state,
             wallet_settings: &self.wallet_settings,
             price_list: &self.price_list,
+            pq_ledger: &self.pq_ledger,
         }
         .write(writer, consensus_parameters)
     }
@@ -122,6 +123,7 @@ impl LightWallet {
             sync_state,
             wallet_settings,
             price_list,
+            pq_ledger,
         } = file;
 
         let key_store = |account_id: AccountId| {
@@ -187,6 +189,7 @@ impl LightWallet {
             sync_state,
             wallet_settings,
             price_list,
+            pq_ledger,
             #[cfg(any(test, feature = "testutils"))]
             send_proposal: None,
             output_locks: OutputLocks::default(),

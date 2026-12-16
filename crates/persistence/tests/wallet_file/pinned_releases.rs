@@ -13,7 +13,7 @@
 //!
 //! Each test builds the same wallets here and asserts that reading a vector and writing it back
 //! gives the bytes this build writes for the fresh wallet. v0.0.2 already writes the current
-//! struct versions, so its raw bytes must equal its rewrite. v0.0.1 writes older struct
+//! struct versions, so its raw bytes in the current layout must equal its rewrite. v0.0.1 writes older struct
 //! versions, so its raw bytes must not.
 
 use std::{
@@ -42,6 +42,7 @@ use zcash_protocol::{consensus::BlockHeight, memo::Memo, value::Zatoshis};
 use zcash_transparent::{address::TransparentAddress, keys::NonHardenedChildIndex};
 use zip32::{AccountId, Scope};
 
+use ekdromos_common::pq::PqLedger;
 use ekdromos_common::price::PriceList;
 use ekdromos_common::{
     chain::ChainType,
@@ -66,6 +67,7 @@ use ekdromos_persistence::{WalletFile, WalletFileRef, WalletSettings, encryption
 use pepper_sync::{add_scan_targets, keys::transparent::encode_address};
 
 const PASSPHRASE: &str = "conformance";
+const PINNED_LAYOUT: u64 = 41;
 const BIRTHDAY: u32 = 2_000_000;
 /// Leaves appended to each note commitment tree, each with its own checkpoint. Above the
 /// checkpoints the pinned releases kept, so the trees prune their oldest checkpoints.
@@ -363,8 +365,8 @@ fn check(
                 .unwrap_or_else(|e| panic!("{name}: read failed: {e}"));
             let any = WalletFile::read_any(plaintext.as_slice())
                 .unwrap_or_else(|e| panic!("{name}: read_any failed: {e}"));
-            assert_eq!(file.read_version, WalletFile::VERSION, "{name}");
-            assert_eq!(any.read_version, WalletFile::VERSION, "{name}");
+            assert_eq!(file.read_version, PINNED_LAYOUT, "{name}");
+            assert_eq!(any.read_version, PINNED_LAYOUT, "{name}");
             assert_eq!(
                 any.chain_type.to_string(),
                 vector.chain,
@@ -380,7 +382,7 @@ fn check(
                 );
             }
 
-            let raw = canonical(&plaintext, &fresh);
+            let raw = in_current_layout(canonical(&plaintext, &fresh));
             let rewrite = write(&file);
             match release {
                 Release::V001 => assert!(
@@ -396,6 +398,14 @@ fn check(
             (name, file)
         })
         .collect()
+}
+
+/// The bytes of a pinned file with the current layout version and the empty post-quantum ledger
+/// that the current layout appends.
+fn in_current_layout(mut bytes: Vec<u8>) -> Vec<u8> {
+    bytes[..8].copy_from_slice(&WalletFile::VERSION.to_le_bytes());
+    PqLedger::default().write(&mut bytes, ()).unwrap();
+    bytes
 }
 
 /// A wallet as `LightWallet::new` leaves it: account zero's first unified address with its
@@ -424,6 +434,7 @@ fn wallet(
         sync_state: SyncState::new(),
         wallet_settings: WalletSettings::default(),
         price_list: PriceList::new(),
+        pq_ledger: PqLedger::default(),
     }
 }
 

@@ -27,6 +27,10 @@ pub enum Request {
     Blocks(Range<BlockHeight>),
     /// A range of compact blocks with nullifiers only.
     Nullifiers(Range<BlockHeight>),
+    /// A range of compact blocks with post-quantum transparent inputs and outputs only. A source
+    /// that does not have this data must fail with [`SourceError::Unsupported`], because blocks
+    /// without it look like blocks without payments.
+    PqBlocks(Range<BlockHeight>),
     /// Note commitment tree state at the end of a block.
     TreeState(BlockHeight),
     /// Roots of completed subtrees.
@@ -76,6 +80,7 @@ impl Request {
             Request::Block(_) => RequestKind::Block,
             Request::Blocks(_) => RequestKind::Blocks,
             Request::Nullifiers(_) => RequestKind::Nullifiers,
+            Request::PqBlocks(_) => RequestKind::PqBlocks,
             Request::TreeState(_) => RequestKind::TreeState,
             Request::SubtreeRoots { .. } => RequestKind::SubtreeRoots,
             Request::Transaction(_) => RequestKind::Transaction,
@@ -115,7 +120,7 @@ pub enum Response {
     Tip(BlockId),
     /// Response to [`Request::Block`].
     Block(CompactBlock),
-    /// Response to [`Request::Blocks`] and [`Request::Nullifiers`].
+    /// Response to [`Request::Blocks`], [`Request::Nullifiers`] and [`Request::PqBlocks`].
     Blocks(ResponseStream<CompactBlock>),
     /// Response to [`Request::TreeState`].
     TreeState(TreeState),

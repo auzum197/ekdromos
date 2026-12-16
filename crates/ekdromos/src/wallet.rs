@@ -10,7 +10,7 @@ use zcash_keys::address::UnifiedAddress;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{BlockHeight, Parameters};
 
-use ekdromos_common::price::PriceList;
+use ekdromos_common::{pq::PqLedger, price::PriceList};
 use pepper_sync::wallet::{ScanTarget, ShardTrees};
 use pepper_sync::{
     keys::transparent::TransparentAddressId,
@@ -33,6 +33,7 @@ pub mod disk;
 pub mod keys;
 mod locks;
 pub mod output;
+pub mod pq;
 pub mod spendable;
 pub mod summary;
 pub mod sync;
@@ -143,6 +144,8 @@ pub struct LightWallet {
     pub wallet_settings: WalletSettings,
     /// The current and historical daily price of zec.
     pub price_list: PriceList,
+    /// The post-quantum transparent receivers and coins.
+    pq_ledger: PqLedger,
     /// The proposal the test harness is about to send. The wallet is watch-only, so this
     /// exists only for the tests.
     #[cfg(any(test, feature = "testutils"))]
@@ -227,6 +230,7 @@ impl LightWallet {
             sync_state: SyncState::new(),
             wallet_settings,
             price_list: PriceList::new(),
+            pq_ledger: PqLedger::default(),
         })?;
         wallet.mark_dirty();
         wallet.encryption = encryption;
@@ -465,6 +469,7 @@ impl LightWallet {
         self.outpoint_map.clear();
         self.shard_trees = ShardTrees::new();
         self.price_list = PriceList::new();
+        self.pq_ledger.clear();
 
         self.mark_dirty();
     }

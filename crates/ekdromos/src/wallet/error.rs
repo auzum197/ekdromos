@@ -15,6 +15,8 @@ pub use ekdromos_common::keys::KeyError;
 pub enum WalletError {
     #[error("Key error. {0}")]
     KeyError(#[from] KeyError),
+    #[error(transparent)]
+    PqReceiver(#[from] ekdromos_common::pq::PqReceiverError),
     #[error("Mnemonic not found.")]
     MnemonicNotFound,
     #[error("Mnemonic error. {0}")]

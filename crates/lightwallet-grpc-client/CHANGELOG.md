@@ -9,8 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Request::PqBlocks` for a server that reports `pqCompactSupport`.
+
 ### Changed
 
+- The bindings are `lightwallet-protocol` 0.7.0 from `auzum197/lightwallet-protocol-rust`.
 - Moved into the wallet library workspace from `auzum197/zingo-common` at `0cc4060`.
 
 ### Removed

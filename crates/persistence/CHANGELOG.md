@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `WalletFile` and `WalletFileRef`: moved from `ekdromos::wallet::disk`.
   `WalletFile::read_encrypted` returns the decoded file with the session that opened it.
+- `WalletFile::pq_ledger` and `WalletFileRef::pq_ledger`: the post-quantum transparent receivers
+  and coins.
 - `WalletFile::read_any` and `WalletFile::read_encrypted_any`: read a file without knowing its
   chain in advance. A regtest file comes back with the default activation heights.
 - `From<&WalletFile> for WalletFileRef`.
@@ -19,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `WalletFile::VERSION` is 42, which appends the post-quantum ledger. Layout 41 is still read, and
+  `WalletFile::read_version` gives the layout of the file.
 - The crate is named `ekdromos-persistence`, formerly `zingolib-file-format`. Its folder is
   `crates/persistence`.
 - `WalletFile::read`, `read_any`, `read_encrypted` and `read_encrypted_any` return the new

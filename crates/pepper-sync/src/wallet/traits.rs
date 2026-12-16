@@ -19,6 +19,7 @@ use zip32::AccountId;
 use crate::client::FetchRequest;
 use crate::error::{ServerError, SyncError};
 use crate::keys::transparent::TransparentAddressId;
+use crate::pq::PqLedger;
 use crate::sync::{SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, ScanRange};
 use crate::wallet::{
     NullifierMap, OutputId, ShardTrees, SyncState, WalletBlock, WalletTransaction,
@@ -41,6 +42,16 @@ pub trait SyncWallet {
 
     /// Returns a mutable reference to wallet sync state.
     fn get_sync_state_mut(&mut self) -> Result<&mut SyncState, Self::Error>;
+
+    /// Returns a reference to the post-quantum transparent coins of the wallet.
+    fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error>;
+
+    /// Returns a mutable reference to the post-quantum transparent coins of the wallet.
+    fn get_pq_ledger_mut(&mut self) -> Result<&mut PqLedger, Self::Error>;
+
+    /// Watches each post-quantum receiver below the window end of its account, for the accounts
+    /// whose seed the wallet holds.
+    fn add_pq_receivers(&mut self) -> Result<(), Self::Error>;
 
     /// Returns all unified full viewing keys known to this wallet.
     fn get_unified_full_viewing_keys(

@@ -59,6 +59,9 @@ use chain_router::{SourceError, chain::SubtreeRoot};
 #[cfg(not(feature = "darkside_test"))]
 pub(crate) mod transparent;
 
+#[cfg(not(feature = "darkside_test"))]
+mod pq;
+
 pub(crate) mod spend;
 pub(crate) mod state;
 pub(crate) mod tip;
@@ -271,6 +274,28 @@ where
     let last_known_chain_height =
         checked_wallet_height(&mut *wallet_guard, chain_height, consensus_parameters)?;
 
+    #[cfg(not(feature = "darkside_test"))]
+    {
+        drop(wallet_guard);
+        pq::update_ledger(
+            consensus_parameters,
+            &*wallet,
+            fetch_request_sender.clone(),
+            chain_tip,
+        )
+        .await?;
+        wallet_guard = wallet.write().await;
+    }
+    #[cfg(not(feature = "darkside_test"))]
+    let pq_targets = {
+        let targets = pq::missing_transactions(&*wallet_guard).map_err(SyncError::WalletError)?;
+        let sync_state = wallet_guard
+            .get_sync_state_mut()
+            .map_err(SyncError::WalletError)?;
+        add_scan_targets(sync_state, &targets);
+        targets
+    };
+
     let ufvks = wallet_guard
         .get_unified_full_viewing_keys()
         .map_err(SyncError::WalletError)?;
@@ -328,6 +353,27 @@ where
         chain_height,
     )
     .await?;
+
+    #[cfg(not(feature = "darkside_test"))]
+    {
+        let sync_state = wallet_guard
+            .get_sync_state()
+            .map_err(SyncError::WalletError)?;
+        let scanned_targets: Vec<_> = pq_targets
+            .into_iter()
+            .filter(|target| pq::is_scanned(sync_state, target.block_height))
+            .collect();
+        spend::scan_spending_transactions(
+            fetch_request_sender.clone(),
+            consensus_parameters,
+            &mut *wallet_guard,
+            &ufvks,
+            scanned_targets.into_iter(),
+            &BTreeMap::new(),
+        )
+        .await?;
+    }
+
     check_bundles(
         config.unrecognized_bundles,
         wallet_guard
@@ -1702,6 +1748,10 @@ where
         .get_sync_state_mut()
         .map_err(SyncError::WalletError)?;
     add_scan_targets(sync_state, &scan_targets);
+    wallet
+        .get_pq_ledger_mut()
+        .map_err(SyncError::WalletError)?
+        .clear();
     wallet.set_save_flag().map_err(SyncError::WalletError)?;
 
     Ok(())

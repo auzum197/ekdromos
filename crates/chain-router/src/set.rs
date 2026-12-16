@@ -222,6 +222,14 @@ impl SourceSet {
         typed!(self.send(Request::Nullifiers(range)).await?, Blocks)
     }
 
+    /// See [`Request::PqBlocks`].
+    pub async fn pq_blocks(
+        &self,
+        range: Range<BlockHeight>,
+    ) -> Result<Fetched<ResponseStream<CompactBlock>>, SourceError> {
+        typed!(self.send(Request::PqBlocks(range)).await?, Blocks)
+    }
+
     /// See [`Request::TreeState`].
     pub async fn tree_state(&self, height: BlockHeight) -> Result<Fetched<TreeState>, SourceError> {
         typed!(self.send(Request::TreeState(height)).await?, TreeState)

@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 #![allow(unused_variables)]
 
+use crate::pq::PqLedger;
 use crate::wallet::{
     NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, WalletBlock, WalletTransaction,
     traits::{
@@ -28,6 +29,7 @@ pub(super) struct MockWallet {
     nullifier_map: NullifierMap,
     outpoint_map: BTreeMap<OutputId, ScanTarget>,
     shard_trees: ShardTrees,
+    pq_ledger: PqLedger,
 }
 impl MockWalletError {}
 
@@ -106,6 +108,7 @@ impl MockWalletBuilder {
             nullifier_map: self.nullifier_map,
             outpoint_map: self.outpoint_map,
             shard_trees: self.shard_trees,
+            pq_ledger: PqLedger::default(),
         }
     }
 }
@@ -144,6 +147,18 @@ impl SyncWallet for MockWallet {
 
     fn get_sync_state_mut(&mut self) -> Result<&mut crate::wallet::SyncState, Self::Error> {
         Ok(&mut self.sync_state)
+    }
+
+    fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error> {
+        Ok(&self.pq_ledger)
+    }
+
+    fn get_pq_ledger_mut(&mut self) -> Result<&mut PqLedger, Self::Error> {
+        Ok(&mut self.pq_ledger)
+    }
+
+    fn add_pq_receivers(&mut self) -> Result<(), Self::Error> {
+        Ok(())
     }
 
     fn get_unified_full_viewing_keys(

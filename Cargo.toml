@@ -35,10 +35,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 ### Light wallet protocol
-# The `rebuild-proto` feature regenerates the bindings from the patched crate's
-# proto files (see [patch.crates-io]), which carry the Ironwood fields the
-# checked-in generated code lacks. Requires `protoc`.
-lightwallet-protocol = { version = "0.3.0", features = ["rebuild-proto"] }
+# No version with the post-quantum fields is on crates.io.
+lightwallet-protocol = { git = "https://github.com/auzum197/lightwallet-protocol-rust", rev = "5f4dc04f43bc37ff1313f4ed98843620423360d0" }
 lightwallet-grpc-client = { path = "crates/lightwallet-grpc-client", features = [
     "globally-public-transparent",
 ] }
@@ -72,6 +70,7 @@ zcash_transparent = { version = "=7.0.0", package = "zakura-transparent" }
 bip0039 = { version = "0.14", features = ["rand"] }
 bip32 = { version = "0.6", default-features = false }
 zip32 = "0.2.0"
+zpq_keys = { version = "=0.2.0-rc.3", package = "zakura-pq-keys" }
 
 ### Cryptographic
 argon2 = "0.5"
@@ -159,12 +158,6 @@ rust-embed = "8"
 opt-level = 3
 
 [patch.crates-io]
-# Ironwood (NU6.3) proto fields (CompactTx.ironwoodActions, TreeState.ironwoodTree,
-# ShieldedProtocol.ironwood, ChainMetadata.ironwoodCommitmentTreeSize). The rev is
-# lightwallet-protocol-rust main after the Ironwood protos merged; the crate version
-# is still 0.3.0. The generated code on that rev predates the proto change, so the
-# consumer must enable its `rebuild-proto` feature (requires `protoc`).
-lightwallet-protocol = { git = "https://github.com/zingolabs/lightwallet-protocol-rust", rev = "9bdfdc77eb283f2a3d26c27100cc2ac90148cd93" }
 time = { git = "https://github.com/time-rs/time", tag = "v0.3.47" }
 # Orchard address signatures are not published. They are on the `auz-main` branch of this
 # fork, which is Common 7.0.0 plus the signatures. Every zakura-common crate comes from

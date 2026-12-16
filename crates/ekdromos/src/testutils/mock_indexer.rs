@@ -32,11 +32,12 @@ use tokio_stream::Stream;
 
 use lightwallet_grpc_client::lightwallet_protocol::{
     Address, AddressList, Balance, BlockId, BlockRange, ChainMetadata, ChainSpec, CompactBlock,
-    CompactOrchardAction, CompactSaplingOutput, CompactSaplingSpend, CompactTx, CompactTxIn,
-    CompactTxStreamer, CompactTxStreamerServer, Duration as ProtoDuration, Empty,
+    CompactOrchardAction, CompactPqTxOut, CompactSaplingOutput, CompactSaplingSpend, CompactTx,
+    CompactTxIn, CompactTxStreamer, CompactTxStreamerServer, Duration as ProtoDuration, Empty,
     GetAddressUtxosArg, GetAddressUtxosReply, GetAddressUtxosReplyList, GetMempoolTxRequest,
-    GetSubtreeRootsArg, LightdInfo, PingResponse, RawTransaction, SendResponse, SubtreeRoot,
-    TransparentAddressBlockFilter, TreeState, TxFilter, TxOut as CompactTxOut,
+    GetSubtreeRootsArg, LightdInfo, PingResponse, PoolType as ProtoPoolType, RawTransaction,
+    SendResponse, StandardFee, SubtreeRoot, TransparentAddressBlockFilter, TreeState, TxFilter,
+    TxOut as CompactTxOut,
 };
 use tonic::{Code, Request, Response, Status};
 
@@ -46,7 +47,7 @@ use incrementalmerkletree::frontier::CommitmentTree;
 use orchard::tree::MerkleHashOrchard;
 use zcash_primitives::merkle_tree::{read_commitment_tree, write_commitment_tree};
 use zcash_primitives::transaction::fees::zip317::{GRACE_ACTIONS, MARGINAL_FEE};
-use zcash_primitives::transaction::v7::Envelope;
+use zcash_primitives::transaction::v7::{Envelope, pq_output_index};
 use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxId, TxVersion};
 use zcash_protocol::consensus::{
     BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade, Parameters,
@@ -104,6 +105,17 @@ pub fn block_subsidy(chain_type: &ChainType, height: BlockHeight) -> Zatoshis {
     } else {
         Zatoshis::const_from_u64(crate::testutils::vectors::block_rewards::BLOSSOM)
     }
+}
+
+/// How an indexer answers a request for post-quantum transparent data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqSupport {
+    /// The answer has the data.
+    Served,
+    /// The request fails, as the protocol requires from a server without the data.
+    Refused,
+    /// The answer has blocks without the data, from a server older than the pool type.
+    Ignored,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -511,6 +523,8 @@ pub struct MockChain {
     /// The number of blocks that `GetLatestBlock` is behind the tip. The other calls serve all blocks, as an
     /// indexer does whose tip call is some seconds behind.
     pub latest_block_lag: u32,
+    /// How the indexer serves the post-quantum fields of compact transactions.
+    pub pq_support: PqSupport,
     /// Raw transactions delivered but still in the validator's
     /// download/verification queue: present enough to reject a
     /// resubmission ("already queued for download"), not yet in the
@@ -1015,6 +1029,7 @@ impl MockChain {
             rules: Rules::STRICT,
             faults: Faults::default(),
             latest_block_lag: 0,
+            pq_support: PqSupport::Served,
             download_queue: Vec::new(),
             lose_next_send_response: None,
             queued_rejections_before_promotion: 0,
@@ -1259,6 +1274,18 @@ impl MockChain {
             });
         }
         Ok(previous_bundle.vout.get(outpoint.n() as usize).cloned())
+    }
+
+    /// Returns whether the answer to a request for `pool_types` has the post-quantum fields.
+    fn pq_requested(&self, pool_types: &[i32]) -> Result<bool, Status> {
+        let requested = pool_types.contains(&(ProtoPoolType::PqTransparent as i32));
+        match self.pq_support {
+            PqSupport::Served => Ok(requested),
+            PqSupport::Refused if requested => {
+                Err(Status::unimplemented("no post-quantum transparent data"))
+            }
+            PqSupport::Refused | PqSupport::Ignored => Ok(false),
+        }
     }
 
     /// The validator finishing verification: queued transactions enter
@@ -1545,6 +1572,7 @@ impl MockChain {
                     script: target_script.0.0.clone(),
                     value_zat: i64::from(ZatBalance::from(txout.value())),
                     height: u64::from(u32::from(mined.height)),
+                    pq: None,
                 });
             }
         }
@@ -1639,6 +1667,32 @@ fn compact_transaction(index: u64, transaction: &IdentifiedTransaction) -> Compa
             ciphertext: action.encrypted_note().enc_ciphertext[..52].to_vec(),
         })
         .collect();
+    let legacy_outputs = transaction
+        .transparent_bundle()
+        .map_or(0, |bundle| bundle.vout.len());
+    let pq_vin = transaction
+        .pq_parts()
+        .into_iter()
+        .flat_map(|pq| pq.inputs())
+        .map(|input| CompactTxIn {
+            prevout_txid: input.prevout().txid().as_ref().to_vec(),
+            prevout_index: input.prevout().n(),
+        })
+        .collect();
+    let pq_vout = transaction
+        .pq_parts()
+        .into_iter()
+        .flat_map(|pq| pq.outputs())
+        .enumerate()
+        .map(|(pq_index, output)| CompactPqTxOut {
+            value: output.value().into_u64(),
+            format: u32::from(output.format()),
+            scheme: u32::from(output.scheme()),
+            commitment: output.commitment().to_vec(),
+            index: pq_output_index(legacy_outputs, pq_index)
+                .expect("the output count of a transaction fits in u32"),
+        })
+        .collect();
     let vin = transaction
         .transparent_bundle()
         .iter()
@@ -1667,7 +1721,22 @@ fn compact_transaction(index: u64, transaction: &IdentifiedTransaction) -> Compa
         ironwood_actions,
         vin,
         vout,
+        pq_vin,
+        pq_vout,
     }
+}
+
+fn served_block(mut block: CompactBlock, with_pq: bool) -> CompactBlock {
+    if !with_pq {
+        block.vtx = block.vtx.into_iter().map(without_pq).collect();
+    }
+    block
+}
+
+fn without_pq(mut transaction: CompactTx) -> CompactTx {
+    transaction.pq_vin.clear();
+    transaction.pq_vout.clear();
+    transaction
 }
 
 type ResponseStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
@@ -1761,7 +1830,7 @@ impl CompactTxStreamer for MockIndexerService {
             .blocks
             .get((height as usize).wrapping_sub(1))
             .cloned()
-            .map(Response::new)
+            .map(|block| Response::new(served_block(block, chain.pq_support == PqSupport::Served)))
             .ok_or_else(|| Status::not_found(format!("no block at height {height}")))
     }
 
@@ -1790,7 +1859,11 @@ impl CompactTxStreamer for MockIndexerService {
         if end > chain.blocks.len() {
             return Err(Status::not_found(format!("no block at height {end}")));
         }
-        let blocks: Vec<_> = chain.blocks[start - 1..end].to_vec();
+        let with_pq = chain.pq_requested(&range.pool_types)?;
+        let blocks: Vec<_> = chain.blocks[start - 1..end]
+            .iter()
+            .map(|block| served_block(block.clone(), with_pq))
+            .collect();
         Ok(Response::new(stream_with_fault(blocks, fault)))
     }
 
@@ -1799,7 +1872,11 @@ impl CompactTxStreamer for MockIndexerService {
         &self,
         request: Request<BlockRange>,
     ) -> Result<Response<Self::GetBlockRangeNullifiersStream>, Status> {
-        self.get_block_range(request).await
+        let mut range = request.into_inner();
+        range
+            .pool_types
+            .retain(|pool| *pool != ProtoPoolType::PqTransparent as i32);
+        self.get_block_range(Request::new(range)).await
     }
 
     async fn get_tree_state(
@@ -2028,10 +2105,11 @@ impl CompactTxStreamer for MockIndexerService {
     type GetMempoolTxStream = ResponseStream<CompactTx>;
     async fn get_mempool_tx(
         &self,
-        _request: Request<GetMempoolTxRequest>,
+        request: Request<GetMempoolTxRequest>,
     ) -> Result<Response<Self::GetMempoolTxStream>, Status> {
         let fault = self.fault_for(Rpc::MempoolTx).await?;
         let chain = self.chain.read().await;
+        let with_pq = chain.pq_requested(&request.into_inner().pool_types)?;
         let height = chain.next_height();
         let compact: Vec<_> = chain
             .mempool
@@ -2039,6 +2117,13 @@ impl CompactTxStreamer for MockIndexerService {
             .enumerate()
             .map(|(i, bytes)| {
                 compact_transaction(i as u64 + 1, &chain.parse_transaction(bytes, height))
+            })
+            .map(|transaction| {
+                if with_pq {
+                    transaction
+                } else {
+                    without_pq(transaction)
+                }
             })
             .collect();
         Ok(Response::new(stream_with_fault(compact, fault)))
@@ -2086,6 +2171,7 @@ impl CompactTxStreamer for MockIndexerService {
             consensus_branch_id: format!("{branch_id:08x}"),
             block_height: u64::from(tip),
             estimated_height: u64::from(tip),
+            pq_compact_support: chain.pq_support == PqSupport::Served,
             ..Default::default()
         }))
     }
@@ -2144,6 +2230,13 @@ impl CompactTxStreamer for MockIndexerService {
         let fault = self.fault_for(Rpc::AddressUtxos).await?;
         let address_utxos = self.address_utxos(request.into_inner()).await?;
         Ok(Response::new(stream_with_fault(address_utxos, fault)))
+    }
+
+    async fn get_standard_fee(
+        &self,
+        _request: Request<Empty>,
+    ) -> Result<Response<StandardFee>, Status> {
+        Err(Status::unimplemented("the mock has no fee estimator"))
     }
 
     async fn ping(

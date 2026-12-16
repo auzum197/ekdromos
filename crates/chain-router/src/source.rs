@@ -89,6 +89,8 @@ pub struct Capabilities {
     pub subtree_roots: bool,
     /// Support for [`Request::Nullifiers`].
     pub nullifier_ranges: bool,
+    /// Support for [`Request::PqBlocks`].
+    pub pq_blocks: bool,
     /// Support for [`Request::AddressTransactions`].
     pub address_queries: bool,
     /// Support for [`Request::Mempool`].
@@ -103,6 +105,7 @@ impl Capabilities {
         Self {
             subtree_roots: true,
             nullifier_ranges: true,
+            pq_blocks: true,
             address_queries: true,
             mempool: true,
             broadcast: true,
@@ -114,6 +117,7 @@ impl Capabilities {
         match request {
             Request::SubtreeRoots { .. } => self.subtree_roots,
             Request::Nullifiers(_) => self.nullifier_ranges,
+            Request::PqBlocks(_) => self.pq_blocks,
             Request::AddressTransactions { .. } => self.address_queries,
             Request::Mempool => self.mempool,
             Request::Broadcast(_) => self.broadcast,

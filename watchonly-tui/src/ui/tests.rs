@@ -119,7 +119,7 @@ fn populated() -> State {
             },
             index: 0,
             address: "u1".to_string() + &"q".repeat(140),
-            revision_0: None,
+            other_form: None,
             received: 150_000_000,
         },
         AddressRow {
@@ -128,7 +128,7 @@ fn populated() -> State {
             },
             index: 0,
             address: "t1".to_string() + &"r".repeat(33),
-            revision_0: None,
+            other_form: None,
             received: 0,
         },
     ];
@@ -870,20 +870,20 @@ fn pools_are_told_apart_by_colour() {
 }
 
 #[test]
-fn old_form_of_an_address_is_labelled() {
+fn other_form_of_an_address_is_labelled() {
     let mut s = populated();
     s.addresses[0].address = "zu1".to_string() + &"q".repeat(90);
-    s.addresses[0].revision_0 = Some("u1".to_string() + &"w".repeat(90));
+    s.addresses[0].other_form = Some("u1".to_string() + &"w".repeat(90));
     s.screen = Screen::Receive;
     let out = render(&s, 100, 40);
     assert!(out.contains("zu1qqq"));
-    assert!(!out.contains("Old form"));
+    assert!(!out.contains("Other form"));
 
-    s.show_revision_0 = true;
+    s.show_other_form = true;
     let out = render(&s, 100, 40);
     assert!(out.contains("u1www"));
     assert!(!out.contains("zu1q"));
-    assert!(out.contains("Old form"));
+    assert!(out.contains("Other form"));
     s.screen = Screen::Addresses;
     assert!(render(&s, 100, 40).contains("u1www"));
 }
@@ -899,7 +899,7 @@ fn post_quantum_address_shows_its_warnings() {
         kind: AddressKind::PqTransparent { used, scanned },
         index: 0,
         address: "tu1".to_string() + &"q".repeat(90),
-        revision_0: None,
+        other_form: None,
         received: 0,
     };
     s.addresses.push(row(false, true));

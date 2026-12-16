@@ -20,7 +20,10 @@ use ekdromos_common::price::PriceList;
 use ekdromos_common::sync::SyncState;
 use ekdromos_common::{
     chain::ChainType,
-    keys::{ReceiverSelection, TransparentAddressId, UnifiedAddressId, UnifiedKeyStore},
+    keys::{
+        ReceiverSelection, Revision, TransparentAddressId, UnifiedAddressId, UnifiedAddressSpec,
+        UnifiedKeyStore,
+    },
     serialization::ReadableWriteable,
     wallet::{
         KeyIdInterface, NullifierMap, OutputId, ScanTarget, ShardTrees, WalletBlock,
@@ -62,8 +65,8 @@ pub struct WalletFile {
     pub birthday: BlockHeight,
     /// Keys per account.
     pub unified_key_store: BTreeMap<AccountId, UnifiedKeyStore>,
-    /// Receiver selection per unified address, from which the address is re-derived.
-    pub unified_addresses: BTreeMap<UnifiedAddressId, ReceiverSelection>,
+    /// Receivers and revision per unified address, from which the address is re-derived.
+    pub unified_addresses: BTreeMap<UnifiedAddressId, UnifiedAddressSpec>,
     /// Derivation paths of the transparent addresses in use.
     pub transparent_addresses: BTreeSet<TransparentAddressId>,
     /// Blocks with wallet activity.
@@ -97,8 +100,8 @@ pub struct WalletFileRef<'a> {
     pub birthday: BlockHeight,
     /// Keys per account.
     pub unified_key_store: &'a BTreeMap<AccountId, UnifiedKeyStore>,
-    /// Receiver selection per unified address.
-    pub unified_addresses: BTreeMap<UnifiedAddressId, ReceiverSelection>,
+    /// Receivers and revision per unified address.
+    pub unified_addresses: BTreeMap<UnifiedAddressId, UnifiedAddressSpec>,
     /// Derivation paths of the transparent addresses in use.
     pub transparent_addresses: BTreeSet<TransparentAddressId>,
     /// Blocks with wallet activity.
@@ -144,8 +147,9 @@ impl<'a> From<&'a WalletFile> for WalletFileRef<'a> {
 }
 
 impl WalletFile {
-    /// The layout that is written. Version 42 appends the post-quantum ledger.
-    pub const VERSION: u64 = 42;
+    /// The layout that is written. Version 42 appends the post-quantum ledger. Version 43 adds the
+    /// revision of each unified address.
+    pub const VERSION: u64 = 43;
 
     /// The oldest layout accepted. The first pendrake-watch release wrote version 41, and no
     /// older layout was ever released, so nothing before it is readable.
@@ -273,10 +277,17 @@ impl WalletFile {
 
         let unified_addresses = collect_unique(
             Vector::read(&mut reader, |r| {
-                Ok((
-                    UnifiedAddressId::read(&mut *r)?,
-                    ReceiverSelection::read(r, ())?,
-                ))
+                let address_id = UnifiedAddressId::read(&mut *r)?;
+                let spec = if version >= 43 {
+                    UnifiedAddressSpec::read(r)?
+                } else {
+                    // The releases that wrote these layouts encoded each address at Revision 0.
+                    UnifiedAddressSpec {
+                        receivers: ReceiverSelection::read(r, ())?,
+                        revision: Revision::R0,
+                    }
+                };
+                Ok((address_id, spec))
             })?,
             BTreeMap::len,
             "unified address id",
@@ -420,9 +431,9 @@ impl WalletFileRef<'_> {
         Vector::write(
             &mut writer,
             &self.unified_addresses.iter().collect::<Vec<_>>(),
-            |w, (address_id, receivers)| {
+            |w, (address_id, spec)| {
                 address_id.write(&mut *w)?;
-                receivers.write(w, ())
+                spec.write(w)
             },
         )?;
         Vector::write(
@@ -500,7 +511,10 @@ mod tests {
                 account_id: AccountId::ZERO,
                 address_index: 0,
             },
-            keys.default_receivers().unwrap(),
+            UnifiedAddressSpec {
+                receivers: keys.default_receivers().unwrap(),
+                revision: Revision::R2,
+            },
         );
         let transparent_addresses = BTreeSet::from([TransparentAddressId::new(
             AccountId::ZERO,
@@ -608,7 +622,7 @@ mod tests {
     #[test]
     fn older_and_newer_layouts_are_rejected_by_both_readers() {
         let written = bytes(&fresh(ChainType::Mainnet));
-        for version in [40u64, 43] {
+        for version in [40u64, 44] {
             let mut patched = written.clone();
             patched[..8].copy_from_slice(&version.to_le_bytes());
             for read in [
@@ -767,7 +781,7 @@ mod tests {
     /// Offset of the key store vector in a [`fresh`] file: the layout version, the chain tag, the
     /// 32 bytes of entropy behind their length and the birthday come first.
     const KEYS: usize = 46;
-    const UNIFIED_ADDRESS_LEN: usize = 10;
+    const UNIFIED_ADDRESS_LEN: usize = 11;
     const TRANSPARENT_ADDRESS_LEN: usize = 9;
     const EMPTY_NULLIFIER_MAP_LEN: usize = 4;
 
@@ -869,6 +883,31 @@ mod tests {
     }
 
     #[test]
+    fn addresses_without_a_stored_revision_are_revision_0() {
+        let file = fresh(ChainType::Mainnet);
+        let mut written = bytes(&file);
+        let offset = layout(&file).unified;
+        let entry = written[offset + 1..offset + UNIFIED_ADDRESS_LEN].to_vec();
+        written = splice_vector(&written, offset, UNIFIED_ADDRESS_LEN, &[&entry]);
+        let mut empty_ledger = Vec::new();
+        PqLedger::default().write(&mut empty_ledger, ()).unwrap();
+        let before_ledger = written.len() - empty_ledger.len();
+
+        for (version, len) in [(41u64, before_ledger), (42, written.len())] {
+            written[..8].copy_from_slice(&version.to_le_bytes());
+            let migrated = WalletFile::read_any(&written[..len]).unwrap();
+            assert_eq!(migrated.read_version, version);
+            for (address_id, spec) in &migrated.unified_addresses {
+                assert_eq!(spec.receivers, file.unified_addresses[address_id].receivers);
+                assert_eq!(spec.revision, Revision::R0);
+            }
+            let saved = WalletFile::read_any(bytes(&migrated).as_slice()).unwrap();
+            assert_eq!(saved.read_version, WalletFile::VERSION);
+            assert_eq!(saved.unified_addresses, migrated.unified_addresses);
+        }
+    }
+
+    #[test]
     fn repeated_accounts_and_addresses_are_rejected() {
         let file = fresh(ChainType::Mainnet);
         let written = bytes(&file);
@@ -908,7 +947,10 @@ mod tests {
                 account_id: AccountId::try_from(1).unwrap(),
                 address_index: 0,
             },
-            ReceiverSelection::orchard_only(),
+            UnifiedAddressSpec {
+                receivers: ReceiverSelection::orchard_only(),
+                revision: Revision::R2,
+            },
         );
         assert!(WalletFile::read_any(bytes(&file).as_slice()).is_err());
 
@@ -958,9 +1000,16 @@ mod tests {
                     account_id: AccountId::ZERO,
                     address_index: index,
                 },
-                ReceiverSelection {
-                    orchard: index % 2 == 0,
-                    sapling: true,
+                UnifiedAddressSpec {
+                    receivers: ReceiverSelection {
+                        orchard: index % 2 == 0,
+                        sapling: true,
+                    },
+                    revision: if index == 1 {
+                        Revision::R0
+                    } else {
+                        Revision::R2
+                    },
                 },
             );
             file.transparent_addresses.insert(TransparentAddressId::new(

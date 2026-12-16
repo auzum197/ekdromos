@@ -51,8 +51,8 @@ use ekdromos_common::{
         TransparentAddressDiscoveryScopes, UnrecognizedBundlePolicy,
     },
     keys::{
-        KeyId, ReceiverSelection, TransparentAddressId, TransparentScope, UnifiedAddressId,
-        UnifiedKeyStore,
+        KeyId, ReceiverSelection, Revision, TransparentAddressId, TransparentScope,
+        UnifiedAddressId, UnifiedAddressSpec, UnifiedKeyStore,
     },
     serialization::ReadableWriteable,
     status::ConfirmationStatus,
@@ -382,7 +382,7 @@ fn check(
                 );
             }
 
-            let raw = in_current_layout(canonical(&plaintext, &fresh));
+            let raw = canonical(&in_current_layout(plaintext, &fresh), &fresh);
             let rewrite = write(&file);
             match release {
                 Release::V001 => assert!(
@@ -400,12 +400,39 @@ fn check(
         .collect()
 }
 
-/// The bytes of a pinned file with the current layout version and the empty post-quantum ledger
-/// that the current layout appends.
-fn in_current_layout(mut bytes: Vec<u8>) -> Vec<u8> {
+/// The bytes of a pinned file with the current layout version, the revision of each unified address
+/// of `fresh`, and the empty post-quantum ledger that the current layout appends.
+fn in_current_layout(mut bytes: Vec<u8>, fresh: &WalletFile) -> Vec<u8> {
+    let addresses: Vec<_> = fresh.unified_addresses.iter().collect();
+    let mut pinned = Vec::new();
+    Vector::write(&mut pinned, &addresses, |w, (address_id, spec)| {
+        address_id.write(&mut *w)?;
+        spec.receivers.write(w, ())
+    })
+    .unwrap();
+    let mut current = Vec::new();
+    Vector::write(&mut current, &addresses, |w, (address_id, spec)| {
+        address_id.write(&mut *w)?;
+        spec.write(w)
+    })
+    .unwrap();
+    let start = bytes
+        .windows(pinned.len())
+        .position(|window| window == pinned)
+        .unwrap();
+    bytes.splice(start..start + pinned.len(), current);
+
     bytes[..8].copy_from_slice(&WalletFile::VERSION.to_le_bytes());
     PqLedger::default().write(&mut bytes, ()).unwrap();
     bytes
+}
+
+/// The releases did not store a revision. They encoded each address at Revision 0.
+fn revision_0(receivers: ReceiverSelection) -> UnifiedAddressSpec {
+    UnifiedAddressSpec {
+        receivers,
+        revision: Revision::R0,
+    }
 }
 
 /// A wallet as `LightWallet::new` leaves it: account zero's first unified address with its
@@ -424,7 +451,7 @@ fn wallet(
         mnemonic,
         birthday: height(0),
         unified_key_store,
-        unified_addresses: BTreeMap::from([(unified_id(0, 0), receivers)]),
+        unified_addresses: BTreeMap::from([(unified_id(0, 0), revision_0(receivers))]),
         transparent_addresses: BTreeSet::from([transparent_id(0, TransparentScope::External, 0)]),
         wallet_blocks: BTreeMap::new(),
         wallet_transactions: HashMap::new(),
@@ -512,10 +539,22 @@ fn addresses_settings(chain_type: ChainType) -> WalletFile {
     );
     let mut file = wallet(chain_type, Some(phrase), keys);
     file.unified_addresses.extend([
-        (unified_id(0, 1), ReceiverSelection::sapling_only()),
-        (unified_id(0, 2), ReceiverSelection::all_shielded()),
-        (unified_id(1, 0), ReceiverSelection::all_shielded()),
-        (unified_id(1, 1), ReceiverSelection::orchard_only()),
+        (
+            unified_id(0, 1),
+            revision_0(ReceiverSelection::sapling_only()),
+        ),
+        (
+            unified_id(0, 2),
+            revision_0(ReceiverSelection::all_shielded()),
+        ),
+        (
+            unified_id(1, 0),
+            revision_0(ReceiverSelection::all_shielded()),
+        ),
+        (
+            unified_id(1, 1),
+            revision_0(ReceiverSelection::orchard_only()),
+        ),
     ]);
     file.transparent_addresses.extend([
         transparent_id(0, TransparentScope::External, 1),
@@ -859,7 +898,10 @@ fn assert_first_addresses(name: &str, file: &WalletFile) {
     assert_eq!(file.birthday, height(0), "{name}");
     assert_eq!(
         file.unified_addresses,
-        BTreeMap::from([(unified_id(0, 0), ReceiverSelection::orchard_only())]),
+        BTreeMap::from([(
+            unified_id(0, 0),
+            revision_0(ReceiverSelection::orchard_only())
+        )]),
         "{name}"
     );
     assert_eq!(
@@ -914,12 +956,12 @@ fn assert_addresses_settings(decoded: Vec<(&str, WalletFile)>) {
         assert_eq!(file.unified_addresses.len(), 5, "{name}");
         assert_eq!(
             file.unified_addresses[&unified_id(0, 1)],
-            ReceiverSelection::sapling_only(),
+            revision_0(ReceiverSelection::sapling_only()),
             "{name}"
         );
         assert_eq!(
             file.unified_addresses[&unified_id(1, 0)],
-            ReceiverSelection::all_shielded(),
+            revision_0(ReceiverSelection::all_shielded()),
             "{name}"
         );
         assert_eq!(file.transparent_addresses.len(), 9, "{name}");

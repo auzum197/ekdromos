@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `keys`: `UnifiedKeyStore`, `UnifiedAddressId`, `ReceiverSelection` and `KeyError` moved from
   `ekdromos::wallet`, and `TransparentScope` moved from `pepper_sync::keys::transparent`.
 - `keys::KeyError::SaplingClosedToDeposits`.
+- `keys::UnifiedAddressSpec`: the receivers and the revision of a unified address, as a wallet file
+  keeps them.
 - `keys::encode_unified_address`: encodes a unified address at a selected `keys::Revision` of
   ZIP 316. `keys::DEFAULT_ADDRESS_REVISION` is Revision 2, and
   `keys::default_encoding` encodes an address with it.

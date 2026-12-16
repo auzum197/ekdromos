@@ -13,15 +13,15 @@ pub async fn get_base_address(client: &LightClient, pooltype: PoolType) -> Strin
         PoolType::Shielded(ShieldedPool::Orchard | ShieldedPool::Ironwood) => {
             let addresses = client.unified_addresses().await;
             let address = addresses.values().next().unwrap();
-            assert!(address.has_orchard());
-            address.encode(&client.chain_type())
+            assert!(address.address().has_orchard());
+            address.address().encode(&client.chain_type())
         }
         PoolType::Shielded(ShieldedPool::Sapling) => {
             let addresses = client.unified_addresses().await;
             let address = addresses.values().nth(1).unwrap();
-            assert!(!address.has_orchard());
-            assert!(address.has_sapling());
-            address.encode(&client.chain_type())
+            assert!(!address.address().has_orchard());
+            assert!(address.address().has_sapling());
+            address.address().encode(&client.chain_type())
         }
         PoolType::Transparent => client
             .transparent_addresses()

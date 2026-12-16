@@ -2511,6 +2511,7 @@ impl MockNet {
         lightclient
             .generate_unified_address(
                 crate::wallet::keys::unified::ReceiverSelection::sapling_only(),
+                crate::wallet::keys::unified::DEFAULT_ADDRESS_REVISION,
                 zip32::AccountId::ZERO,
             )
             .await
@@ -2628,6 +2629,7 @@ mod tests {
         let (_, unified_address) = wallet
             .generate_unified_address(
                 crate::wallet::keys::unified::ReceiverSelection::orchard_only(),
+                crate::wallet::keys::unified::DEFAULT_ADDRESS_REVISION,
                 zip32::AccountId::ZERO,
             )
             .unwrap();

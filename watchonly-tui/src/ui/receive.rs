@@ -203,7 +203,7 @@ fn address_text(state: &State, t: &Theme, address: &AddressRow, width: u16) -> V
     let encoded = state.address_form(address);
     if encoded != address.address {
         text.push(Line::styled(
-            "Old form, for a wallet that cannot pay the new one.",
+            "Other form of the same address. Press f for the original.",
             t.muted,
         ));
     }

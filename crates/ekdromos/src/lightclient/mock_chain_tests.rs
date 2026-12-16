@@ -23,7 +23,7 @@ use crate::testutils::lightclient::{from_inputs, get_base_address};
 use crate::testutils::mock_indexer::{MockNet, faucet_funding_transaction};
 use crate::testutils::send::error::{ProposeSendError, SendError, TransmissionError};
 use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
-use crate::wallet::keys::unified::ReceiverSelection;
+use crate::wallet::keys::unified::{DEFAULT_ADDRESS_REVISION, ReceiverSelection};
 
 /// An address belonging to no wallet on the mock net, so sends to it
 /// are external.
@@ -36,7 +36,7 @@ fn external_address(pool: PoolType) -> String {
         _ => unimplemented!("only shielded external destinations are needed here"),
     };
     let (_, unified_address) = external_wallet
-        .generate_unified_address(selection, zip32::AccountId::ZERO)
+        .generate_unified_address(selection, DEFAULT_ADDRESS_REVISION, zip32::AccountId::ZERO)
         .unwrap();
     unified_address.encode(&external_wallet.chain_type())
 }
@@ -2248,7 +2248,10 @@ mod nu8 {
 
     mod pq_scan {
         use crate::wallet::{
-            keys::{WalletAddressRef, unified::WalletUnifiedAddressId},
+            keys::{
+                WalletAddressRef,
+                unified::{ReceiverSelection, UnifiedAddressSpec, WalletUnifiedAddressId},
+            },
             pq::PqKeyError,
         };
         use std::num::NonZeroU32;
@@ -2582,14 +2585,12 @@ mod nu8 {
                 client.pq_receive_address(ACCOUNT).await,
                 Err(PqKeyError::Nu8NotActive)
             ));
-            let is_post_quantum =
-                |address: &zcash_keys::address::UnifiedAddress| address.has_pq_transparent();
             assert!(
                 !client
                     .unified_addresses()
                     .await
                     .values()
-                    .any(is_post_quantum)
+                    .any(|address| address.address().has_pq_transparent())
             );
 
             mine_until_next_is(&net, ACTIVATION).await;
@@ -2598,11 +2599,9 @@ mod nu8 {
             assert_eq!(receive.address, derived(0).address());
             assert!(!receive.is_used);
             let addresses = client.unified_addresses().await;
-            assert_eq!(
-                addresses[&WalletUnifiedAddressId::PqTransparent(receive.key_id)],
-                receive.address
-            );
-            let encoded = receive.address.encode(&net.chain_type());
+            let listed = &addresses[&WalletUnifiedAddressId::PqTransparent(receive.key_id)];
+            assert_eq!(*listed.address(), receive.address);
+            let encoded = listed.encode(&net.chain_type());
             assert!(encoded.starts_with("turegtest1"), "{encoded}");
             assert!(matches!(
                 client.wallet().read().await.is_wallet_address(&encoded),
@@ -2907,6 +2906,29 @@ mod nu8 {
                 wallet.pq_ledger().write(&mut ledger, ()).unwrap();
                 file.truncate(file.len() - ledger.len());
                 file[..8].copy_from_slice(&41u64.to_le_bytes());
+
+                // Layout 41 has no revision after the receivers of an address.
+                for (id, address) in wallet.unified_addresses() {
+                    let WalletUnifiedAddressId::Shielded(id) = id else {
+                        continue;
+                    };
+                    let mut entry = vec![];
+                    id.write(&mut entry).unwrap();
+                    UnifiedAddressSpec {
+                        receivers: ReceiverSelection {
+                            orchard: address.address().has_orchard(),
+                            sapling: address.address().has_sapling(),
+                        },
+                        revision: address.revision(),
+                    }
+                    .write(&mut entry)
+                    .unwrap();
+                    let start = file
+                        .windows(entry.len())
+                        .position(|window| window == entry)
+                        .unwrap();
+                    file.remove(start + entry.len() - 1);
+                }
             }
             let restored = crate::wallet::LightWallet::read(&file[..], chain_type).unwrap();
             assert!(restored.pq_ledger().receivers().is_empty());

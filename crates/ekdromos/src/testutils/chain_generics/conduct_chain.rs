@@ -10,7 +10,7 @@ use crate::lightclient::store::FileStore;
 use crate::lightclient::{Encryption, LightClient};
 use crate::testutils::default_test_wallet_settings;
 use crate::testutils::lightclient::from_inputs;
-use crate::wallet::keys::unified::ReceiverSelection;
+use crate::wallet::keys::unified::{DEFAULT_ADDRESS_REVISION, ReceiverSelection};
 
 #[allow(async_fn_in_trait)]
 #[allow(opaque_hidden_inferred_bound)]
@@ -47,7 +47,11 @@ pub trait ConductChain {
         .await
         .unwrap();
         lightclient
-            .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+            .generate_unified_address(
+                ReceiverSelection::sapling_only(),
+                DEFAULT_ADDRESS_REVISION,
+                zip32::AccountId::ZERO,
+            )
             .await
             .unwrap();
 

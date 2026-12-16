@@ -53,12 +53,13 @@ use zip32::AccountId;
 
 use ekdromos_common::{
     chain::ChainType,
-    keys::{KeyError, ReceiverSelection, UnifiedAddressId},
+    keys::{KeyError, ReceiverSelection, UnifiedAddressId, UnifiedAddressSpec},
 };
 pub use ekdromos_persistence::{WalletFile, WalletFileRef};
 
 use super::LightWallet;
 use super::error::WalletError;
+use super::keys::unified::WalletUnifiedAddress;
 use super::locks::OutputLocks;
 use pepper_sync::{keys::transparent, wallet::KeyIdInterface};
 
@@ -81,12 +82,16 @@ impl LightWallet {
             unified_addresses: self
                 .unified_addresses
                 .iter()
-                .map(|(address_id, address)| {
+                .map(|(address_id, unified_address)| {
+                    let address = unified_address.address();
                     (
                         *address_id,
-                        ReceiverSelection {
-                            orchard: address.orchard().is_some(),
-                            sapling: address.sapling().is_some(),
+                        UnifiedAddressSpec {
+                            receivers: ReceiverSelection {
+                                orchard: address.orchard().is_some(),
+                                sapling: address.sapling().is_some(),
+                            },
+                            revision: unified_address.revision(),
                         },
                     )
                 })
@@ -135,24 +140,27 @@ impl LightWallet {
         // Files written before unified addresses shared one diversifier index across receivers can hold a sapling
         // receiver at an index with no sapling address. Those entries move up to the next index that has one,
         // which keeps a sapling-only first address unchanged.
-        let mut receivers_by_id = BTreeMap::<UnifiedAddressId, ReceiverSelection>::new();
-        for (mut address_id, receivers) in unified_addresses {
+        let mut specs_by_id = BTreeMap::<UnifiedAddressId, UnifiedAddressSpec>::new();
+        for (mut address_id, spec) in unified_addresses {
             (address_id.address_index, _) = key_store(address_id.account_id)?
-                .find_unified_address(address_id.address_index, receivers)?;
-            receivers_by_id
+                .find_unified_address(address_id.address_index, spec.receivers)?;
+            specs_by_id
                 .entry(address_id)
                 .and_modify(|merged| {
-                    merged.orchard |= receivers.orchard;
-                    merged.sapling |= receivers.sapling;
+                    merged.receivers.orchard |= spec.receivers.orchard;
+                    merged.receivers.sapling |= spec.receivers.sapling;
                 })
-                .or_insert(receivers);
+                .or_insert(spec);
         }
-        let unified_addresses = receivers_by_id
+        let unified_addresses = specs_by_id
             .into_iter()
-            .map(|(address_id, receivers)| {
+            .map(|(address_id, spec)| {
                 let address = key_store(address_id.account_id)?
-                    .generate_unified_address(address_id.address_index, receivers)?;
-                Ok((address_id, address))
+                    .generate_unified_address(address_id.address_index, spec.receivers)?;
+                Ok((
+                    address_id,
+                    WalletUnifiedAddress::new(address, spec.revision),
+                ))
             })
             .collect::<Result<BTreeMap<_, _>, KeyError>>()?;
 

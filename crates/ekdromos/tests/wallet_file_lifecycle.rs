@@ -34,7 +34,7 @@ use ekdromos::testutils::mock_indexer::{
 };
 use ekdromos::testutils::synthetic_wallet::SyntheticWalletBuilder;
 use ekdromos::wallet::encryption::{self, Argon2Params, EncryptionConfig};
-use ekdromos::wallet::keys::unified::ReceiverSelection;
+use ekdromos::wallet::keys::unified::{DEFAULT_ADDRESS_REVISION, ReceiverSelection};
 use ekdromos::wallet::summary::data::TransactionSummaries;
 use ekdromos::wallet::{
     LightWallet, PerformanceLevel, SyncConfig, TransparentAddressDiscovery,
@@ -158,9 +158,14 @@ async fn fund_pools(scenario: &str, net: &MockNet, client: &mut LightClient) -> 
         "{scenario}: pool funding starts on an empty chain"
     );
     let (_, address) = client
-        .generate_unified_address(ReceiverSelection::all_shielded(), AccountId::ZERO)
+        .generate_unified_address(
+            ReceiverSelection::all_shielded(),
+            DEFAULT_ADDRESS_REVISION,
+            AccountId::ZERO,
+        )
         .await
         .expect("a shielded address generates");
+    let address = address.address().clone();
     coinbase(net, sapling(&address), 110_000).await;
     coinbase(net, orchard(&address), 220_000).await;
     coinbase(net, sapling(&address), 330_000).await;
@@ -334,21 +339,30 @@ async fn assert_reload_invisible(
     assert_twins(scenario, "reload", original, restored).await;
 
     let (_, address) = original
-        .generate_unified_address(ReceiverSelection::all_shielded(), AccountId::ZERO)
+        .generate_unified_address(
+            ReceiverSelection::all_shielded(),
+            DEFAULT_ADDRESS_REVISION,
+            AccountId::ZERO,
+        )
         .await
         .expect("a shielded address generates");
     let (_, twin_address) = restored
-        .generate_unified_address(ReceiverSelection::all_shielded(), AccountId::ZERO)
+        .generate_unified_address(
+            ReceiverSelection::all_shielded(),
+            DEFAULT_ADDRESS_REVISION,
+            AccountId::ZERO,
+        )
         .await
         .expect("a shielded address generates");
     assert_eq!(
         address, twin_address,
         "{scenario}: the next unified address differs after reload"
     );
+    let address = address.address();
     assert_twins(scenario, "address generation", original, restored).await;
 
-    coinbase(net, sapling(&address), 12_000).await;
-    coinbase(net, orchard(&address), 23_000).await;
+    coinbase(net, sapling(address), 12_000).await;
+    coinbase(net, orchard(address), 23_000).await;
     sync_twins(scenario, original, restored).await;
     assert_twins(scenario, "funding", original, restored).await;
 
@@ -356,7 +370,7 @@ async fn assert_reload_invisible(
     sync_twins(scenario, original, restored).await;
     assert_twins(scenario, "a reorg", original, restored).await;
 
-    coinbase(net, orchard(&address), 34_000).await;
+    coinbase(net, orchard(address), 34_000).await;
     sync_twins(scenario, original, restored).await;
     assert_twins(scenario, "funding after the reorg", original, restored).await;
 
@@ -524,10 +538,10 @@ async fn multi() {
         (ReceiverSelection::all_shielded(), second),
     ] {
         let (_, address) = client
-            .generate_unified_address(receivers, account)
+            .generate_unified_address(receivers, DEFAULT_ADDRESS_REVISION, account)
             .await
             .expect("a shielded address generates");
-        shielded.push(address);
+        shielded.push(address.address().clone());
     }
     let mut taddrs = vec![];
     for account in [AccountId::ZERO, AccountId::ZERO, second] {
@@ -806,7 +820,11 @@ fn external_orchard_address() -> String {
             .activation_heights(activation_heights())
             .build();
     let (_, address) = external
-        .generate_unified_address(ReceiverSelection::orchard_only(), AccountId::ZERO)
+        .generate_unified_address(
+            ReceiverSelection::orchard_only(),
+            DEFAULT_ADDRESS_REVISION,
+            AccountId::ZERO,
+        )
         .expect("an orchard address generates");
     address.encode(&external.chain_type())
 }
@@ -825,7 +843,11 @@ async fn spent_slow() {
     let address = fund_pools("spent", &net, &mut client).await;
     let chain_type = client.chain_type();
     let (_, own_sapling) = client
-        .generate_unified_address(ReceiverSelection::sapling_only(), AccountId::ZERO)
+        .generate_unified_address(
+            ReceiverSelection::sapling_only(),
+            DEFAULT_ADDRESS_REVISION,
+            AccountId::ZERO,
+        )
         .await
         .expect("a sapling address generates");
     let funding = faucet_funding_transaction_for(

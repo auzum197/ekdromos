@@ -533,6 +533,60 @@ impl ReadableWriteable for ReceiverSelection {
     }
 }
 
+/// What a wallet file keeps of a unified address. The address itself is derived again on load.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnifiedAddressSpec {
+    /// The receivers of the address.
+    pub receivers: ReceiverSelection,
+    /// The revision of ZIP 316 that the address was generated at.
+    pub revision: Revision,
+}
+
+impl UnifiedAddressSpec {
+    /// Reads the receivers, then the revision number as one byte.
+    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
+        let receivers = ReceiverSelection::read(&mut reader, ())?;
+        let revision = match reader.read_u8()? {
+            0 => Revision::R0,
+            2 => Revision::R2,
+            number => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unknown unified address revision {number}"),
+                ));
+            }
+        };
+        Ok(Self {
+            receivers,
+            revision,
+        })
+    }
+
+    /// The inverse of [`Self::read`].
+    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
+        self.receivers.write(&mut writer, ())?;
+        writer.write_u8(match self.revision {
+            Revision::R0 => 0,
+            Revision::R2 => 2,
+        })
+    }
+}
+
+#[test]
+fn unified_address_spec_keeps_its_revision() {
+    for revision in [Revision::R0, Revision::R2] {
+        let spec = UnifiedAddressSpec {
+            receivers: ReceiverSelection::all_shielded(),
+            revision,
+        };
+        let mut written = Vec::new();
+        spec.write(&mut written).unwrap();
+        assert_eq!(UnifiedAddressSpec::read(written.as_slice()).unwrap(), spec);
+    }
+    // ZIP 316 withdrew Revision 1.
+    assert!(UnifiedAddressSpec::read([2, 0b11, 1].as_slice()).is_err());
+}
+
 #[test]
 fn read_write_receiver_selections() {
     for (i, receivers_selected) in (0..4)

@@ -27,7 +27,7 @@ use crate::testutils::lightclient::from_inputs::{self, quick_send};
 use crate::testutils::lightclient::get_base_address;
 use crate::testutils::mock_indexer::{MockChain, MockNet};
 use crate::testutils::sync_to_target_height;
-use crate::wallet::keys::unified::ReceiverSelection;
+use crate::wallet::keys::unified::{DEFAULT_ADDRESS_REVISION, ReceiverSelection};
 
 pub use crate::testutils::mock_indexer::BLOCK_REWARD;
 
@@ -112,7 +112,11 @@ impl ClientBuilder {
         .await
         .unwrap();
         lightclient
-            .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+            .generate_unified_address(
+                ReceiverSelection::sapling_only(),
+                DEFAULT_ADDRESS_REVISION,
+                zip32::AccountId::ZERO,
+            )
             .await
             .unwrap();
 

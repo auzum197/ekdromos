@@ -520,7 +520,7 @@ fn main_key(state: &mut State, key: Key) -> Vec<Command> {
                     let address = state.selected_address().cloned();
                     agree_to_show(state, address);
                 }
-                Key::Char('f') => state.show_revision_0 = !state.show_revision_0,
+                Key::Char('f') => state.show_other_form = !state.show_other_form,
                 _ => {}
             }
             Vec::new()
@@ -647,7 +647,7 @@ fn screen_key(state: &mut State, key: Key) -> Vec<Command> {
                 Vec::new()
             }
             Key::Char('f') => {
-                state.show_revision_0 = !state.show_revision_0;
+                state.show_other_form = !state.show_other_form;
                 Vec::new()
             }
             _ => Vec::new(),
@@ -661,7 +661,7 @@ fn screen_key(state: &mut State, key: Key) -> Vec<Command> {
                     Vec::new()
                 }
                 Key::Char('f') => {
-                    state.show_revision_0 = !state.show_revision_0;
+                    state.show_other_form = !state.show_other_form;
                     Vec::new()
                 }
                 Key::Char('n') => {
@@ -957,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn old_form_is_copied_only_for_an_address_that_has_one() {
+    fn other_form_is_copied_only_for_an_address_that_has_one() {
         let shielded = AddressRow {
             kind: AddressKind::Unified {
                 orchard: true,
@@ -966,7 +966,7 @@ mod tests {
             },
             index: 0,
             address: "zu1new".into(),
-            revision_0: Some("u1old".into()),
+            other_form: Some("u1old".into()),
             received: 0,
         };
         let post_quantum = AddressRow {
@@ -975,7 +975,7 @@ mod tests {
                 scanned: true,
             },
             address: "tu1pq".into(),
-            revision_0: None,
+            other_form: None,
             ..shielded.clone()
         };
         let mut s = main_state();
@@ -999,7 +999,7 @@ mod tests {
             copied("zu1new")
         );
 
-        s.show_revision_0 = true;
+        s.show_other_form = true;
         assert_eq!(
             keys(&mut s, &[Key::Esc, Key::Char('j'), Key::Char('y')]),
             copied("tu1pq")
@@ -1015,7 +1015,7 @@ mod tests {
             },
             index,
             address: format!("tu1{index}"),
-            revision_0: None,
+            other_form: None,
             received: 0,
         };
         let copied = vec![Command::Copy("tu10".into())];
@@ -1053,7 +1053,7 @@ mod tests {
             kind,
             index,
             address: format!("addr{index}"),
-            revision_0: None,
+            other_form: None,
             received: 0,
         };
         let unified = |i| {

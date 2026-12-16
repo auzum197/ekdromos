@@ -16,7 +16,24 @@ use zcash_keys::{address::UnifiedAddress, keys::UnifiedFullViewingKey};
 use zcash_protocol::consensus::BlockHeight;
 use zip32::{AccountId, DiversifierIndex};
 
-use super::{LightWallet, error::WalletError, keys::unified::UnifiedAddressId};
+use super::{
+    LightWallet,
+    error::WalletError,
+    keys::unified::{DEFAULT_ADDRESS_REVISION, UnifiedAddressId, WalletUnifiedAddress},
+};
+
+impl LightWallet {
+    /// Adds an address that sync found. A stored address that gets a receiver keeps its revision.
+    /// The chain does not show the revision of a new one, so it gets the default.
+    fn insert_synced_address(&mut self, address_id: UnifiedAddressId, address: UnifiedAddress) {
+        let revision = self
+            .unified_addresses
+            .get(&address_id)
+            .map_or(DEFAULT_ADDRESS_REVISION, WalletUnifiedAddress::revision);
+        self.unified_addresses
+            .insert(address_id, WalletUnifiedAddress::new(address, revision));
+    }
+}
 
 impl SyncWallet for LightWallet {
     type Error = WalletError;
@@ -70,13 +87,13 @@ impl SyncWallet for LightWallet {
         };
         let unified_address = if let Some(wallet_address) = self.unified_addresses.get(&address_id)
         {
-            if wallet_address.orchard() == Some(&address) {
+            if wallet_address.address().orchard() == Some(&address) {
                 return Ok(());
             }
 
             UnifiedAddress::from_receivers(
                 Some(address),
-                wallet_address.sapling().copied(),
+                wallet_address.address().sapling().copied(),
                 None,
                 None,
                 None,
@@ -86,7 +103,7 @@ impl SyncWallet for LightWallet {
             UnifiedAddress::from_receivers(Some(address), None, None, None, None)
                 .expect("guaranteed to have at least 1 shielded receiver")
         };
-        self.unified_addresses.insert(address_id, unified_address);
+        self.insert_synced_address(address_id, unified_address);
 
         Ok(())
     }
@@ -107,12 +124,12 @@ impl SyncWallet for LightWallet {
         };
         let unified_address = if let Some(wallet_address) = self.unified_addresses.get(&address_id)
         {
-            if wallet_address.sapling() == Some(&address) {
+            if wallet_address.address().sapling() == Some(&address) {
                 return Ok(());
             }
 
             UnifiedAddress::from_receivers(
-                wallet_address.orchard().copied(),
+                wallet_address.address().orchard().copied(),
                 Some(address),
                 None,
                 None,
@@ -123,7 +140,7 @@ impl SyncWallet for LightWallet {
             UnifiedAddress::from_receivers(None, Some(address), None, None, None)
                 .expect("guaranteed to have at least 1 shielded receiver")
         };
-        self.unified_addresses.insert(address_id, unified_address);
+        self.insert_synced_address(address_id, unified_address);
 
         Ok(())
     }
@@ -218,7 +235,7 @@ mod tests {
     use crate::{
         config::{Birthday, ChainType, WalletConfig},
         testutils::default_test_wallet_settings,
-        wallet::LightWallet,
+        wallet::{LightWallet, keys::unified::Revision},
     };
     use sapling_crypto::zip32::DiversifiableFullViewingKey;
     use zip32::DiversifierIndex;
@@ -258,6 +275,52 @@ mod tests {
             account_id,
             address_index: u32::try_from(diversifier_index).unwrap(),
         };
-        assert_eq!(wallet.unified_addresses[&address_id].sapling(), Some(&addr));
+        assert_eq!(
+            wallet.unified_addresses[&address_id].address().sapling(),
+            Some(&addr)
+        );
+    }
+
+    /// A receiver that sync adds to a stored address does not change its revision. A new address
+    /// gets the default one.
+    #[test]
+    fn synced_receivers_keep_the_stored_revision() {
+        let mut wallet = test_wallet();
+        let account_id = zip32::AccountId::ZERO;
+        let fvk = DiversifiableFullViewingKey::try_from(
+            wallet.unified_key_store.get(&account_id).unwrap(),
+        )
+        .unwrap();
+        let (stored_index, stored) = fvk.find_address(DiversifierIndex::from(1u32)).unwrap();
+        let stored_id = UnifiedAddressId {
+            account_id,
+            address_index: u32::try_from(stored_index).unwrap(),
+        };
+        let orchard = wallet
+            .unified_addresses
+            .values()
+            .next()
+            .unwrap()
+            .address()
+            .clone();
+        wallet
+            .unified_addresses
+            .insert(stored_id, WalletUnifiedAddress::new(orchard, Revision::R0));
+        let (new_index, new) = fvk.find_address(DiversifierIndex::from(70_000u32)).unwrap();
+        let new_id = UnifiedAddressId {
+            account_id,
+            address_index: u32::try_from(new_index).unwrap(),
+        };
+
+        for (index, address) in [(stored_index, stored), (new_index, new)] {
+            SyncWallet::add_sapling_address(&mut wallet, account_id, address, index).unwrap();
+        }
+        let merged = &wallet.unified_addresses[&stored_id];
+        assert!(merged.address().has_orchard() && merged.address().has_sapling());
+        assert_eq!(merged.revision(), Revision::R0);
+        assert_eq!(
+            wallet.unified_addresses[&new_id].revision(),
+            DEFAULT_ADDRESS_REVISION
+        );
     }
 }

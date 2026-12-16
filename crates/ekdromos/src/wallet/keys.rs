@@ -8,7 +8,7 @@ use pepper_sync::{
     },
     wallet::{KeyIdInterface, TransparentCoin},
 };
-use unified::{ReceiverSelection, UnifiedAddressId};
+use unified::{ReceiverSelection, Revision, UnifiedAddressId, WalletUnifiedAddress};
 use zcash_keys::address::UnifiedAddress;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
 use zcash_transparent::address::TransparentAddress;
@@ -21,10 +21,12 @@ use crate::address_signature::{AddressSigner, SignError};
 /// Re-exported from `ekdromos_common::keys`.
 pub mod unified {
     pub use ekdromos_common::keys::{
-        DEFAULT_ADDRESS_REVISION, ReceiverSelection, Revision, UnifiedAddressId, UnifiedKeyStore,
-        default_encoding, encode_unified_address,
+        DEFAULT_ADDRESS_REVISION, ReceiverSelection, Revision, UnifiedAddressId,
+        UnifiedAddressSpec, UnifiedKeyStore, default_encoding, encode_unified_address,
     };
     use ekdromos_common::pq::PqKeyId;
+    use zcash_keys::address::UnifiedAddress;
+    use zcash_protocol::consensus::Parameters;
 
     /// The derivation identifier of an address in
     /// [`LightWallet::unified_addresses`](crate::wallet::LightWallet::unified_addresses).
@@ -39,6 +41,45 @@ pub mod unified {
     impl From<UnifiedAddressId> for WalletUnifiedAddressId {
         fn from(address_id: UnifiedAddressId) -> Self {
             Self::Shielded(address_id)
+        }
+    }
+
+    /// A unified address of the wallet, with the revision of ZIP 316 that it was generated at.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct WalletUnifiedAddress {
+        address: UnifiedAddress,
+        revision: Revision,
+    }
+
+    impl WalletUnifiedAddress {
+        /// `revision` must be able to encode `address`. Revision 0 cannot encode a post-quantum
+        /// receiver.
+        pub(crate) fn new(address: UnifiedAddress, revision: Revision) -> Self {
+            Self { address, revision }
+        }
+
+        /// The receivers of the address.
+        #[must_use]
+        pub fn address(&self) -> &UnifiedAddress {
+            &self.address
+        }
+
+        /// The revision that the address was generated at, as the wallet file keeps it.
+        ///
+        /// An address from a wallet file without revisions has [`Revision::R0`]. An address that
+        /// sync found has [`DEFAULT_ADDRESS_REVISION`], because the chain does not show its
+        /// revision.
+        #[must_use]
+        pub fn revision(&self) -> Revision {
+            self.revision
+        }
+
+        /// Encodes the address at [`Self::revision`]. To show it at another revision, use
+        /// [`encode_unified_address`].
+        #[must_use]
+        pub fn encode(&self, consensus_parameters: &impl Parameters) -> String {
+            encode_unified_address(consensus_parameters, &self.address, self.revision)
+                .expect("the revision can encode the address")
         }
     }
 }
@@ -76,15 +117,16 @@ pub enum WalletAddressRef {
 
 impl LightWallet {
     /// Returns a new unified address for the given `receivers` and `account_id`, adding this new unified address to
-    /// the wallet.
+    /// the wallet. The wallet file keeps `revision` with the address.
     ///
     /// Fails for a Sapling receiver when NU8 is active at the next block, because the Sapling pool takes no new
     /// value from NU8 (ZIP 219).
     pub fn generate_unified_address(
         &mut self,
         receivers: ReceiverSelection,
+        revision: Revision,
         account_id: zip32::AccountId,
-    ) -> Result<(UnifiedAddressId, UnifiedAddress), KeyError> {
+    ) -> Result<(UnifiedAddressId, WalletUnifiedAddress), KeyError> {
         if receivers.sapling
             && self
                 .chain_type
@@ -105,6 +147,7 @@ impl LightWallet {
             .map_or(0, |address_index| address_index + 1);
         let (address_index, unified_address) =
             key_store.find_unified_address(unused_index, receivers)?;
+        let unified_address = WalletUnifiedAddress::new(unified_address, revision);
         let address_id = UnifiedAddressId {
             account_id,
             address_index,
@@ -349,7 +392,7 @@ impl LightWallet {
                                         address_index,
                                     })
                                     .and_then(|unified_address| {
-                                        if *unified_address == *address {
+                                        if *unified_address.address() == *address {
                                             Some(address_index)
                                         } else {
                                             None
@@ -386,7 +429,7 @@ impl LightWallet {
                                         address_index,
                                     })
                                     .and_then(|unified_address| {
-                                        if *unified_address == *address {
+                                        if *unified_address.address() == *address {
                                             Some(address_index)
                                         } else {
                                             None
@@ -496,8 +539,8 @@ impl LightWallet {
     ) -> Option<(UnifiedAddressId, UnifiedAddress)> {
         self.unified_addresses
             .iter()
-            .find(|(_, unified_address)| unified_address.sapling() == Some(address))
-            .map(|(id, address)| (*id, address.clone()))
+            .find(|(_, unified_address)| unified_address.address().sapling() == Some(address))
+            .map(|(id, unified_address)| (*id, unified_address.address().clone()))
     }
 
     /// Returns the unified address and id if `address` matches an orchard receiver in the wallet's unified address list.
@@ -508,8 +551,8 @@ impl LightWallet {
     ) -> Option<(UnifiedAddressId, UnifiedAddress)> {
         self.unified_addresses
             .iter()
-            .find(|(_, unified_address)| unified_address.orchard() == Some(address))
-            .map(|(id, address)| (*id, address.clone()))
+            .find(|(_, unified_address)| unified_address.address().orchard() == Some(address))
+            .map(|(id, unified_address)| (*id, unified_address.address().clone()))
     }
 }
 
@@ -536,6 +579,7 @@ mod test {
                         account_id: zip32::AccountId::ZERO,
                     })
                     .unwrap()
+                    .address()
                     .encode(&self.chain_type),
                 // The second UA sits at the first index after 0 that has a sapling address.
                 PoolType::SAPLING => self
@@ -547,6 +591,7 @@ mod test {
                     })
                     .unwrap()
                     .1
+                    .address()
                     .encode(&self.chain_type),
                 PoolType::Transparent => {
                     self.transparent_addresses.values().next().unwrap().clone()

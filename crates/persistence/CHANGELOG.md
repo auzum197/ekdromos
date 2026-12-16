@@ -21,8 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `WalletFile::VERSION` is 42, which appends the post-quantum ledger. Layout 41 is still read, and
+- `WalletFile::VERSION` is 43. Version 42 appends the post-quantum ledger, and version 43 adds the
+  revision of each unified address. Layouts 41 and 42 are still read, and
   `WalletFile::read_version` gives the layout of the file.
+- `WalletFile::unified_addresses` and `WalletFileRef::unified_addresses` hold a
+  `UnifiedAddressSpec`, formerly a `ReceiverSelection`. An address from layout 41 or 42 has
+  Revision 0.
 - The crate is named `ekdromos-persistence`, formerly `zingolib-file-format`. Its folder is
   `crates/persistence`.
 - `WalletFile::read`, `read_any`, `read_encrypted` and `read_encrypted_any` return the new

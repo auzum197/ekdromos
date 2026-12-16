@@ -137,5 +137,5 @@ fn struct_versions_are_pinned() {
         "PqLedger::VERSION"
     );
 
-    assert_eq!(WalletFile::VERSION, 42, "WalletFile::VERSION");
+    assert_eq!(WalletFile::VERSION, 43, "WalletFile::VERSION");
 }

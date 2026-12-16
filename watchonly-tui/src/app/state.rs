@@ -475,8 +475,8 @@ pub struct AddressRow {
     pub kind: AddressKind,
     pub index: u32,
     pub address: String,
-    /// The `u1` form of a unified address, for a sender that cannot read `address`.
-    pub revision_0: Option<String>,
+    /// A unified address at the other revision of ZIP 316. `address` has the one it was generated at.
+    pub other_form: Option<String>,
     pub received: u64,
 }
 
@@ -817,8 +817,8 @@ pub struct State {
     pub receive_kind: ReceiveKind,
     /// The user agreed in this session to show post-quantum addresses.
     pub pq_linking_agreed: bool,
-    /// Show the `u1` form of the unified addresses.
-    pub show_revision_0: bool,
+    /// Show each unified address at the revision that it was not generated at.
+    pub show_other_form: bool,
     pub detail_scroll: u16,
     pub sync: SyncView,
     /// The Sync screen shows the chain as a map instead of a single strip.
@@ -854,7 +854,7 @@ impl State {
             addr_selected: 0,
             receive_kind: ReceiveKind::Unified,
             pq_linking_agreed: false,
-            show_revision_0: false,
+            show_other_form: false,
             detail_scroll: 0,
             sync: SyncView::new(),
             sync_map: false,
@@ -902,9 +902,9 @@ impl State {
     /// The form of `address` to show and copy.
     pub fn address_form<'a>(&self, address: &'a AddressRow) -> &'a str {
         address
-            .revision_0
+            .other_form
             .as_deref()
-            .filter(|_| self.show_revision_0)
+            .filter(|_| self.show_other_form)
             .unwrap_or(&address.address)
     }
 

@@ -41,10 +41,7 @@ pub fn draw(frame: &mut Frame, area: Rect, t: &Theme) {
             "v",
             "switch between unified, transparent and post-quantum addresses",
         ),
-        key(
-            "f",
-            "switch a unified address between zu1 and the older u1 form",
-        ),
+        key("f", "switch a unified address between the zu1 and u1 forms"),
         key(
             "y",
             "copy the address to the clipboard through the terminal",

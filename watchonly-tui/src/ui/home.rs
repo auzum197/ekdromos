@@ -147,6 +147,7 @@ mod tests {
             ironwood: pb(ironwood),
             sapling: pb(sapling),
             transparent: pb(transparent),
+            pq_transparent: pb(0),
         }
     }
 
@@ -169,5 +170,16 @@ mod tests {
     fn even_halves_split_evenly() {
         let split = pool_split(&balance(0, 0, 50, 50), 20);
         assert_eq!(split, vec![(Pool::Sapling, 10), (Pool::Transparent, 10)]);
+    }
+
+    #[test]
+    fn post_quantum_funds_have_their_own_part() {
+        let mut balance = balance(0, 0, 0, 50);
+        balance.pq_transparent.confirmed = 50;
+        assert_eq!(balance.total(), 100);
+        assert_eq!(
+            pool_split(&balance, 20),
+            vec![(Pool::Transparent, 10), (Pool::PqTransparent, 10)]
+        );
     }
 }

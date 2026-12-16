@@ -5,6 +5,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
+use super::wizard::{error, field};
 use super::{inset, note};
 use crate::app::{AddressKind, AddressRow, ReceiveKind, State};
 use crate::theme::Theme;
@@ -21,20 +22,91 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
         let msg = match state.receive_kind {
             ReceiveKind::Unified => "No unified address yet. Press n to make one.",
             ReceiveKind::Transparent => "No transparent address yet. Press n to make one.",
+            ReceiveKind::PqTransparent => {
+                "No post-quantum address. It needs NU8 and a post-quantum viewing key. Press n to import the key."
+            }
         };
         note(frame, area, msg, t);
         return;
     };
-    draw_address(frame, inset(area), t, address, state.ascii_qr);
+    draw_if_agreed(frame, area, state, t, address);
+}
+
+/// The address, or the question that the user must answer before it is shown.
+pub fn draw_if_agreed(
+    frame: &mut Frame,
+    area: Rect,
+    state: &State,
+    t: &Theme,
+    address: &AddressRow,
+) {
+    if !state.needs_agreement(address) {
+        draw_address(frame, inset(area), state, t, address);
+        return;
+    }
+    let lines = vec![
+        Line::styled("Show the post-quantum address?", t.title),
+        Line::from(""),
+        Line::styled(
+            "Each account has one post-quantum address. Anyone can see the payments to it and link them to each other.",
+            t.warning,
+        ),
+        Line::styled(
+            "Your other wallets with the same seed show the same address.",
+            t.text,
+        ),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Enter", t.accent),
+            Span::styled(" to agree and show it", t.muted),
+        ]),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }),
+        inset(area),
+    );
+}
+
+/// The field for a post-quantum viewing key.
+pub fn draw_pq_import(
+    frame: &mut Frame,
+    area: Rect,
+    t: &Theme,
+    input: &str,
+    message: Option<&str>,
+) {
+    let mut lines = vec![
+        Line::styled("Import a post-quantum viewing key", t.title),
+        Line::from(""),
+        Line::styled(
+            "The viewing key of this wallet cannot derive post-quantum addresses. Export their key from the wallet that has the seed.",
+            t.text,
+        ),
+        Line::styled(
+            "A later key can add addresses, but it cannot change the present ones.",
+            t.text,
+        ),
+        Line::from(""),
+        field(t, input, false),
+    ];
+    if let Some(message) = message {
+        lines.push(Line::from(""));
+        lines.push(error(t, message));
+    }
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }),
+        inset(area),
+    );
 }
 
 /// The address with a short note, and its QR code beside it when there is room, below it
 /// otherwise. When the code fits nowhere, the text takes the whole width and says so.
-pub fn draw_address(frame: &mut Frame, area: Rect, t: &Theme, address: &AddressRow, ascii: bool) {
+fn draw_address(frame: &mut Frame, area: Rect, state: &State, t: &Theme, address: &AddressRow) {
+    let ascii = state.ascii_qr;
     // Themed QR codes use high-contrast versions of the theme's own tones. The ASCII fallback
     // and the monochrome theme keep the terminal's default colours.
     let colours = t.qr.filter(|_| !ascii);
-    let code = qr::render(&address.address, ascii, colours.is_none());
+    let code = qr::render(state.address_form(address), ascii, colours.is_none());
     let (qr_cols, qr_rows) = match &code {
         Ok(lines) => (
             lines.first().map_or(0, |l| l.chars().count()) as u16,
@@ -49,7 +121,7 @@ pub fn draw_address(frame: &mut Frame, area: Rect, t: &Theme, address: &AddressR
     } else {
         area.width
     };
-    let mut text = address_text(t, address, text_width);
+    let mut text = address_text(state, t, address, text_width);
     let below = !beside
         && qr_cols <= area.width
         && (text.len() as u16 + 1).saturating_add(qr_rows) <= area.height;
@@ -98,25 +170,45 @@ pub fn draw_address(frame: &mut Frame, area: Rect, t: &Theme, address: &AddressR
 }
 
 /// Title, one note that matters, and the address wrapped to `width`.
-fn address_text(t: &Theme, address: &AddressRow, width: u16) -> Vec<Line<'static>> {
+fn address_text(state: &State, t: &Theme, address: &AddressRow, width: u16) -> Vec<Line<'static>> {
     let mut text = vec![Line::styled(
         match address.kind {
             AddressKind::Unified { .. } => "Unified address",
             AddressKind::Transparent { .. } => "Transparent address",
+            AddressKind::PqTransparent { .. } => "Post-quantum transparent address",
         },
         t.title,
     )];
+    if let AddressKind::PqTransparent { used: true, .. } = address.kind {
+        text.push(Line::styled(
+            "Already paid: anyone can link payments to the same address.",
+            t.warning,
+        ));
+    }
+    if let AddressKind::PqTransparent { scanned: false, .. } = address.kind {
+        text.push(Line::styled(
+            "Not scanned yet: payments do not show until the server gives post-quantum data.",
+            t.warning,
+        ));
+    }
     text.push(match address.kind {
         AddressKind::Unified { .. } => {
             Line::styled(address.kind.describe().replace('+', " and "), t.muted)
         }
         // what the owner should know before handing it out
-        AddressKind::Transparent { .. } => {
+        AddressKind::Transparent { .. } | AddressKind::PqTransparent { .. } => {
             Line::styled("Public: anyone can see what is paid to it.", t.warning)
         }
     });
+    let encoded = state.address_form(address);
+    if encoded != address.address {
+        text.push(Line::styled(
+            "Old form, for a wallet that cannot pay the new one.",
+            t.muted,
+        ));
+    }
     text.push(Line::from(""));
-    for l in format::wrap_chars(&address.address, usize::from(width)) {
+    for l in format::wrap_chars(encoded, usize::from(width)) {
         text.push(Line::styled(l, t.info));
     }
     text

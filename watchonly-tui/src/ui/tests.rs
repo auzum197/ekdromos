@@ -11,8 +11,8 @@ use ratatui::style::Color;
 use super::view;
 use crate::app::{
     AddressKind, AddressRow, ChainRange, DetailMode, InputRow, Network, OutputRole, OutputRow,
-    Overlay, PassphrasePrompt, Phase, Pool, RangePriority, Screen, SpendState, State, SyncMode,
-    TxKind, TxRow, TxStatus, WalletEventRow, WalletInfo, Wizard, WizardStep,
+    Overlay, PassphrasePrompt, Phase, Pool, RangePriority, ReceiveKind, Screen, SpendState, State,
+    SyncMode, TxKind, TxRow, TxStatus, WalletEventRow, WalletInfo, Wizard, WizardStep,
 };
 use crate::theme::{ColorDepth, THEMES, index_of};
 
@@ -119,6 +119,7 @@ fn populated() -> State {
             },
             index: 0,
             address: "u1".to_string() + &"q".repeat(140),
+            revision_0: None,
             received: 150_000_000,
         },
         AddressRow {
@@ -127,6 +128,7 @@ fn populated() -> State {
             },
             index: 0,
             address: "t1".to_string() + &"r".repeat(33),
+            revision_0: None,
             received: 0,
         },
     ];
@@ -486,6 +488,10 @@ fn overlays_render() {
         },
         Overlay::RescanConfirm,
         Overlay::AddressQr,
+        Overlay::PqKeyImport {
+            input: "uvi1abc".into(),
+            error: Some("bad key".into()),
+        },
         Overlay::ThemePicker { original: 0 },
     ] {
         s.overlay = overlay.clone();
@@ -507,6 +513,10 @@ fn overlays_render() {
             Overlay::TxDetail { .. } => assert!(out.contains("Wallet events")),
             Overlay::RescanConfirm => assert!(out.contains("block 2,500,000")),
             Overlay::AddressQr => assert!(out.contains("Unified address")),
+            Overlay::PqKeyImport { .. } => {
+                assert!(out.contains("> uvi1abc"));
+                assert!(out.contains("bad key"));
+            }
             Overlay::ThemePicker { .. } => {
                 for def in THEMES {
                     assert!(
@@ -833,6 +843,7 @@ fn pools_are_told_apart_by_colour() {
     let mut s = populated();
     s.theme = index_of("nord").unwrap();
     s.balance.transparent.confirmed = 70_000;
+    s.balance.pq_transparent.confirmed = 60_000;
     let buffer = draw(&s, 100, 40);
     let fg_of = |word: &str| {
         let text = render(&s, 100, 40);
@@ -843,12 +854,76 @@ fn pools_are_told_apart_by_colour() {
         let col = text.lines().nth(row).unwrap().find(word).unwrap();
         buffer[(col as u16, row as u16)].fg
     };
-    let pools = ["orchard", "ironwood", "sapling", "transparent"].map(fg_of);
+    let pools = [
+        "orchard",
+        "ironwood",
+        "sapling",
+        "transparent",
+        "pq transparent",
+    ]
+    .map(fg_of);
     for (i, a) in pools.iter().enumerate() {
         for b in &pools[i + 1..] {
             assert_ne!(a, b, "two pools share a colour");
         }
     }
+}
+
+#[test]
+fn old_form_of_an_address_is_labelled() {
+    let mut s = populated();
+    s.addresses[0].address = "zu1".to_string() + &"q".repeat(90);
+    s.addresses[0].revision_0 = Some("u1".to_string() + &"w".repeat(90));
+    s.screen = Screen::Receive;
+    let out = render(&s, 100, 40);
+    assert!(out.contains("zu1qqq"));
+    assert!(!out.contains("Old form"));
+
+    s.show_revision_0 = true;
+    let out = render(&s, 100, 40);
+    assert!(out.contains("u1www"));
+    assert!(!out.contains("zu1q"));
+    assert!(out.contains("Old form"));
+    s.screen = Screen::Addresses;
+    assert!(render(&s, 100, 40).contains("u1www"));
+}
+
+#[test]
+fn post_quantum_address_shows_its_warnings() {
+    let mut s = populated();
+    s.screen = Screen::Receive;
+    s.receive_kind = ReceiveKind::PqTransparent;
+    assert!(render(&s, 100, 40).contains("No post-quantum address."));
+
+    let row = |used, scanned| AddressRow {
+        kind: AddressKind::PqTransparent { used, scanned },
+        index: 0,
+        address: "tu1".to_string() + &"q".repeat(90),
+        revision_0: None,
+        received: 0,
+    };
+    s.addresses.push(row(false, true));
+    let out = render(&s, 100, 40);
+    assert!(out.contains("Show the post-quantum address?"));
+    assert!(!out.contains("tu1q"));
+    s.screen = Screen::Addresses;
+    assert!(!render(&s, 100, 40).contains("tu1q"));
+
+    s.screen = Screen::Receive;
+    s.pq_linking_agreed = true;
+    let out = render(&s, 100, 40);
+    assert!(out.contains("Post-quantum transparent address"));
+    assert!(out.contains("tu1qqq"));
+    assert!(!out.contains("Already paid"));
+    assert!(!out.contains("Not scanned yet"));
+
+    *s.addresses.last_mut().unwrap() = row(true, false);
+    let out = render(&s, 100, 40);
+    assert!(out.contains("Already paid"));
+    assert!(out.contains("Not scanned yet"));
+
+    s.screen = Screen::Addresses;
+    assert!(render(&s, 100, 40).contains("post-quantum"));
 }
 
 #[test]

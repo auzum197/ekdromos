@@ -18,7 +18,7 @@ use zcash_transparent::address::Script;
 use zip32::Scope;
 
 use crate::{
-    keys::{KeyId, TransparentAddressId},
+    keys::{DEFAULT_ADDRESS_REVISION, KeyId, TransparentAddressId},
     status::ConfirmationStatus,
     sync::{InitialSyncState, ScanPriority, ScanRange, SyncState},
     transaction::UnrecognizedParts,
@@ -49,7 +49,7 @@ pub fn encode_orchard_receiver(
 ) -> Result<String, zcash_address::unified::ParseError> {
     Ok(zcash_address::unified::Encoding::encode(
         &<zcash_address::unified::Address as zcash_address::unified::Encoding>::try_from_items(
-            zcash_address::unified::Revision::R0,
+            DEFAULT_ADDRESS_REVISION,
             vec![zcash_address::unified::Uitem::Data(
                 zcash_address::unified::Receiver::Orchard(orchard_address.to_raw_address_bytes()),
             )],

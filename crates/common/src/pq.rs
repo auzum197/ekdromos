@@ -3,7 +3,6 @@
 //! Each key is a hardened child of the wallet seed. A unified spending or viewing key cannot
 //! derive one.
 
-use std::collections::BTreeSet;
 use std::ops::Range;
 
 use secrecy::SecretVec;
@@ -21,13 +20,13 @@ use crate::chain::ChainType;
 
 mod ledger;
 
-pub use ledger::{PqCoin, PqKeyId, PqLedger, PqScannedBlock, PqSpend};
+pub use ledger::{ChangedReceiver, PqCoin, PqKeyId, PqLedger, PqScannedBlock, PqSpend};
 
-/// The number of confirmations from which a payment is settled (`SettlementDepth` in ZIP 333).
-pub const SETTLEMENT_DEPTH: u32 = 100;
-
-/// `W` in ZIP 333. The initial restrictions of the ZIP set it to 1 for the external scope.
-const WINDOW: u32 = 1;
+/// The key indices that a wallet with the seed derives and watches.
+///
+/// The initial restrictions of ZIP 333 fix this window. A payment does not move it, so a new
+/// address always has key index 0.
+pub const EXTERNAL_WINDOW: Range<u32> = 0..1;
 
 /// A receiver that an output pays if it has the same parameters and commitment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,17 +166,6 @@ pub fn decode_viewing_key(
         .collect()
 }
 
-/// Returns the end of the key index window of ZIP 333. A wallet watches each external receiver
-/// below it. `settled` has the key indices that received a settled payment.
-#[must_use]
-pub fn window_end(settled: &BTreeSet<u32>) -> u32 {
-    let mut start = 0;
-    while let Some(last) = settled.range(start..start + WINDOW).next_back() {
-        start = last + 1;
-    }
-    start + WINDOW
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
@@ -290,12 +278,5 @@ mod tests {
         let address = receiver.address();
         assert!(address.encode(&ChainType::Mainnet).starts_with("tu1"));
         assert_eq!(address.pq_transparent().unwrap().1, &receiver.commitment);
-    }
-
-    #[test]
-    fn window_moves_past_each_settled_key_index() {
-        for (settled, end) in [(vec![], 1), (vec![0], 2), (vec![0, 1], 3), (vec![1], 1)] {
-            assert_eq!(window_end(&settled.into_iter().collect()), end);
-        }
     }
 }

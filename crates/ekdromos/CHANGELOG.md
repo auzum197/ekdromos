@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Added
+- `wallet::keys::unified::encode_unified_address`, `default_encoding`, `Revision` and
+  `DEFAULT_ADDRESS_REVISION`,
+  re-exported from `ekdromos_common`. Revision 2 of ZIP 316 gives a `zu` or `tu` address. It is
+  the default. Revision 0 gives a `u` address, for a sender without support for Revision 2.
+- `LightWallet::pq_receive_address` and `LightClient::pq_receive_address`: the `tu` address for
+  post-quantum payments, and whether it has a payment. It is available from NU8. ZIP 333 permits
+  only the address at key index 0. The app must tell the user that payments to it are publicly
+  linked, and get their agreement, before it shows the address again.
+- `wallet::keys::WalletAddressRef::PqTransparent`.
+- `LightWallet::received_totals` and `LightClient::received_totals`: the value that each address of
+  the wallet received. `do_total_value_to_address` has only the addresses of others.
 - `wallet::UnrecognizedBundlePolicy`, the setting `unrecognized_bundles` of `SyncConfig` in the wallet
   settings. `Store` reads the known bundles and keeps the original bytes. `Fail` stops the sync.
 - `wallet::summary::data::TransactionSummary::unrecognized`: the bundles of the transaction that
@@ -17,9 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sync finds post-quantum transparent payments and their spends from the NU8 activation. A wallet
   with a seed derives its receivers. A wallet without one watches the receivers of
   `import_pq_viewing_key`, which `export_pq_viewing_key` makes in a wallet with the seed.
+  A later key can add receivers, and `PqKeyError::ChangedReceiver` rejects one that changes them.
   `LightWallet::pq_balance` and `LightClient::pq_balance` give the balance and the height to which
-  it was scanned. The coins are not in `AccountBalance`. The server must report
-  `pqCompactSupport`.
+  it was scanned. `LightWallet::pq_coin_summaries` lists the coins. They are not in
+  `AccountBalance` or `coin_summaries`. The server must report `pqCompactSupport`.
 - `wallet::summary::data::TransactionSummary::zip233_amount`: the amount a v7 transaction removes
   from circulation. `balance_delta` subtracts it for a sent transaction.
 - `address_signature`, re-exported from `ekdromos_common`: Orchard address signatures.
@@ -43,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `moved_to` in the JSON of a transaction summary: the destination pool of a pool move, or null.
 
 ### Changed
+- `LightWallet::unified_addresses` and `LightClient::unified_addresses` include the post-quantum
+  `tu` addresses from NU8. The key is a `wallet::keys::unified::WalletUnifiedAddressId`, formerly a
+  `UnifiedAddressId`, and `LightWallet` returns the map by value.
 - `wallet::LightWallet::generate_unified_address` and `lightclient::LightClient::generate_unified_address`
   fail with `KeyError::SaplingClosedToDeposits` for a Sapling receiver when NU8 is active at the
   next block. The Sapling pool takes no new value from NU8 (ZIP 219). The wallet still scans and
@@ -50,8 +65,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The wallet file layout is version 42, which appends the post-quantum receivers and coins. Layout
   41 is still read. Earlier releases cannot read layout 42.
 - A transaction summary lists the post-quantum transparent outputs of a v7 transaction. Those that
-  pay the wallet are in `transparent_coins`. The others are in `outgoing_transparent_coins`, with
-  the `tu` address of the receiver as the recipient.
+  pay the wallet are in `pq_coins`, as `BasicPqCoinSummary` with the key that the coin pays. The
+  others are in `outgoing_pq_coins`, as `OutgoingPqCoinSummary` with the `PqReceiver`.
+- The unified addresses of recipients in transaction summaries, wallet events and the totals for
+  each address have the Revision 2 form, `zu` or `tu`. Before, they had the `u` form. Use
+  `default_encoding` to make a key for the totals. `messages_containing` finds each form.
+- `wallet::summary::data::SendType::PoolMove` holds a `WalletPool`, formerly a
+  `zcash_protocol::PoolType`. The pools of the wallet events and pool moves have a separate
+  `WalletPool::PqTransparent`, so a move between transparent and post-quantum transparent funds is
+  a pool move. `pool_received` of a wallet event is `PQ Transparent` for these funds.
 - An error reply to a submitted transaction no longer sets the transaction to `Failed`. The
   transaction gets `Transmitted` status and the send returns
   `TransmissionError::OutcomeUnknown` with the txid. Sync sets `Mempool` or `Confirmed` when it

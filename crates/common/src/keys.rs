@@ -6,9 +6,11 @@ use std::io::{self, Read, Write};
 use bip0039::Mnemonic;
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 
+pub use zcash_address::unified::Revision;
 use zcash_address::unified::{Container as _, Encoding as _, Fvk, Ufvk};
 use zcash_encoding::CompactSize;
 use zcash_keys::address::UnifiedAddress;
+use zcash_keys::encoding::UnifiedEncodingError;
 use zcash_keys::keys::{
     AddressGenerationError, DerivationError, Era, ReceiverRequirement, UnifiedAddressRequest,
     UnifiedFullViewingKey, UnifiedSpendingKey,
@@ -629,6 +631,80 @@ fn sapling_ak_off_the_curve_is_an_error_not_a_panic() {
     assert!(UnifiedKeyStore::read(bytes.as_slice(), ChainType::Mainnet).is_err());
 }
 
+#[test]
+fn revisions_encode_the_same_address() {
+    let key_store = UnifiedKeyStore::Spend(Box::new(test_usk()));
+    for receivers in [
+        ReceiverSelection::orchard_only(),
+        ReceiverSelection::sapling_only(),
+    ] {
+        let (_, address) = key_store.find_unified_address(0, receivers).unwrap();
+        assert_eq!(
+            default_encoding(&ChainType::Mainnet, &address),
+            encode_unified_address(&ChainType::Mainnet, &address, Revision::R2).unwrap()
+        );
+        for (chain_type, revision, prefix) in [
+            (ChainType::Mainnet, Revision::R0, "u1"),
+            (ChainType::Mainnet, Revision::R2, "zu1"),
+            (ChainType::Testnet, Revision::R0, "utest1"),
+            (ChainType::Testnet, Revision::R2, "zutest1"),
+        ] {
+            let encoded = encode_unified_address(&chain_type, &address, revision).unwrap();
+            assert!(encoded.starts_with(prefix), "{encoded}");
+            assert_eq!(
+                decode_unified_address(&chain_type, &encoded).unwrap(),
+                address
+            );
+        }
+    }
+}
+
+#[test]
+fn transparent_receiver_gives_the_tu_prefix() {
+    let key_store = UnifiedKeyStore::Spend(Box::new(test_usk()));
+    let (_, shielded) = key_store
+        .find_unified_address(0, ReceiverSelection::orchard_only())
+        .unwrap();
+    let transparent = Some(TransparentAddress::PublicKeyHash([1; 20]));
+    let encode = |address: &UnifiedAddress, revision| {
+        encode_unified_address(&ChainType::Mainnet, address, revision)
+    };
+
+    let mixed =
+        UnifiedAddress::from_receivers(shielded.orchard().copied(), None, transparent, None, None)
+            .unwrap();
+    for (revision, prefix) in [(Revision::R0, "u1"), (Revision::R2, "tu1")] {
+        let encoded = encode(&mixed, revision).unwrap();
+        assert!(encoded.starts_with(prefix), "{encoded}");
+        assert_eq!(
+            decode_unified_address(&ChainType::Mainnet, &encoded).unwrap(),
+            mixed
+        );
+    }
+
+    let transparent_only =
+        UnifiedAddress::from_receivers(None, None, transparent, None, None).unwrap();
+    assert!(encode(&transparent_only, Revision::R0).is_err());
+    let encoded = encode(&transparent_only, Revision::R2).unwrap();
+    assert!(encoded.starts_with("tu1"), "{encoded}");
+    assert_eq!(
+        decode_unified_address(&ChainType::Mainnet, &encoded).unwrap(),
+        transparent_only
+    );
+}
+
+#[test]
+fn post_quantum_address_needs_revision_2() {
+    let address = crate::pq::PqReceiver {
+        parameters: zcash_transparent::pq::ParameterSet::Bonsai,
+        commitment: [1; 32],
+    }
+    .address();
+    assert!(encode_unified_address(&ChainType::Mainnet, &address, Revision::R0).is_err());
+    let encoded = default_encoding(&ChainType::Mainnet, &address);
+    assert!(encoded.starts_with("tu1"), "{encoded}");
+}
+
 /// Child index for the `change` path level in the BIP44 hierarchy (a.k.a. scope/chain).
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TransparentScope {
@@ -772,8 +848,37 @@ impl memuse::DynamicUsage for KeyId {
     }
 }
 
+/// The revision of ZIP 316 for an address if the user selected none. It can encode every address.
+///
+/// A sender without support for Revision 2 cannot read a `zu` or `tu` address. Such a sender needs
+/// the address at [`Revision::R0`].
+pub const DEFAULT_ADDRESS_REVISION: Revision = Revision::R2;
+
+/// Encodes `address` at `revision` of ZIP 316.
+///
+/// Revision 0 gives the prefix `u`. Revision 2 gives `zu`, or `tu` if the address has a transparent
+/// receiver. The receivers are the same in each revision.
+///
+/// Fails if Revision 0 cannot hold the address: it has an expiry or a post-quantum receiver, or
+/// its only receiver is transparent.
+pub fn encode_unified_address(
+    consensus_parameters: &impl Parameters,
+    address: &UnifiedAddress,
+    revision: Revision,
+) -> Result<String, UnifiedEncodingError> {
+    address.encode_revision(consensus_parameters, revision)
+}
+
+/// Encodes `address` at [`DEFAULT_ADDRESS_REVISION`].
+pub fn default_encoding(
+    consensus_parameters: &impl Parameters,
+    address: &UnifiedAddress,
+) -> String {
+    encode_unified_address(consensus_parameters, address, DEFAULT_ADDRESS_REVISION)
+        .expect("Revision 2 can encode every unified address")
+}
+
 /// Decode string to unified address.
-// TODO: return custom error type
 pub fn decode_unified_address(
     consensus_parameters: &impl Parameters,
     encoded_address: &str,

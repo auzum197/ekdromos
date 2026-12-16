@@ -33,10 +33,17 @@ pub fn draw(frame: &mut Frame, area: Rect, t: &Theme) {
         key("y", "copy the txid"),
         Line::from(""),
         section("Receive and addresses"),
-        key("n", "make a new address"),
+        key(
+            "n",
+            "make a new address, or import a post-quantum viewing key",
+        ),
         key(
             "v",
-            "switch between the unified and the transparent address",
+            "switch between unified, transparent and post-quantum addresses",
+        ),
+        key(
+            "f",
+            "switch a unified address between zu1 and the older u1 form",
         ),
         key(
             "y",

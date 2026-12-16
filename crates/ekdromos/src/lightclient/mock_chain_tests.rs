@@ -374,10 +374,12 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         orchard_notes: vec![],
         sapling_notes: vec![],
         transparent_coins: vec![],
+        pq_coins: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
         outgoing_transparent_coins: vec![],
+        outgoing_pq_coins: vec![],
     };
 
     // Send to external sapling, mined at height 3.
@@ -410,6 +412,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         orchard_notes: vec![],
         sapling_notes: vec![],
         transparent_coins: vec![],
+        pq_coins: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![OutgoingNoteSummary {
@@ -417,11 +420,12 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             value: first_send_to_sapling,
             memo: None,
             recipient: "zregtestsapling1sa4rckrf4zs6ny3l3ljnezupacvxfnjjn90lpeaa4ddtjeyww2ypzqr3jxfsta3t8dn3jk8cm4f".to_string(),
-            recipient_unified_address: Some("uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht".to_string()),
+            recipient_unified_address: Some(crate::testutils::history_form(recipient.chain_type(), "uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht")),
             account_id: zip32::AccountId::ZERO,
             scope: SummaryScope::from(zip32::Scope::External),
         }],
         outgoing_transparent_coins: vec![],
+        outgoing_pq_coins: vec![],
     };
 
     // Send to external transparent, left in the mempool: Transmitted,
@@ -447,10 +451,12 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         orchard_notes: vec![],
         sapling_notes: vec![],
         transparent_coins: vec![],
+        pq_coins: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
         outgoing_transparent_coins: vec![],
+        outgoing_pq_coins: vec![],
     };
     from_inputs::quick_send(
         &mut recipient,
@@ -532,10 +538,12 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         orchard_notes: vec![],
         sapling_notes: vec![],
         transparent_coins: vec![],
+        pq_coins: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
         outgoing_transparent_coins: vec![],
+        outgoing_pq_coins: vec![],
     };
 
     // Second wave of external sends: transparent and sapling mined into
@@ -576,10 +584,12 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         orchard_notes: vec![],
         sapling_notes: vec![],
         transparent_coins: vec![],
+        pq_coins: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
         outgoing_transparent_coins: vec![],
+        outgoing_pq_coins: vec![],
     };
     let summary_external_sapling_2 = TransactionSummary {
         txid: placeholder_txid,
@@ -601,6 +611,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         orchard_notes: vec![],
         sapling_notes: vec![],
         transparent_coins: vec![],
+        pq_coins: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![OutgoingNoteSummary {
@@ -608,11 +619,12 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             value: second_send_to_sapling,
             memo: None,
             recipient: "zregtestsapling1sa4rckrf4zs6ny3l3ljnezupacvxfnjjn90lpeaa4ddtjeyww2ypzqr3jxfsta3t8dn3jk8cm4f".to_string(),
-            recipient_unified_address: Some("uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht".to_string()),
+            recipient_unified_address: Some(crate::testutils::history_form(recipient.chain_type(), "uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht")),
             account_id: zip32::AccountId::ZERO,
             scope: SummaryScope::from(zip32::Scope::External),
         }],
         outgoing_transparent_coins: vec![],
+        outgoing_pq_coins: vec![],
     };
 
     // Third external transparent, mined at height 7.
@@ -645,10 +657,12 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         orchard_notes: vec![],
         sapling_notes: vec![],
         transparent_coins: vec![],
+        pq_coins: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
         outgoing_transparent_coins: vec![],
+        outgoing_pq_coins: vec![],
     };
 
     assert_transaction_summary_equality(
@@ -1863,6 +1877,121 @@ mod verification {
     }
 }
 
+/// Each address has the total of its payments, with the spent ones, without change and without
+/// what the wallet sent to others.
+#[tokio::test]
+async fn received_totals_are_kept_for_each_address() {
+    use crate::wallet::keys::unified::{UnifiedAddressId, WalletUnifiedAddressId};
+    use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
+
+    let mut net = MockNet::launch().await;
+    let mut client = net
+        .client(crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        .await;
+    assert_eq!(client.received_totals().await, Default::default());
+
+    let orchard = get_base_address(&client, PoolType::Shielded(ShieldedPool::Orchard)).await;
+    let sapling = get_base_address(&client, PoolType::Shielded(ShieldedPool::Sapling)).await;
+    let transparent = get_base_address(&client, PoolType::Transparent).await;
+    for payments in [
+        vec![(orchard.as_str(), 100_000, None), (&sapling, 20_000, None)],
+        vec![
+            (orchard.as_str(), 5_000, None),
+            (&transparent, 30_000, None),
+        ],
+    ] {
+        let funding = faucet_funding_transaction(payments).await;
+        net.chain.write().await.mine_block(vec![funding]);
+    }
+    net.chain.write().await.mine_empty_blocks(3);
+    client.sync_and_await().await.unwrap();
+
+    let ids: Vec<_> = client.unified_addresses().await.into_keys().collect();
+    let [orchard_id, sapling_id] = ids[..] else {
+        panic!("the wallet starts with two unified addresses: {ids:?}");
+    };
+    let account_id = zip32::AccountId::ZERO;
+    assert_eq!(
+        orchard_id,
+        WalletUnifiedAddressId::Shielded(UnifiedAddressId {
+            account_id,
+            address_index: 0
+        })
+    );
+    let transparent_id = TransparentAddressId::new(
+        account_id,
+        TransparentScope::External,
+        zcash_transparent::keys::NonHardenedChildIndex::ZERO,
+    );
+    let totals = client.received_totals().await;
+    assert_eq!(
+        totals.unified,
+        [(orchard_id, 105_000), (sapling_id, 20_000)].into()
+    );
+    assert_eq!(totals.transparent, [(transparent_id, 30_000)].into());
+
+    // a payment to others spends notes and makes change, and changes no total
+    let external = external_address(PoolType::ORCHARD);
+    from_inputs::quick_send(&mut client, vec![(&external, 1_000, None)])
+        .await
+        .unwrap();
+    net.chain.write().await.mine_mempool();
+    client.sync_and_await().await.unwrap();
+    assert_eq!(client.received_totals().await, totals);
+
+    // a payment to the wallet itself counts
+    from_inputs::quick_send(&mut client, vec![(&orchard, 2_000, None)])
+        .await
+        .unwrap();
+    net.chain.write().await.mine_mempool();
+    client.sync_and_await().await.unwrap();
+    let after = client.received_totals().await;
+    assert_eq!(after.unified[&orchard_id], 107_000);
+    assert_eq!(after.unified[&sapling_id], 20_000);
+    assert_eq!(after.transparent, totals.transparent);
+}
+
+/// The history shows a recipient in the default form, and finds it in each form.
+#[tokio::test]
+async fn history_finds_a_recipient_in_each_address_revision() {
+    use ekdromos_common::keys::{Revision, decode_unified_address, encode_unified_address};
+
+    let mut net = MockNet::launch().await;
+    let mut sender = net
+        .client(crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        .await;
+    let sender_address = get_base_address(&sender, PoolType::Shielded(ShieldedPool::Orchard)).await;
+    let funding = faucet_funding_transaction(vec![(&sender_address, 100_000, None)]).await;
+    net.chain.write().await.mine_block(vec![funding]);
+    net.chain.write().await.mine_empty_blocks(3);
+    sender.sync_and_await().await.unwrap();
+
+    let chain_type = net.chain_type();
+    let address =
+        decode_unified_address(&chain_type, &external_address(PoolType::ORCHARD)).unwrap();
+    let [old, new] = [Revision::R0, Revision::R2]
+        .map(|revision| encode_unified_address(&chain_type, &address, revision).unwrap());
+    assert_ne!(old, new);
+    from_inputs::quick_send(&mut sender, vec![(&old, 1_000, Some("hello"))])
+        .await
+        .unwrap();
+    net.chain.write().await.mine_mempool();
+    sender.sync_and_await().await.unwrap();
+
+    for form in [&old, &new] {
+        let found = sender.messages_containing(Some(form)).await.unwrap();
+        assert_eq!(found.len(), 1, "{form}");
+        assert_eq!(found[0].recipient_address.as_ref(), Some(&new));
+    }
+    let found = sender
+        .messages_containing(Some(&sender_address))
+        .await
+        .unwrap();
+    assert!(found.is_empty());
+    let totals = sender.do_total_value_to_address().await.unwrap();
+    assert_eq!(totals.0.get(&new), Some(&1_000));
+}
+
 mod nu8 {
     use ekdromos_common::serialization::ReadableWriteable as _;
     use lightwallet_grpc_client::lightwallet_protocol::{
@@ -2118,16 +2247,32 @@ mod nu8 {
     }
 
     mod pq_scan {
+        use crate::wallet::{
+            keys::{WalletAddressRef, unified::WalletUnifiedAddressId},
+            pq::PqKeyError,
+        };
         use std::num::NonZeroU32;
 
-        use ekdromos_common::pq::{PqReceiver, SETTLEMENT_DEPTH};
+        use ekdromos_common::{
+            keys::{decode_unified_address, default_encoding},
+            pq::{PqKeyId, PqReceiver},
+        };
+        use pepper_sync::keys::transparent::encode_address;
         use zcash_primitives::transaction::v7::{BundleId, Envelope, PqTxIn};
         use zcash_transparent::{address::Script, bundle::OutPoint};
+        use zcash_transparent::{
+            address::TransparentAddress,
+            bundle::{Authorized, Bundle, TxOut},
+        };
 
         use crate::config::{Birthday, WalletConfig};
         use crate::lightclient::{Encryption, store::MemoryStore};
         use crate::testutils::default_test_wallet_settings;
-        use crate::wallet::summary::data::{SendType, TransactionKind};
+        use crate::wallet::output::SpendStatus;
+        use crate::wallet::summary::data::{
+            BasicPqCoinSummary, OutgoingPqCoinSummary, SendType, SentWalletEvent, TransactionKind,
+            WalletEventKind,
+        };
 
         use super::*;
 
@@ -2137,6 +2282,20 @@ mod nu8 {
         /// A v7 transaction with only post-quantum inputs and outputs. The mock chain takes it
         /// in a block without validation, so the inputs have no signatures.
         fn pq_transaction(spent: &[(TxId, u32)], paid: &[(PqReceiver, u64)]) -> (TxId, Vec<u8>) {
+            transaction_with_outputs(spent, vec![], paid)
+        }
+
+        /// [`pq_transaction`] that also has `transparent_outputs`.
+        fn transaction_with_outputs(
+            spent: &[(TxId, u32)],
+            transparent_outputs: Vec<TxOut>,
+            paid: &[(PqReceiver, u64)],
+        ) -> (TxId, Vec<u8>) {
+            let transparent_bundle = (!transparent_outputs.is_empty()).then(|| Bundle {
+                vin: vec![],
+                vout: transparent_outputs,
+                authorization: Authorized,
+            });
             let inputs = spent
                 .iter()
                 .map(|(txid, index)| {
@@ -2155,7 +2314,7 @@ mod nu8 {
                 BranchId::Nu8,
                 0,
                 BlockHeight::from_u32(0),
-                None,
+                transparent_bundle,
                 None,
                 None,
                 None,
@@ -2281,8 +2440,202 @@ mod nu8 {
                 (TransactionKind::Sent(SendType::Send), 30_000)
             );
             let summary = client.transaction_summary(spent).await.unwrap().unwrap();
-            assert_eq!(summary.outgoing_transparent_coins.len(), 1);
-            assert_eq!(summary.transparent_coins[0].value, change);
+            let key_id = PqKeyId {
+                account_id: ACCOUNT,
+                key_index: 0,
+            };
+            assert_eq!(
+                summary.pq_coins,
+                [BasicPqCoinSummary {
+                    value: change,
+                    spend_status: SpendStatus::Unspent,
+                    output_index: 1,
+                    key_id,
+                }]
+            );
+            assert_eq!(
+                summary.outgoing_pq_coins,
+                [OutgoingPqCoinSummary {
+                    value: 30_000,
+                    recipient: other_receiver(),
+                    output_index: 0,
+                }]
+            );
+            let text = summary.to_string();
+            assert!(
+                text.contains(&hex::encode(other_receiver().commitment)),
+                "{text}"
+            );
+            let paid_summary = client.transaction_summary(paid).await.unwrap().unwrap();
+            assert_eq!(
+                paid_summary.pq_coins[0].spend_status,
+                SpendStatus::Spent(spent)
+            );
+            assert_eq!(summary.transparent_coins, []);
+            assert_eq!(summary.outgoing_transparent_coins, []);
+
+            let events = client.wallet_events(false).await.unwrap();
+            let pools: Vec<_> = events
+                .iter()
+                .map(|event| (event.value, event.pool_received.as_deref()))
+                .collect();
+            assert_eq!(
+                pools,
+                [
+                    (VALUE, Some("PQ Transparent")),
+                    (30_000, None),
+                    (change, Some("PQ Transparent")),
+                ]
+            );
+            let recipient = events[1].recipient_address.as_deref().unwrap();
+            assert!(recipient.starts_with("turegtest1"), "{recipient}");
+            assert_eq!(
+                decode_unified_address(&net.chain_type(), recipient).unwrap(),
+                other_receiver().address()
+            );
+
+            let wallet = client.wallet().read().await;
+            // the spent coin stays in the total
+            let totals = wallet.received_totals();
+            let id = WalletUnifiedAddressId::PqTransparent(key_id);
+            assert_eq!(totals.unified, [(id, VALUE + change)].into());
+            assert!(totals.transparent.is_empty());
+            assert!(wallet.coin_summaries(true).is_empty());
+            assert_eq!(wallet.pq_coin_summaries(true).len(), 2);
+            let unspent = wallet.pq_coin_summaries(false);
+            assert_eq!(unspent.len(), 1);
+            assert_eq!(
+                (unspent[0].value, unspent[0].txid, unspent[0].key_id),
+                (change, spent, key_id)
+            );
+        }
+
+        #[tokio::test]
+        async fn transparent_and_post_quantum_payments_stay_apart() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let (paid, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            let taddr = TransparentAddress::PublicKeyHash([3; 20]);
+            let transparent_output =
+                TxOut::new(Zatoshis::const_from_u64(1_000), taddr.script().into());
+            // two outputs to one post-quantum receiver are one payment
+            let (spent, spend) = transaction_with_outputs(
+                &[(paid, 0)],
+                vec![transparent_output],
+                &[
+                    (other_receiver(), 2_000),
+                    (derived(0), 4_000),
+                    (other_receiver(), 3_000),
+                ],
+            );
+            mine(&net, vec![payment, spend]).await;
+            client.sync_and_await().await.unwrap();
+
+            let summary = client.transaction_summary(spent).await.unwrap().unwrap();
+            let transparent: Vec<_> = summary
+                .outgoing_transparent_coins
+                .iter()
+                .map(|coin| (coin.output_index, coin.value))
+                .collect();
+            assert_eq!(transparent, [(0, 1_000)]);
+            // the post-quantum outputs follow the transparent one in the index space
+            let post_quantum: Vec<_> = summary
+                .outgoing_pq_coins
+                .iter()
+                .map(|coin| (coin.output_index, coin.value))
+                .collect();
+            assert_eq!(post_quantum, [(1, 2_000), (3, 3_000)]);
+            assert_eq!(
+                (summary.pq_coins[0].output_index, summary.pq_coins[0].value),
+                (2, 4_000)
+            );
+            assert_eq!(summary.transparent_coins, []);
+            assert_eq!(summary.value, 6_000);
+
+            let events = client.wallet_events(false).await.unwrap();
+            let mut sent: Vec<_> = events
+                .iter()
+                .filter(|event| event.kind == WalletEventKind::Sent(SentWalletEvent::Send))
+                .map(|event| (event.value, event.recipient_address.clone().unwrap()))
+                .collect();
+            sent.sort();
+            let chain_type = net.chain_type();
+            assert_eq!(
+                sent,
+                [
+                    (1_000, encode_address(&chain_type, taddr)),
+                    (
+                        5_000,
+                        default_encoding(&chain_type, &other_receiver().address())
+                    ),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn receive_address_is_a_wallet_address_from_nu8() {
+            let net = MockNet::launch_with(MockChain::with_activation_heights(NU8_NETWORK)).await;
+            mine_until_next_is(&net, ACTIVATION - 1).await;
+            let mut client = seed_client(&net).await;
+            client.sync_and_await().await.unwrap();
+            assert!(matches!(
+                client.pq_receive_address(ACCOUNT).await,
+                Err(PqKeyError::Nu8NotActive)
+            ));
+            let is_post_quantum =
+                |address: &zcash_keys::address::UnifiedAddress| address.has_pq_transparent();
+            assert!(
+                !client
+                    .unified_addresses()
+                    .await
+                    .values()
+                    .any(is_post_quantum)
+            );
+
+            mine_until_next_is(&net, ACTIVATION).await;
+            client.sync_and_await().await.unwrap();
+            let receive = client.pq_receive_address(ACCOUNT).await.unwrap();
+            assert_eq!(receive.address, derived(0).address());
+            assert!(!receive.is_used);
+            let addresses = client.unified_addresses().await;
+            assert_eq!(
+                addresses[&WalletUnifiedAddressId::PqTransparent(receive.key_id)],
+                receive.address
+            );
+            let encoded = receive.address.encode(&net.chain_type());
+            assert!(encoded.starts_with("turegtest1"), "{encoded}");
+            assert!(matches!(
+                client.wallet().read().await.is_wallet_address(&encoded),
+                Ok(Some(WalletAddressRef::PqTransparent { key_id, .. }))
+                    if key_id == receive.key_id
+            ));
+
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            client.sync_and_await().await.unwrap();
+            let used = client.pq_receive_address(ACCOUNT).await.unwrap();
+            assert_eq!(used.key_id, receive.key_id);
+            assert!(used.is_used);
+
+            // a settled payment does not make a new address available
+            net.chain.write().await.mine_empty_blocks(100);
+            client.sync_and_await().await.unwrap();
+            assert_eq!(client.pq_receive_address(ACCOUNT).await.unwrap(), used);
+            assert_eq!(client.wallet().read().await.pq_receivers(ACCOUNT).len(), 1);
+        }
+
+        #[tokio::test]
+        async fn receive_address_is_available_before_the_first_sync() {
+            let net = net_at_activation().await;
+            let config = WalletConfig::MnemonicPhrase {
+                mnemonic_phrase: crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED.into(),
+                no_of_accounts: NonZeroU32::MIN,
+                birthday: Birthday::Height(ACTIVATION),
+                wallet_settings: default_test_wallet_settings(),
+            };
+            let client = create(&net, config).await;
+            let receive = client.pq_receive_address(ACCOUNT).await.unwrap();
+            assert_eq!(receive.address, derived(0).address());
         }
 
         #[tokio::test]
@@ -2308,6 +2661,10 @@ mod nu8 {
 
             client.sync_and_await().await.unwrap();
             assert_eq!(client.pq_balance(ACCOUNT).await.unwrap(), None);
+            assert!(matches!(
+                client.pq_receive_address(ACCOUNT).await,
+                Err(PqKeyError::NoReceivers)
+            ));
 
             seed_client.sync_and_await().await.unwrap();
             let viewing_key = seed_client.export_pq_viewing_key(ACCOUNT).await.unwrap();
@@ -2324,23 +2681,18 @@ mod nu8 {
         }
 
         #[tokio::test]
-        async fn restored_wallet_finds_payments_to_later_receivers() {
+        async fn restored_wallet_watches_key_index_0_only() {
             let net = net_at_activation().await;
-            for key_index in 0..3 {
-                let (_, payment) = pq_transaction(&[], &[(derived(key_index), VALUE)]);
+            for (key_index, value) in [(0, VALUE), (0, VALUE + 1), (1, VALUE)] {
+                let (_, payment) = pq_transaction(&[], &[(derived(key_index), value)]);
                 mine(&net, vec![payment]).await;
-                net.chain
-                    .write()
-                    .await
-                    .mine_empty_blocks(SETTLEMENT_DEPTH - 1);
+                net.chain.write().await.mine_empty_blocks(100);
             }
 
             let mut client = seed_client(&net).await;
             client.sync_and_await().await.unwrap();
             let tip = net.chain_height().await;
-            assert_eq!(balance(&client).await, (3 * VALUE, Some(tip)));
-            let wallet = client.wallet().read().await;
-            assert_eq!(wallet.pq_receivers(ACCOUNT).len(), 4);
+            assert_eq!(balance(&client).await, (2 * VALUE + 1, Some(tip)));
         }
 
         #[tokio::test]

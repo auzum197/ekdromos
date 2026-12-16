@@ -96,6 +96,13 @@ pub async fn check_transaction_summary_exists(
         })
 }
 
+/// The form of the unified address `encoded` that the history shows.
+#[must_use]
+pub fn history_form(chain_type: crate::config::ChainType, encoded: &str) -> String {
+    let address = ekdromos_common::keys::decode_unified_address(&chain_type, encoded).unwrap();
+    ekdromos_common::keys::default_encoding(&chain_type, &address)
+}
+
 /// TODO: doc comment
 pub fn assert_transaction_summary_equality(
     observed: &TransactionSummary,
@@ -129,6 +136,8 @@ pub fn check_transaction_summary_equality(
             &first.transparent_coins,
             &second.transparent_coins,
         )
+        && first.pq_coins == second.pq_coins
+        && first.outgoing_pq_coins == second.outgoing_pq_coins
         && check_outgoing_note_summary_equality(
             &first.outgoing_orchard_notes,
             &second.outgoing_orchard_notes,

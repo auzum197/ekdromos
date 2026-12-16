@@ -17,7 +17,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
-use crate::app::{Network, Overlay, Phase, Screen, State, SyncMode};
+use crate::app::{Network, Overlay, Phase, ReceiveKind, Screen, State, SyncMode};
 use crate::theme::Theme;
 
 pub const MIN_WIDTH: u16 = 80;
@@ -135,6 +135,9 @@ fn draw_main(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
         Overlay::Help => help::draw(frame, body, t),
         Overlay::TxDetail { mode } => transactions::draw_detail(frame, body, state, t, *mode),
         Overlay::AddressQr => addresses::draw_qr(frame, body, state, t),
+        Overlay::PqKeyImport { input, error } => {
+            receive::draw_pq_import(frame, body, t, input, error.as_deref());
+        }
         Overlay::RescanConfirm => sync::draw_rescan_confirm(frame, body, state, t),
         Overlay::ThemePicker { original } => themes::draw(frame, body, state, t, *original),
         Overlay::None => match state.screen {
@@ -237,7 +240,8 @@ fn hints(state: &State) -> Vec<(&'static str, &'static str)> {
             ("j k", "scroll"),
             ("y", "copy txid"),
         ],
-        Overlay::AddressQr => vec![("Esc", "back"), ("y", "copy")],
+        Overlay::AddressQr => vec![("Esc", "back"), ("f", "old or new form"), ("y", "copy")],
+        Overlay::PqKeyImport { .. } => vec![("Enter", "import"), ("Esc", "back")],
         Overlay::RescanConfirm => vec![("y", "rescan"), ("n", "cancel")],
         Overlay::ThemePicker { .. } => {
             vec![("j k", "preview"), ("Enter", "keep"), ("Esc", "revert")]
@@ -247,8 +251,16 @@ fn hints(state: &State) -> Vec<(&'static str, &'static str)> {
                 Screen::Home => vec![("j k", "move"), ("Enter", "open"), ("c", "theme")],
                 Screen::Transactions => vec![("j k", "move"), ("Enter", "open")],
                 Screen::Receive => vec![
-                    ("v", "unified or transparent"),
-                    ("n", "new address"),
+                    ("v", "address type"),
+                    ("f", "old or new form"),
+                    (
+                        "n",
+                        if state.receive_kind == ReceiveKind::PqTransparent {
+                            "import PQ key"
+                        } else {
+                            "new address"
+                        },
+                    ),
                     ("y", "copy"),
                 ],
                 Screen::Addresses => {

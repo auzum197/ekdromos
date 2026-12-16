@@ -2,28 +2,28 @@
 use std::collections::HashSet;
 use std::{cmp::Ordering, collections::HashMap};
 
-use zcash_protocol::PoolType;
 use zcash_protocol::memo::Memo;
 
+use ekdromos_common::keys::{decode_address, default_encoding};
 use pepper_sync::keys::transparent;
 use pepper_sync::wallet::{
     KeyIdInterface, NoteInterface, OutgoingNoteInterface, OutputInterface, TransparentCoin,
     WalletTransaction,
 };
-use zcash_keys::address::UnifiedAddress;
+use zcash_keys::address::Address;
 use zcash_primitives::transaction::TxId;
-use zcash_primitives::transaction::v7::pq_output_index;
 
 use super::LightWallet;
 use super::error::{KeyError, SummaryError};
+use super::keys::unified::WalletUnifiedAddressId;
 use data::finsight::{
     TotalMemoBytesToAddress, TotalSendsToAddress, TotalValueToAddress, ValuesSentToAddress,
 };
 use data::{
     BasicCoinSummary, BasicNoteSummary, CoinSummary, NoteSummaries, NoteSummary,
-    OutgoingCoinSummary, OutgoingNoteSummary, Scope, SelfSendWalletEvent, SendType,
+    OutgoingCoinSummary, OutgoingNoteSummary, ReceivedTotals, Scope, SelfSendWalletEvent, SendType,
     SentWalletEvent, TransactionKind, TransactionSummaries, TransactionSummary, WalletEvent,
-    WalletEventKind, WalletEvents,
+    WalletEventKind, WalletEvents, WalletPool,
 };
 
 pub mod data;
@@ -157,8 +157,8 @@ impl LightWallet {
                     output.output_id().output_index(),
                 )
             })
-            .chain(self.pq_coin_summaries(transaction))
             .collect::<Vec<_>>();
+        let pq_coins = self.basic_pq_coin_summaries(transaction).collect();
 
         let outgoing_ironwood_notes = transaction
             .outgoing_ironwood_notes()
@@ -220,57 +220,13 @@ impl LightWallet {
                 }
             })
             .collect::<Vec<_>>();
-        let outgoing_transparent_coins = if kind == TransactionKind::Received {
-            Vec::new()
+        let (outgoing_transparent_coins, outgoing_pq_coins) = if kind == TransactionKind::Received {
+            (Vec::new(), Vec::new())
         } else {
-            let legacy_outputs = transaction
-                .transaction()
-                .transparent_bundle()
-                .map_or(&[][..], |bundle| &bundle.vout);
-            let pq_outputs = transaction
-                .transaction()
-                .pq_parts()
-                .map_or(&[][..], |pq| pq.outputs());
-            let is_own = |output_index| {
-                self.pq_coins_of(transaction)
-                    .any(|(output_id, _)| output_id.output_index() == output_index)
-            };
-            legacy_outputs
-                .iter()
-                .enumerate()
-                .filter_map(|(output_index, transparent_output)| {
-                    transparent_output
-                        .recipient_address()
-                        .map(|address| OutgoingCoinSummary {
-                            value: transparent_output.value().into_u64(),
-                            recipient: transparent::encode_address(&self.chain_type, address),
-                            output_index: output_index
-                                .try_into()
-                                .expect("output index should be valid u32"),
-                        })
-                })
-                .chain(
-                    pq_outputs
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(pq_index, pq_output)| {
-                            // Post-quantum outputs follow the legacy outputs in one index space.
-                            let output_index = pq_output_index(legacy_outputs.len(), pq_index)
-                                .expect("output index should be valid u32");
-                            (!is_own(output_index)).then(|| OutgoingCoinSummary {
-                                value: pq_output.value().into_u64(),
-                                recipient: UnifiedAddress::from_pq_transparent_receiver(
-                                    pq_output.parameters().address_scheme(),
-                                    *pq_output.commitment(),
-                                    None,
-                                    None,
-                                )
-                                .encode(&self.chain_type),
-                                output_index,
-                            })
-                        }),
-                )
-                .collect()
+            (
+                self.outgoing_transparent_coins(transaction),
+                self.outgoing_pq_coins(transaction),
+            )
         };
 
         Ok(TransactionSummary {
@@ -288,11 +244,37 @@ impl LightWallet {
             orchard_notes,
             sapling_notes,
             transparent_coins,
+            pq_coins,
             outgoing_ironwood_notes,
             outgoing_orchard_notes,
             outgoing_sapling_notes,
             outgoing_transparent_coins,
+            outgoing_pq_coins,
         })
+    }
+
+    fn outgoing_transparent_coins(
+        &self,
+        transaction: &WalletTransaction,
+    ) -> Vec<OutgoingCoinSummary> {
+        transaction
+            .transaction()
+            .transparent_bundle()
+            .map_or(&[][..], |bundle| &bundle.vout)
+            .iter()
+            .enumerate()
+            .filter_map(|(output_index, transparent_output)| {
+                transparent_output
+                    .recipient_address()
+                    .map(|address| OutgoingCoinSummary {
+                        value: transparent_output.value().into_u64(),
+                        recipient: transparent::encode_address(&self.chain_type, address),
+                        output_index: output_index
+                            .try_into()
+                            .expect("output index should be valid u32"),
+                    })
+            })
+            .collect()
     }
 
     /// Provides the wallet events related to this capability.
@@ -338,7 +320,7 @@ impl LightWallet {
                             )),
                             value,
                             recipient_address: None,
-                            pool_received: Some(PoolType::IRONWOOD.to_string()),
+                            pool_received: Some(WalletPool::Ironwood.to_string()),
                             memos,
                         });
                     }
@@ -365,7 +347,7 @@ impl LightWallet {
                             )),
                             value,
                             recipient_address: None,
-                            pool_received: Some(PoolType::ORCHARD.to_string()),
+                            pool_received: Some(WalletPool::Orchard.to_string()),
                             memos,
                         });
                     }
@@ -392,7 +374,7 @@ impl LightWallet {
                             )),
                             value,
                             recipient_address: None,
-                            pool_received: Some(PoolType::SAPLING.to_string()),
+                            pool_received: Some(WalletPool::Sapling.to_string()),
                             memos,
                         });
                     }
@@ -443,7 +425,7 @@ impl LightWallet {
                             kind: WalletEventKind::Received,
                             value,
                             recipient_address: None,
-                            pool_received: Some(PoolType::IRONWOOD.to_string()),
+                            pool_received: Some(WalletPool::Ironwood.to_string()),
                             memos,
                         });
                     }
@@ -468,7 +450,7 @@ impl LightWallet {
                             kind: WalletEventKind::Received,
                             value,
                             recipient_address: None,
-                            pool_received: Some(PoolType::ORCHARD.to_string()),
+                            pool_received: Some(WalletPool::Orchard.to_string()),
                             memos,
                         });
                     }
@@ -493,7 +475,7 @@ impl LightWallet {
                             kind: WalletEventKind::Received,
                             value,
                             recipient_address: None,
-                            pool_received: Some(PoolType::SAPLING.to_string()),
+                            pool_received: Some(WalletPool::Sapling.to_string()),
                             memos,
                         });
                     }
@@ -513,7 +495,24 @@ impl LightWallet {
                             kind: WalletEventKind::Received,
                             value,
                             recipient_address: None,
-                            pool_received: Some(PoolType::TRANSPARENT.to_string()),
+                            pool_received: Some(WalletPool::Transparent.to_string()),
+                            memos: Vec::new(),
+                        });
+                    }
+                    if !transaction.pq_coins.is_empty() {
+                        let value: u64 =
+                            transaction.pq_coins.iter().map(|output| output.value).sum();
+                        wallet_events.push(WalletEvent {
+                            txid: transaction.txid,
+                            datetime: transaction.datetime,
+                            status: transaction.status,
+                            blockheight: transaction.blockheight,
+                            transaction_fee: transaction.fee,
+                            zec_price: transaction.zec_price,
+                            kind: WalletEventKind::Received,
+                            value,
+                            recipient_address: None,
+                            pool_received: Some(WalletPool::PqTransparent.to_string()),
                             memos: Vec::new(),
                         });
                     }
@@ -591,7 +590,62 @@ impl LightWallet {
             .collect()
     }
 
-    /// Provides wallet events associated with the sender, or containing the string.
+    /// The total value that each address of the wallet received. It includes spent outputs and
+    /// payments from the wallet to itself, but no change in the internal scope and no failed
+    /// transactions.
+    #[must_use]
+    pub fn received_totals(&self) -> ReceivedTotals {
+        let orchard_ids: HashMap<_, _> = self
+            .unified_addresses
+            .iter()
+            .filter_map(|(id, address)| Some((address.orchard()?.to_raw_address_bytes(), *id)))
+            .collect();
+        let sapling_ids: HashMap<_, _> = self
+            .unified_addresses
+            .iter()
+            .filter_map(|(id, address)| Some((address.sapling()?.to_bytes(), *id)))
+            .collect();
+
+        let mut totals = ReceivedTotals::default();
+        for transaction in self.wallet_transactions.values() {
+            if transaction.status().is_failed() {
+                continue;
+            }
+            // Ironwood notes pay the Orchard receiver of an address.
+            let orchard = transaction
+                .orchard_notes()
+                .iter()
+                .map(|note| (note.key_id().scope, note.note().recipient(), note.value()));
+            let ironwood = transaction
+                .ironwood_notes()
+                .iter()
+                .map(|note| (note.key_id().scope, note.note().recipient(), note.value()));
+            let orchard = orchard.chain(ironwood).map(|(scope, recipient, value)| {
+                let id = orchard_ids.get(&recipient.to_raw_address_bytes());
+                (scope, id, value)
+            });
+            let sapling = transaction.sapling_notes().iter().map(|note| {
+                let id = sapling_ids.get(&note.note().recipient().to_bytes());
+                (note.key_id().scope, id, note.value())
+            });
+            for (scope, id, value) in orchard.chain(sapling) {
+                if let (zip32::Scope::External, Some(id)) = (scope, id) {
+                    *totals.unified.entry((*id).into()).or_default() += value;
+                }
+            }
+            for coin in transaction.transparent_coins() {
+                *totals.transparent.entry(coin.key_id()).or_default() += coin.value();
+            }
+        }
+        for coin in self.pq_ledger.coins().values() {
+            let id = WalletUnifiedAddressId::PqTransparent(coin.key_id);
+            *totals.unified.entry(id).or_default() += coin.value.into_u64();
+        }
+        totals
+    }
+
+    /// Provides wallet events with the recipient address `filter`, or a memo that contains it. A
+    /// unified address matches in each revision.
     pub async fn messages_containing(
         &self,
         filter: Option<&str>,
@@ -604,12 +658,16 @@ impl LightWallet {
 
         match filter {
             Some(s) => {
+                let address = match decode_address(&self.chain_type, s) {
+                    Ok(Address::Unified(address)) => default_encoding(&self.chain_type, &address),
+                    _ => s.to_string(),
+                };
                 wallet_events.retain(|event| {
                     if event.memos.is_empty() {
                         return false;
                     }
 
-                    if event.recipient_address == Some(s.to_string()) {
+                    if event.recipient_address.as_ref() == Some(&address) {
                         true
                     } else {
                         for memo in &event.memos {
@@ -659,6 +717,8 @@ impl LightWallet {
         Ok(TotalSendsToAddress(by_address_number_sends))
     }
 
+    /// The total value that the wallet sent to each address of others. [`Self::received_totals`]
+    /// has the addresses of the wallet.
     pub async fn do_total_value_to_address(&self) -> Result<TotalValueToAddress, SummaryError> {
         let values_sent_to_addresses = self.wallet_events_by_to_address().await?;
         let mut by_address_total = HashMap::new();
@@ -694,7 +754,7 @@ impl LightWallet {
         let mut outputs = pool_outputs(transaction);
         // The wallet watches external keys only.
         outputs.extend(self.pq_coins_of(transaction).map(|(_, coin)| SelfOutput {
-            pool: PoolType::TRANSPARENT,
+            pool: WalletPool::PqTransparent,
             value: coin.value.into_u64(),
             external: true,
             memo: None,
@@ -754,6 +814,14 @@ impl LightWallet {
             .chain(transaction.outgoing_sapling_notes.iter())
             .collect::<Vec<_>>();
         let outgoing_coins = &transaction.outgoing_transparent_coins;
+        let pq_payments: Vec<(String, u64)> = transaction
+            .outgoing_pq_coins
+            .iter()
+            .map(|coin| {
+                let address = default_encoding(&self.chain_type, &coin.recipient.address());
+                (address, coin.value)
+            })
+            .collect();
         let mut addresses = HashSet::new();
 
         outgoing_notes.iter().try_for_each(|&note| {
@@ -774,6 +842,7 @@ impl LightWallet {
 
             Ok::<(), KeyError>(())
         })?;
+        addresses.extend(pq_payments.iter().map(|(address, _)| address.clone()));
         let mut addresses = addresses.into_iter().collect::<Vec<_>>();
         addresses.sort();
         for address in addresses {
@@ -797,6 +866,12 @@ impl LightWallet {
                 .iter()
                 .map(|&note| note.value)
                 .chain(outgoing_coins_to_address.iter().map(|&coin| coin.value))
+                .chain(
+                    pq_payments
+                        .iter()
+                        .filter(|(recipient, _)| *recipient == address)
+                        .map(|(_, value)| *value),
+                )
                 .sum();
             let memos: Vec<String> = outgoing_notes_to_address
                 .iter()
@@ -836,7 +911,7 @@ fn pool_outputs(transaction: &WalletTransaction) -> Vec<SelfOutput> {
     let mut outputs = Vec::new();
     for note in transaction.ironwood_notes() {
         outputs.push(SelfOutput::new(
-            PoolType::IRONWOOD,
+            WalletPool::Ironwood,
             note.value(),
             note.key_id().scope == external,
             note.memo(),
@@ -844,7 +919,7 @@ fn pool_outputs(transaction: &WalletTransaction) -> Vec<SelfOutput> {
     }
     for note in transaction.orchard_notes() {
         outputs.push(SelfOutput::new(
-            PoolType::ORCHARD,
+            WalletPool::Orchard,
             note.value(),
             note.key_id().scope == external,
             note.memo(),
@@ -852,7 +927,7 @@ fn pool_outputs(transaction: &WalletTransaction) -> Vec<SelfOutput> {
     }
     for note in transaction.sapling_notes() {
         outputs.push(SelfOutput::new(
-            PoolType::SAPLING,
+            WalletPool::Sapling,
             note.value(),
             note.key_id().scope == external,
             note.memo(),
@@ -860,7 +935,7 @@ fn pool_outputs(transaction: &WalletTransaction) -> Vec<SelfOutput> {
     }
     for coin in transaction.transparent_coins() {
         outputs.push(SelfOutput {
-            pool: PoolType::TRANSPARENT,
+            pool: WalletPool::Transparent,
             value: coin.value(),
             external: coin.key_id().scope() == transparent::TransparentScope::External,
             memo: None,
@@ -872,7 +947,7 @@ fn pool_outputs(transaction: &WalletTransaction) -> Vec<SelfOutput> {
 /// One output a transaction created for the wallet itself.
 #[derive(Clone, Debug, PartialEq)]
 struct SelfOutput {
-    pool: PoolType,
+    pool: WalletPool,
     value: u64,
     /// Sent to one of the wallet's own external addresses, rather than its internal change address.
     external: bool,
@@ -880,7 +955,7 @@ struct SelfOutput {
 }
 
 impl SelfOutput {
-    fn new(pool: PoolType, value: u64, external: bool, memo: &Memo) -> Self {
+    fn new(pool: WalletPool, value: u64, external: bool, memo: &Memo) -> Self {
         Self {
             pool,
             value,
@@ -901,13 +976,13 @@ enum SelfIntent {
     SendToSelf,
     /// Moved value into these pools, which it did not spend from. Outputs there are the point;
     /// whatever returned to a spent pool is change.
-    Move(Vec<PoolType>),
+    Move(Vec<WalletPool>),
 }
 
 /// Value sent to the wallet itself in one pool.
 #[derive(Debug, PartialEq)]
 struct SelfGroup {
-    pool: PoolType,
+    pool: WalletPool,
     kind: SelfSendWalletEvent,
     value: u64,
     memos: Vec<String>,
@@ -935,10 +1010,11 @@ fn intended_value(intent: &SelfIntent, outputs: &[SelfOutput]) -> u64 {
 fn group_self_outputs(intent: &SelfIntent, outputs: &[SelfOutput]) -> Vec<SelfGroup> {
     let intended = |o: &SelfOutput| intended(intent, outputs, o);
     [
-        PoolType::IRONWOOD,
-        PoolType::ORCHARD,
-        PoolType::SAPLING,
-        PoolType::TRANSPARENT,
+        WalletPool::Ironwood,
+        WalletPool::Orchard,
+        WalletPool::Sapling,
+        WalletPool::Transparent,
+        WalletPool::PqTransparent,
     ]
     .into_iter()
     .filter_map(|pool| {
@@ -969,7 +1045,7 @@ fn group_self_outputs(intent: &SelfIntent, outputs: &[SelfOutput]) -> Vec<SelfGr
 mod self_transfer_tests {
     use super::*;
 
-    fn output(pool: PoolType, value: u64, external: bool, memo: Option<&str>) -> SelfOutput {
+    fn output(pool: WalletPool, value: u64, external: bool, memo: Option<&str>) -> SelfOutput {
         SelfOutput {
             pool,
             value,
@@ -992,14 +1068,14 @@ mod self_transfer_tests {
     fn a_move_reports_the_moved_value_and_leaves_the_padding_out() {
         // 0.0102 ZEC of Orchard moved: 0.01 into Ironwood, a zero-value Orchard padding output
         let outputs = [
-            output(PoolType::IRONWOOD, 1_000_000, false, None),
-            output(PoolType::ORCHARD, 0, false, None),
+            output(WalletPool::Ironwood, 1_000_000, false, None),
+            output(WalletPool::Orchard, 0, false, None),
         ];
-        let groups = group_self_outputs(&SelfIntent::Move(vec![PoolType::IRONWOOD]), &outputs);
+        let groups = group_self_outputs(&SelfIntent::Move(vec![WalletPool::Ironwood]), &outputs);
         assert_eq!(
             groups,
             vec![SelfGroup {
-                pool: PoolType::IRONWOOD,
+                pool: WalletPool::Ironwood,
                 kind: SelfSendWalletEvent::PoolMove,
                 value: 1_000_000,
                 memos: vec![],
@@ -1010,8 +1086,8 @@ mod self_transfer_tests {
     #[test]
     fn a_send_to_self_reports_its_value_not_zero() {
         let outputs = [
-            output(PoolType::IRONWOOD, 17_000, true, None),
-            output(PoolType::IRONWOOD, 210_000, false, None),
+            output(WalletPool::Ironwood, 17_000, true, None),
+            output(WalletPool::Ironwood, 210_000, false, None),
         ];
         let groups = group_self_outputs(&SelfIntent::SendToSelf, &outputs);
         assert_eq!(groups.len(), 1);
@@ -1022,8 +1098,8 @@ mod self_transfer_tests {
     #[test]
     fn a_send_to_self_is_worth_what_it_sent_to_itself() {
         let outputs = [
-            output(PoolType::SAPLING, 30_000, true, None),
-            output(PoolType::SAPLING, 210_000, false, None),
+            output(WalletPool::Sapling, 30_000, true, None),
+            output(WalletPool::Sapling, 210_000, false, None),
         ];
         assert_eq!(intended_value(&SelfIntent::SendToSelf, &outputs), 30_000);
         // The wallet events agree with the amount.
@@ -1033,7 +1109,7 @@ mod self_transfer_tests {
 
     #[test]
     fn consolidating_into_change_counts_the_change() {
-        let outputs = [output(PoolType::SAPLING, 90_000, false, None)];
+        let outputs = [output(WalletPool::Sapling, 90_000, false, None)];
         let groups = group_self_outputs(&SelfIntent::SendToSelf, &outputs);
         assert_eq!(groups[0].value, 90_000);
     }
@@ -1043,25 +1119,25 @@ mod self_transfer_tests {
         // pay someone, plus 17k to the wallet's own Sapling address with a memo and 17k to its
         // own transparent address; the change carries no memo
         let outputs = [
-            output(PoolType::SAPLING, 17_000, true, Some("to self")),
-            output(PoolType::TRANSPARENT, 17_000, true, None),
-            output(PoolType::IRONWOOD, 150_000, false, None),
+            output(WalletPool::Sapling, 17_000, true, Some("to self")),
+            output(WalletPool::Transparent, 17_000, true, None),
+            output(WalletPool::Ironwood, 150_000, false, None),
         ];
         let groups = group_self_outputs(&SelfIntent::Payment, &outputs);
-        let summary: Vec<(PoolType, SelfSendWalletEvent, u64)> =
+        let summary: Vec<(WalletPool, SelfSendWalletEvent, u64)> =
             groups.iter().map(|g| (g.pool, g.kind, g.value)).collect();
         assert_eq!(
             summary,
             vec![
-                (PoolType::SAPLING, SelfSendWalletEvent::MemoToSelf, 17_000),
-                (PoolType::TRANSPARENT, SelfSendWalletEvent::Basic, 17_000),
+                (WalletPool::Sapling, SelfSendWalletEvent::MemoToSelf, 17_000),
+                (WalletPool::Transparent, SelfSendWalletEvent::Basic, 17_000),
             ]
         );
     }
 
     #[test]
     fn a_memo_on_change_brings_its_value() {
-        let outputs = [output(PoolType::IRONWOOD, 150_000, false, Some("note"))];
+        let outputs = [output(WalletPool::Ironwood, 150_000, false, Some("note"))];
         let groups = group_self_outputs(&SelfIntent::Payment, &outputs);
         assert_eq!(groups[0].value, 150_000);
         assert_eq!(groups[0].memos, vec!["note".to_string()]);

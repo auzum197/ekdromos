@@ -258,9 +258,6 @@ mod tests {
             account_id,
             address_index: u32::try_from(diversifier_index).unwrap(),
         };
-        assert_eq!(
-            wallet.unified_addresses()[&address_id].sapling(),
-            Some(&addr)
-        );
+        assert_eq!(wallet.unified_addresses[&address_id].sapling(), Some(&addr));
     }
 }

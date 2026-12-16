@@ -18,7 +18,7 @@ const STEPS: [WizardStep; 5] = [
 ];
 
 /// A text field: a prompt marker, the value, and a block cursor.
-fn field(t: &Theme, value: &str, masked: bool) -> Line<'static> {
+pub(super) fn field(t: &Theme, value: &str, masked: bool) -> Line<'static> {
     let shown = if masked {
         "•".repeat(value.chars().count())
     } else {
@@ -43,7 +43,7 @@ fn hint(t: &Theme, pairs: &[(&'static str, &'static str)]) -> Line<'static> {
     Line::from(spans)
 }
 
-fn error(t: &Theme, message: &str) -> Line<'static> {
+pub(super) fn error(t: &Theme, message: &str) -> Line<'static> {
     Line::styled(message.to_string(), t.negative.add_modifier(Modifier::BOLD))
 }
 

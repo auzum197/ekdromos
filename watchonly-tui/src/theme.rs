@@ -399,7 +399,7 @@ pub struct Theme {
     /// The large balance digits, one colour per pixel row from the top of a digit to its
     /// baseline.
     pub balance: [Color; 7],
-    pools: [Style; 4],
+    pools: [Style; 5],
     /// Dark modules in `fg`, light modules and the quiet zone in `bg`. Derived from the theme's
     /// own tones, so the code matches the screen while still scanning. `None` leaves QR codes
     /// in the terminal's default colours.
@@ -422,6 +422,7 @@ impl Theme {
             Pool::Ironwood => 1,
             Pool::Sapling => 2,
             Pool::Transparent => 3,
+            Pool::PqTransparent => 4,
         }]
     }
 
@@ -448,7 +449,13 @@ impl Theme {
             cursor: Style::new().bg(c(p.accent)).fg(c(p.bg)),
             // warm at the top, settling into the accent at the baseline
             balance: std::array::from_fn(|row| c(mix(p.warning, p.accent, row as f64 / 6.0))),
-            pools: [fg(p.orchard), fg(p.ironwood), fg(p.sapling), fg(p.fg)],
+            pools: [
+                fg(p.orchard),
+                fg(p.ironwood),
+                fg(p.sapling),
+                fg(p.fg),
+                fg(p.positive),
+            ],
             qr: Some(qr_style(&p, depth)),
         }
     }
@@ -475,6 +482,7 @@ impl Theme {
                 fg(Color::Cyan),
                 fg(Color::LightRed),
                 Style::new(),
+                fg(Color::Green),
             ],
             // the terminal's own black and bright white, whatever its palette makes of them
             qr: Some(Style::new().fg(Color::Black).bg(Color::White)),
@@ -498,7 +506,7 @@ impl Theme {
             info: Style::new(),
             cursor: Style::new().add_modifier(Modifier::REVERSED),
             balance: [Color::Reset; 7],
-            pools: [Style::new(); 4],
+            pools: [Style::new(); 5],
             qr: None,
         }
     }

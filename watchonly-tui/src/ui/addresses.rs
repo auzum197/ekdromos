@@ -20,14 +20,19 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
         let (kind, kind_style) = match a.kind {
             AddressKind::Unified { .. } => ("unified", t.accent),
             AddressKind::Transparent { .. } => ("transparent", t.pool(Pool::Transparent)),
+            AddressKind::PqTransparent { .. } => ("post-quantum", t.pool(Pool::PqTransparent)),
         };
         Row::new(vec![
             Cell::from(Span::styled(kind, kind_style)),
             Cell::from(receivers(a, t)),
-            Cell::from(Span::styled(
-                format::truncate_middle(&a.address, addr_width),
-                t.info,
-            )),
+            Cell::from(if state.needs_agreement(a) {
+                Span::styled("hidden, press Enter", t.muted)
+            } else {
+                Span::styled(
+                    format::truncate_middle(state.address_form(a), addr_width),
+                    t.info,
+                )
+            }),
             Cell::from(if a.received > 0 {
                 Span::styled(format::zec(a.received), t.positive)
             } else {
@@ -59,7 +64,7 @@ fn receivers(a: &AddressRow, t: &Theme) -> Line<'static> {
         transparent,
     } = a.kind
     else {
-        // the type column already says transparent; there is nothing more to say
+        // the type column already names the only receiver
         return Line::default();
     };
     let pools = [
@@ -79,7 +84,7 @@ fn receivers(a: &AddressRow, t: &Theme) -> Line<'static> {
 
 pub fn draw_qr(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
     match state.selected_address() {
-        Some(a) => super::receive::draw_address(frame, inset(area), t, a, state.ascii_qr),
+        Some(a) => super::receive::draw_if_agreed(frame, area, state, t, a),
         None => note(frame, area, "No address selected.", t),
     }
 }

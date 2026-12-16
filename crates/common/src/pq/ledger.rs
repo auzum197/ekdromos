@@ -1,7 +1,7 @@
 //! The post-quantum transparent coins of a wallet.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io::{self, Read, Write},
 };
 
@@ -12,18 +12,26 @@ use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
 use zcash_transparent::pq::ParameterSet;
 use zip32::AccountId;
 
-use super::{PqReceiver, SETTLEMENT_DEPTH, window_end};
+use super::PqReceiver;
 use crate::{
     serialization::{ReadableWriteable, collect_unique, invalid_data},
     wallet::OutputId,
 };
 
 /// The key that a coin pays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PqKeyId {
     /// Account of the key.
     pub account_id: AccountId,
     /// Index of the external key in the account.
+    pub key_index: u32,
+}
+
+/// An imported list has a different receiver at a key index that the wallet watches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the viewing key has a different receiver at key index {key_index}")]
+pub struct ChangedReceiver {
+    /// The first key index that is different.
     pub key_index: u32,
 }
 
@@ -87,54 +95,38 @@ impl PqLedger {
         self.scanned
     }
 
-    /// The end of the key index window of `account_id`, from the payments that are settled at
-    /// the last scanned block.
-    #[must_use]
-    pub fn window_end(&self, account_id: AccountId) -> u32 {
-        let Some(scanned) = self.scanned else {
-            return window_end(&BTreeSet::new());
-        };
-        let settled = self
-            .coins
-            .values()
-            .filter(|coin| coin.key_id.account_id == account_id)
-            .filter(|coin| scanned.height + 1 >= coin.height + SETTLEMENT_DEPTH)
-            .map(|coin| coin.key_id.key_index)
-            .collect();
-        window_end(&settled)
-    }
-
-    /// Watches more receivers of `account_id`, at the key indices after the present ones.
-    ///
-    /// A wallet gives out such a receiver only after the first payment to the previous one, so
-    /// the ledger is rewound to that payment.
-    pub fn extend_receivers(&mut self, account_id: AccountId, receivers: Vec<PqReceiver>) {
-        if receivers.is_empty() {
-            return;
-        }
-        let watched = self.receivers.entry(account_id).or_default();
-        let last_index = watched.len().checked_sub(1);
-        watched.extend(receivers);
-
-        let first_payment = self
-            .coins
-            .values()
-            .filter(|coin| coin.key_id.account_id == account_id)
-            .filter(|coin| Some(coin.key_id.key_index as usize) == last_index)
-            .map(|coin| coin.height)
-            .min();
-        match first_payment {
-            Some(height) => self.rewind(height - 1),
-            None => self.clear(),
-        }
-    }
-
     /// Replaces the receivers of `account_id`. The ledger is cleared if they are different.
     pub fn set_receivers(&mut self, account_id: AccountId, receivers: Vec<PqReceiver>) {
         if self.receivers.get(&account_id) != Some(&receivers) {
             self.receivers.insert(account_id, receivers);
             self.clear();
         }
+    }
+
+    /// Adds the receivers at the key indices after the present ones of `account_id`. The ledger is
+    /// cleared if there are any, because they can have earlier payments.
+    ///
+    /// `receivers` is the full list from key index 0 (ZIP 273, "Append-only re-exports"). A list
+    /// that is a prefix of the present one changes nothing.
+    pub fn import_receivers(
+        &mut self,
+        account_id: AccountId,
+        receivers: Vec<PqReceiver>,
+    ) -> Result<(), ChangedReceiver> {
+        let watched = self
+            .receivers
+            .get(&account_id)
+            .map_or(&[][..], Vec::as_slice);
+        if let Some(key_index) = (0..)
+            .zip(watched.iter().zip(&receivers))
+            .find_map(|(key_index, (known, imported))| (known != imported).then_some(key_index))
+        {
+            return Err(ChangedReceiver { key_index });
+        }
+        if receivers.len() > watched.len() {
+            self.set_receivers(account_id, receivers);
+        }
+        Ok(())
     }
 
     /// Records an output that pays `key_id`.
@@ -426,17 +418,28 @@ mod tests {
     }
 
     #[test]
-    fn window_moves_at_100_confirmations() {
-        assert_eq!(ledger(148).window_end(AccountId::ZERO), 1);
-        assert_eq!(ledger(149).window_end(AccountId::ZERO), 2);
-    }
+    fn import_only_appends_receivers() {
+        let account_id = AccountId::ZERO;
+        let mut ledger = ledger(70);
+        let present = ledger.clone();
+        assert_eq!(
+            ledger.import_receivers(account_id, vec![receiver(2), receiver(1)]),
+            Err(ChangedReceiver { key_index: 0 })
+        );
+        ledger
+            .import_receivers(account_id, vec![receiver(1)])
+            .unwrap();
+        assert_eq!(ledger, present);
 
-    #[test]
-    fn second_receiver_is_scanned_from_the_first_payment() {
-        let mut ledger = ledger(149);
-        ledger.extend_receivers(AccountId::ZERO, vec![receiver(2)]);
-        assert_eq!(ledger.receivers[&AccountId::ZERO].len(), 2);
-        assert_eq!(ledger.scanned().unwrap().height, PAID - 1);
+        let longer = vec![receiver(1), receiver(2)];
+        ledger.import_receivers(account_id, longer.clone()).unwrap();
+        assert_eq!(ledger.receivers[&account_id], longer);
+        assert_eq!(ledger.scanned(), None);
+
+        ledger
+            .import_receivers(account_id, vec![receiver(1)])
+            .unwrap();
+        assert_eq!(ledger.receivers[&account_id], longer);
     }
 
     #[test]

@@ -256,10 +256,10 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
 
     let wallet = LightWallet::from_file(file).unwrap();
     assert_eq!(
-        wallet.unified_addresses().keys().collect::<Vec<_>>(),
+        wallet.unified_addresses.keys().collect::<Vec<_>>(),
         [&id(with_sapling)]
     );
-    let address = &wallet.unified_addresses()[&id(with_sapling)];
+    let address = &wallet.unified_addresses[&id(with_sapling)];
     assert!(address.has_orchard());
     assert!(address.has_sapling());
 }

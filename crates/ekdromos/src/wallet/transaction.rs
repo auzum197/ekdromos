@@ -1,5 +1,4 @@
 use zcash_primitives::transaction::{TxId, v7::BundleType};
-use zcash_protocol::PoolType;
 use zcash_protocol::value::Zatoshis;
 
 use pepper_sync::wallet::{
@@ -9,7 +8,7 @@ use pepper_sync::wallet::{
 
 use super::LightWallet;
 use super::error::{FeeError, SpendError};
-use super::summary::data::{SendType, TransactionKind};
+use super::summary::data::{SendType, TransactionKind, WalletPool};
 use crate::wallet::error::WalletError;
 
 impl LightWallet {
@@ -202,32 +201,34 @@ impl LightWallet {
     pub(crate) fn source_pools(
         &self,
         transaction: &WalletTransaction,
-    ) -> Result<Vec<PoolType>, SpendError> {
+    ) -> Result<Vec<WalletPool>, SpendError> {
         let mut pools = Vec::new();
         if !self
             .find_spends::<TransparentCoin>(transaction, false)?
             .is_empty()
-            || self.spends_pq_coins(transaction.txid())
         {
-            pools.push(PoolType::TRANSPARENT);
+            pools.push(WalletPool::Transparent);
+        }
+        if self.spends_pq_coins(transaction.txid()) {
+            pools.push(WalletPool::PqTransparent);
         }
         if !self
             .find_spends::<SaplingNote>(transaction, false)?
             .is_empty()
         {
-            pools.push(PoolType::SAPLING);
+            pools.push(WalletPool::Sapling);
         }
         if !self
             .find_spends::<OrchardNote>(transaction, false)?
             .is_empty()
         {
-            pools.push(PoolType::ORCHARD);
+            pools.push(WalletPool::Orchard);
         }
         if !self
             .find_spends::<IronwoodNote>(transaction, false)?
             .is_empty()
         {
-            pools.push(PoolType::IRONWOOD);
+            pools.push(WalletPool::Ironwood);
         }
         Ok(pools)
     }
@@ -236,23 +237,26 @@ impl LightWallet {
     pub(crate) fn pools_moved_into(
         &self,
         transaction: &WalletTransaction,
-    ) -> Result<Vec<(PoolType, u64)>, SpendError> {
+    ) -> Result<Vec<(WalletPool, u64)>, SpendError> {
         let received = [
             (
-                PoolType::TRANSPARENT,
-                transaction.total_output_value::<TransparentCoin>()
-                    + self.pq_value_received(transaction),
+                WalletPool::Transparent,
+                transaction.total_output_value::<TransparentCoin>(),
             ),
             (
-                PoolType::SAPLING,
+                WalletPool::PqTransparent,
+                self.pq_value_received(transaction),
+            ),
+            (
+                WalletPool::Sapling,
                 transaction.total_output_value::<SaplingNote>(),
             ),
             (
-                PoolType::ORCHARD,
+                WalletPool::Orchard,
                 transaction.total_output_value::<OrchardNote>(),
             ),
             (
-                PoolType::IRONWOOD,
+                WalletPool::Ironwood,
                 transaction.total_output_value::<IronwoodNote>(),
             ),
         ];
@@ -266,9 +270,9 @@ impl LightWallet {
 /// The pools that received value without being spent from. A zero-value output is padding and
 /// moves nothing, so it does not count.
 pub(crate) fn pools_gaining_value(
-    sources: &[PoolType],
-    received: &[(PoolType, u64)],
-) -> Vec<(PoolType, u64)> {
+    sources: &[WalletPool],
+    received: &[(WalletPool, u64)],
+) -> Vec<(WalletPool, u64)> {
     received
         .iter()
         .copied()
@@ -279,32 +283,44 @@ pub(crate) fn pools_gaining_value(
 #[cfg(test)]
 mod pool_tests {
     use super::pools_gaining_value;
-    use zcash_protocol::PoolType;
+    use crate::wallet::summary::data::WalletPool;
 
     #[test]
     fn orchard_into_ironwood_is_a_move_and_the_zero_padding_is_not() {
         // the shape of a real mainnet transaction: 0.0102 ZEC of Orchard spent, 0.01 ZEC to
         // the wallet's own Ironwood address, and a zero-value Orchard output as padding
-        let received = [(PoolType::ORCHARD, 0), (PoolType::IRONWOOD, 1_000_000)];
+        let received = [(WalletPool::Orchard, 0), (WalletPool::Ironwood, 1_000_000)];
         assert_eq!(
-            pools_gaining_value(&[PoolType::ORCHARD], &received),
-            vec![(PoolType::IRONWOOD, 1_000_000)]
+            pools_gaining_value(&[WalletPool::Orchard], &received),
+            vec![(WalletPool::Ironwood, 1_000_000)]
         );
     }
 
     #[test]
     fn staying_in_the_spent_pool_moves_nothing() {
-        let received = [(PoolType::IRONWOOD, 500), (PoolType::SAPLING, 0)];
-        assert!(pools_gaining_value(&[PoolType::IRONWOOD], &received).is_empty());
+        let received = [(WalletPool::Ironwood, 500), (WalletPool::Sapling, 0)];
+        assert!(pools_gaining_value(&[WalletPool::Ironwood], &received).is_empty());
     }
 
     #[test]
     fn change_back_to_a_spent_pool_is_not_a_move() {
         // partial move: sapling spent, some lands in Ironwood, the rest returns to Sapling
-        let received = [(PoolType::SAPLING, 600), (PoolType::IRONWOOD, 400)];
+        let received = [(WalletPool::Sapling, 600), (WalletPool::Ironwood, 400)];
         assert_eq!(
-            pools_gaining_value(&[PoolType::SAPLING], &received),
-            vec![(PoolType::IRONWOOD, 400)]
+            pools_gaining_value(&[WalletPool::Sapling], &received),
+            vec![(WalletPool::Ironwood, 400)]
+        );
+    }
+
+    #[test]
+    fn transparent_into_post_quantum_is_a_move() {
+        let received = [
+            (WalletPool::Transparent, 600),
+            (WalletPool::PqTransparent, 400),
+        ];
+        assert_eq!(
+            pools_gaining_value(&[WalletPool::Transparent], &received),
+            vec![(WalletPool::PqTransparent, 400)]
         );
     }
 }

@@ -41,7 +41,6 @@ async fn drive(
 }
 
 #[tokio::test]
-#[ignore = "AddressRow::received comes from do_total_value_to_address, which counts sends only"]
 async fn watch_only_wallet_sees_a_payment_through_the_backend() {
     // a seeded recipient whose viewing key the watch-only wallet imports
     let mut net = MockNet::launch().await;
@@ -142,7 +141,7 @@ async fn watch_only_wallet_sees_a_payment_through_the_backend() {
         state
             .addresses
             .iter()
-            .any(|a| a.address == address && a.received == PAYMENT),
+            .any(|a| a.revision_0.as_ref() == Some(&address) && a.received == PAYMENT),
         "the paid address shows what it received"
     );
     assert!(

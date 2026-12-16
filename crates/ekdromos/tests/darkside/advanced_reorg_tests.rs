@@ -385,7 +385,13 @@ async fn reorg_expires_outgoing_tx_height() {
         .find_map(|v| match v.kind {
             WalletEventKind::Sent(SentWalletEvent::Send) => {
                 if let Some(addr) = v.recipient_address.as_ref() {
-                    if addr == recipient_string && v.value == 100_000 {
+                    if *addr
+                        == ekdromos::testutils::history_form(
+                            light_client.chain_type(),
+                            recipient_string,
+                        )
+                        && v.value == 100_000
+                    {
                         Some(v.blockheight)
                     } else {
                         None
@@ -538,7 +544,13 @@ async fn reorg_changes_outgoing_tx_index() {
             .find_map(|v| match v.kind {
                 WalletEventKind::Sent(SentWalletEvent::Send) => {
                     if let Some(addr) = v.recipient_address.as_ref() {
-                        if addr == recipient_string && v.value == 100_000 {
+                        if *addr
+                            == ekdromos::testutils::history_form(
+                                light_client.chain_type(),
+                                recipient_string,
+                            )
+                            && v.value == 100_000
+                        {
                             Some(v.blockheight)
                         } else {
                             None

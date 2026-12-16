@@ -13,11 +13,13 @@ use ekdromos::lightclient::store::FileStore;
 use ekdromos::lightclient::{Encryption, LightClient, Unlock};
 use ekdromos::wallet::WalletSettings;
 use ekdromos::wallet::encryption::{Argon2Params, EncryptionConfig};
-use ekdromos::wallet::keys::unified::ReceiverSelection;
+use ekdromos::wallet::keys::unified::{
+    ReceiverSelection, Revision, WalletUnifiedAddressId, default_encoding, encode_unified_address,
+};
 use ekdromos::wallet::output::SpendStatus;
 use ekdromos::wallet::summary::data::{
     SelfSendWalletEvent, SendType, SentWalletEvent, TransactionKind, TransactionSummary,
-    WalletEvent, WalletEventKind,
+    WalletEvent, WalletEventKind, WalletPool,
 };
 use pepper_sync::{
     events::{SequencedSyncEvent, SyncEvent},
@@ -26,7 +28,6 @@ use pepper_sync::{
 };
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
-use zcash_protocol::{PoolType, ShieldedPool};
 
 use crate::app::{
     Action, AddressKind, AddressRow, Balance, ChainRange, Command, InputRow, Network, OpenSpec,
@@ -239,6 +240,22 @@ impl Backend {
                             self.refresh().await;
                         }
                         Err(e) => self.send(Action::Notice(format!("cannot derive address: {e}"))),
+                    }
+                }
+            }
+            Command::ImportPqViewingKey(viewing_key) => {
+                if let Some(lc) = self.lc.as_mut() {
+                    match lc
+                        .import_pq_viewing_key(zip32::AccountId::ZERO, &viewing_key)
+                        .await
+                    {
+                        Ok(()) => {
+                            self.send(Action::Notice(
+                                "key imported, the next sync finds its payments".into(),
+                            ));
+                            self.refresh().await;
+                        }
+                        Err(e) => self.send(Action::Notice(format!("cannot import key: {e}"))),
                     }
                 }
             }
@@ -625,6 +642,7 @@ async fn load(lc: &LightClient) -> Result<WalletData, String> {
     fn zats<Z: Into<u64>>(z: Option<Z>) -> u64 {
         z.map_or(0, Into::into)
     }
+    let pq_balance = lc.pq_balance(account).await.map_err(|e| e.to_string())?;
     let balance = Balance {
         orchard: PoolBalance {
             confirmed: zats(balance.confirmed_orchard_balance),
@@ -642,6 +660,10 @@ async fn load(lc: &LightClient) -> Result<WalletData, String> {
             confirmed: zats(balance.confirmed_transparent_balance),
             pending: zats(balance.unconfirmed_transparent_balance),
         },
+        pq_transparent: PoolBalance {
+            confirmed: zats(pq_balance.map(|balance| balance.unspent)),
+            pending: 0,
+        },
     };
 
     let summaries = lc
@@ -657,30 +679,43 @@ async fn load(lc: &LightClient) -> Result<WalletData, String> {
             .or_default()
             .push(wallet_event_row(event));
     }
+    let chain_type = lc.chain_type();
     let mut index = output_index(lc).await;
     let mut txs: Vec<TxRow> = summaries
         .iter()
-        .map(|s| tx_row(s, &mut by_txid, &mut index))
+        .map(|s| tx_row(chain_type, s, &mut by_txid, &mut index))
         .collect();
     txs.sort_by(|a, b| b.height.cmp(&a.height).then(b.datetime.cmp(&a.datetime)));
 
-    let received = lc
-        .do_total_value_to_address()
-        .await
-        .map(|t| t.0)
-        .unwrap_or_default();
+    let received = lc.received_totals().await;
     let mut addresses = Vec::new();
     for (id, unified_address) in lc.unified_addresses().await {
-        let address = unified_address.encode(&lc.chain_type());
+        let address = default_encoding(&chain_type, &unified_address);
+        let revision_0 = encode_unified_address(&chain_type, &unified_address, Revision::R0).ok();
+        let total = received.unified.get(&id).copied();
+        let (kind, index) = match id {
+            WalletUnifiedAddressId::Shielded(id) => (
+                AddressKind::Unified {
+                    orchard: unified_address.has_orchard(),
+                    sapling: unified_address.has_sapling(),
+                    transparent: unified_address.has_transparent(),
+                },
+                id.address_index,
+            ),
+            WalletUnifiedAddressId::PqTransparent(id) => (
+                AddressKind::PqTransparent {
+                    used: total.is_some(),
+                    scanned: pq_balance.is_some_and(|b| b.scanned_height.is_some()),
+                },
+                id.key_index,
+            ),
+        };
         addresses.push(AddressRow {
-            kind: AddressKind::Unified {
-                orchard: unified_address.has_orchard(),
-                sapling: unified_address.has_sapling(),
-                transparent: unified_address.has_transparent(),
-            },
-            index: id.address_index,
-            received: received.get(&address).copied().unwrap_or(0),
+            kind,
+            index,
             address,
+            revision_0,
+            received: total.unwrap_or(0),
         });
     }
     // change and refund addresses are the wallet's own plumbing; only receiving addresses
@@ -696,8 +731,9 @@ async fn load(lc: &LightClient) -> Result<WalletData, String> {
                 scope: id.scope().to_string(),
             },
             index: id.address_index().index(),
-            received: received.get(&address).copied().unwrap_or(0),
+            received: received.transparent.get(&id).copied().unwrap_or(0),
             address,
+            revision_0: None,
         });
     }
 
@@ -766,6 +802,24 @@ async fn output_index(lc: &LightClient) -> OutputIndex {
             });
         }
     }
+    for coin in wallet.pq_coin_summaries(true) {
+        let source_txid = coin.txid.to_string();
+        // The wallet watches external post-quantum keys only.
+        index.scopes.insert(
+            (source_txid.clone(), Pool::PqTransparent, coin.output_index),
+            TransparentScope::External.to_string(),
+        );
+        if let Some((spender, pending)) = spend_target(&coin.spend_status) {
+            index.spent_by.entry(spender).or_default().push(InputRow {
+                pool: Pool::PqTransparent,
+                value: coin.value,
+                source_txid,
+                output_index: coin.output_index,
+                memo: None,
+                pending,
+            });
+        }
+    }
     index
 }
 
@@ -789,6 +843,7 @@ fn spend_state(status: &SpendStatus) -> SpendState {
 }
 
 fn tx_row(
+    chain_type: ChainType,
     s: &TransactionSummary,
     events: &mut std::collections::HashMap<String, Vec<WalletEventRow>>,
     index: &mut OutputIndex,
@@ -833,16 +888,28 @@ fn tx_row(
             });
         }
     }
-    for c in &s.transparent_coins {
+    let coins = s
+        .transparent_coins
+        .iter()
+        .map(|c| (Pool::Transparent, c.value, c.output_index, &c.spend_summary));
+    let pq_coins = s.pq_coins.iter().map(|c| {
+        (
+            Pool::PqTransparent,
+            c.value,
+            c.output_index,
+            &c.spend_status,
+        )
+    });
+    for (pool, value, output_index, spend_status) in coins.chain(pq_coins) {
         received.push(OutputRow {
-            pool: Pool::Transparent,
+            pool,
             role: OutputRole::Received,
-            value: c.value,
-            index: c.output_index,
+            value,
+            index: output_index,
             address: None,
             memo: None,
-            spend: spend_state(&c.spend_summary),
-            scope: scope_of(Pool::Transparent, c.output_index),
+            spend: spend_state(spend_status),
+            scope: scope_of(pool, output_index),
         });
     }
 
@@ -870,13 +937,21 @@ fn tx_row(
             });
         }
     }
-    for c in &s.outgoing_transparent_coins {
+    let coins = s.outgoing_transparent_coins.iter().map(|c| {
+        let address = c.recipient.clone();
+        (Pool::Transparent, c.value, c.output_index, address)
+    });
+    let pq_coins = s.outgoing_pq_coins.iter().map(|c| {
+        let address = default_encoding(&chain_type, &c.recipient.address());
+        (Pool::PqTransparent, c.value, c.output_index, address)
+    });
+    for (pool, value, output_index, address) in coins.chain(pq_coins) {
         outgoing.push(OutputRow {
-            pool: Pool::Transparent,
+            pool,
             role: OutputRole::Sent,
-            value: c.value,
-            index: c.output_index,
-            address: Some(c.recipient.clone()),
+            value,
+            index: output_index,
+            address: Some(address),
             memo: None,
             spend: SpendState::Unspent,
             scope: None,
@@ -907,12 +982,13 @@ fn tx_row(
     }
 }
 
-fn pool_of(pool: PoolType) -> Pool {
+fn pool_of(pool: WalletPool) -> Pool {
     match pool {
-        PoolType::Transparent => Pool::Transparent,
-        PoolType::Shielded(ShieldedPool::Sapling) => Pool::Sapling,
-        PoolType::Shielded(ShieldedPool::Orchard) => Pool::Orchard,
-        PoolType::Shielded(ShieldedPool::Ironwood) => Pool::Ironwood,
+        WalletPool::Transparent => Pool::Transparent,
+        WalletPool::PqTransparent => Pool::PqTransparent,
+        WalletPool::Sapling => Pool::Sapling,
+        WalletPool::Orchard => Pool::Orchard,
+        WalletPool::Ironwood => Pool::Ironwood,
     }
 }
 

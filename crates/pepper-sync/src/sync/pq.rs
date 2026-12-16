@@ -1,9 +1,8 @@
 //! Scan of the post-quantum transparent coins of the wallet.
 //!
-//! The scan tasks run out of height order, but the receivers to watch depend on payments below
-//! (ZIP 333), and a spend follows its coin. This scan reads the blocks in height order and has
-//! its own progress in the [`PqLedger`]. It matches receivers locally, so the source gets no
-//! receiver.
+//! The scan tasks run out of height order, but a spend follows its coin. This scan reads the
+//! blocks in height order and has its own progress in the [`PqLedger`]. It matches receivers
+//! locally, so the source gets no receiver.
 
 use std::{cmp, collections::HashMap};
 

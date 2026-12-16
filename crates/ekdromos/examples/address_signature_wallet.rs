@@ -21,11 +21,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         None,
     )?;
-    let unified = wallet
-        .unified_addresses()
-        .values()
-        .next()
-        .ok_or("no address")?;
+    let unified_addresses = wallet.unified_addresses();
+    let unified = unified_addresses.values().next().ok_or("no address")?;
     let address = unified.orchard().ok_or("no Orchard receiver")?;
     let message = b"I control this address";
 

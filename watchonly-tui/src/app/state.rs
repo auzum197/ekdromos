@@ -112,6 +112,11 @@ pub enum Overlay {
     },
     RescanConfirm,
     AddressQr,
+    /// The field for a post-quantum viewing key.
+    PqKeyImport {
+        input: String,
+        error: Option<String>,
+    },
     /// The theme list. The highlighted theme is live in `State::theme`; `original` is what Esc
     /// restores.
     ThemePicker {
@@ -124,6 +129,17 @@ pub enum Overlay {
 pub enum ReceiveKind {
     Unified,
     Transparent,
+    PqTransparent,
+}
+
+impl ReceiveKind {
+    pub fn next(self) -> Self {
+        match self {
+            ReceiveKind::Unified => ReceiveKind::Transparent,
+            ReceiveKind::Transparent => ReceiveKind::PqTransparent,
+            ReceiveKind::PqTransparent => ReceiveKind::Unified,
+        }
+    }
 }
 
 /// First-run wizard step order. The network is not a step: the key's prefix names it.
@@ -215,6 +231,7 @@ pub struct Balance {
     pub ironwood: PoolBalance,
     pub sapling: PoolBalance,
     pub transparent: PoolBalance,
+    pub pq_transparent: PoolBalance,
 }
 
 impl Balance {
@@ -227,12 +244,13 @@ impl Balance {
     }
 
     /// Every pool with its balance, in display order.
-    pub fn pools(&self) -> [(Pool, PoolBalance); 4] {
+    pub fn pools(&self) -> [(Pool, PoolBalance); 5] {
         [
             (Pool::Orchard, self.orchard),
             (Pool::Ironwood, self.ironwood),
             (Pool::Sapling, self.sapling),
             (Pool::Transparent, self.transparent),
+            (Pool::PqTransparent, self.pq_transparent),
         ]
     }
 }
@@ -266,6 +284,7 @@ impl TxKind {
             TxKind::Moved(Pool::Ironwood) => "moved to ironwood",
             TxKind::Moved(Pool::Sapling) => "moved to sapling",
             TxKind::Moved(Pool::Transparent) => "moved to transparent",
+            TxKind::Moved(Pool::PqTransparent) => "moved to pq transparent",
         }
     }
 }
@@ -276,6 +295,8 @@ pub enum Pool {
     Ironwood,
     Sapling,
     Transparent,
+    /// Post-quantum transparent funds.
+    PqTransparent,
 }
 
 impl Pool {
@@ -285,6 +306,7 @@ impl Pool {
             Pool::Ironwood => "ironwood",
             Pool::Sapling => "sapling",
             Pool::Transparent => "transparent",
+            Pool::PqTransparent => "pq transparent",
         }
     }
 }
@@ -405,11 +427,22 @@ pub enum AddressKind {
     Transparent {
         scope: String,
     },
+    /// A `tu` address for post-quantum transparent funds.
+    PqTransparent {
+        /// The address has a payment.
+        used: bool,
+        /// The wallet scanned blocks for payments to the address.
+        scanned: bool,
+    },
 }
 
 impl AddressKind {
-    pub fn is_unified(&self) -> bool {
-        matches!(self, AddressKind::Unified { .. })
+    pub fn receive_kind(&self) -> ReceiveKind {
+        match self {
+            AddressKind::Unified { .. } => ReceiveKind::Unified,
+            AddressKind::Transparent { .. } => ReceiveKind::Transparent,
+            AddressKind::PqTransparent { .. } => ReceiveKind::PqTransparent,
+        }
     }
 
     pub fn describe(&self) -> String {
@@ -432,6 +465,7 @@ impl AddressKind {
                 parts.join("+")
             }
             AddressKind::Transparent { scope } => scope.to_lowercase(),
+            AddressKind::PqTransparent { .. } => Pool::PqTransparent.name().to_string(),
         }
     }
 }
@@ -441,6 +475,8 @@ pub struct AddressRow {
     pub kind: AddressKind,
     pub index: u32,
     pub address: String,
+    /// The `u1` form of a unified address, for a sender that cannot read `address`.
+    pub revision_0: Option<String>,
     pub received: u64,
 }
 
@@ -779,6 +815,10 @@ pub struct State {
     pub tx_selected: usize,
     pub addr_selected: usize,
     pub receive_kind: ReceiveKind,
+    /// The user agreed in this session to show post-quantum addresses.
+    pub pq_linking_agreed: bool,
+    /// Show the `u1` form of the unified addresses.
+    pub show_revision_0: bool,
     pub detail_scroll: u16,
     pub sync: SyncView,
     /// The Sync screen shows the chain as a map instead of a single strip.
@@ -813,6 +853,8 @@ impl State {
             tx_selected: 0,
             addr_selected: 0,
             receive_kind: ReceiveKind::Unified,
+            pq_linking_agreed: false,
+            show_revision_0: false,
             detail_scroll: 0,
             sync: SyncView::new(),
             sync_map: false,
@@ -839,20 +881,37 @@ impl State {
         self.addresses.get(self.addr_selected)
     }
 
-    /// The address the Receive screen shows: the newest of the chosen kind.
+    /// The address the Receive screen shows: the newest of the chosen kind, or the only
+    /// post-quantum one that a wallet may give out.
     pub fn receive_address(&self) -> Option<&AddressRow> {
+        let mut of_kind = self
+            .addresses
+            .iter()
+            .filter(|a| a.kind.receive_kind() == self.receive_kind)
+            .filter(|a| match &a.kind {
+                AddressKind::Transparent { scope } => scope.eq_ignore_ascii_case("external"),
+                _ => true,
+            });
         match self.receive_kind {
-            ReceiveKind::Unified => self
-                .addresses
-                .iter()
-                .filter(|a| a.kind.is_unified())
-                .max_by_key(|a| a.index),
-            ReceiveKind::Transparent => self
-                .addresses
-                .iter()
-                .filter(|a| matches!(&a.kind, AddressKind::Transparent { scope } if scope.eq_ignore_ascii_case("external")))
-                .max_by_key(|a| a.index),
+            // ZIP 333 permits key index 0 only.
+            ReceiveKind::PqTransparent => of_kind.find(|a| a.index == 0),
+            ReceiveKind::Unified | ReceiveKind::Transparent => of_kind.max_by_key(|a| a.index),
         }
+    }
+
+    /// The form of `address` to show and copy.
+    pub fn address_form<'a>(&self, address: &'a AddressRow) -> &'a str {
+        address
+            .revision_0
+            .as_deref()
+            .filter(|_| self.show_revision_0)
+            .unwrap_or(&address.address)
+    }
+
+    /// Whether `address` is hidden until the user agrees to show it. Payments to a post-quantum
+    /// address are publicly linked, and another wallet can have shown it before (ZIP 333).
+    pub fn needs_agreement(&self, address: &AddressRow) -> bool {
+        address.kind.receive_kind() == ReceiveKind::PqTransparent && !self.pq_linking_agreed
     }
 
     pub fn notice_text(&self) -> Option<&str> {

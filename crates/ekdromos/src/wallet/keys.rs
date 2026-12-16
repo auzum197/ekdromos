@@ -1,5 +1,6 @@
 //! [`crate::wallet::LightWallet`] methods associated with keys and address derivation.
 
+use ekdromos_common::pq::PqKeyId;
 use pepper_sync::{
     keys::{
         decode_address,
@@ -9,7 +10,7 @@ use pepper_sync::{
 };
 use unified::{ReceiverSelection, UnifiedAddressId};
 use zcash_keys::address::UnifiedAddress;
-use zcash_protocol::consensus::{NetworkUpgrade, Parameters as _};
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
 use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::DiversifierIndex;
@@ -19,10 +20,34 @@ use crate::address_signature::{AddressSigner, SignError};
 
 /// Re-exported from `ekdromos_common::keys`.
 pub mod unified {
-    pub use ekdromos_common::keys::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore};
+    pub use ekdromos_common::keys::{
+        DEFAULT_ADDRESS_REVISION, ReceiverSelection, Revision, UnifiedAddressId, UnifiedKeyStore,
+        default_encoding, encode_unified_address,
+    };
+    use ekdromos_common::pq::PqKeyId;
+
+    /// The derivation identifier of an address in
+    /// [`LightWallet::unified_addresses`](crate::wallet::LightWallet::unified_addresses).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub enum WalletUnifiedAddressId {
+        /// An address with shielded receivers, derived at a diversifier index.
+        Shielded(UnifiedAddressId),
+        /// A `tu` address. Its only receiver is post-quantum, derived at a key index.
+        PqTransparent(PqKeyId),
+    }
+
+    impl From<UnifiedAddressId> for WalletUnifiedAddressId {
+        fn from(address_id: UnifiedAddressId) -> Self {
+            Self::Shielded(address_id)
+        }
+    }
 }
 
 pub enum WalletAddressRef {
+    PqTransparent {
+        key_id: PqKeyId,
+        encoded_address: String,
+    },
     Unified {
         account_id: zip32::AccountId,
         address_index: Option<u32>,
@@ -60,15 +85,10 @@ impl LightWallet {
         receivers: ReceiverSelection,
         account_id: zip32::AccountId,
     ) -> Result<(UnifiedAddressId, UnifiedAddress), KeyError> {
-        let next_height = self
-            .sync_state
-            .last_known_chain_height()
-            .unwrap_or(self.birthday)
-            + 1;
         if receivers.sapling
             && self
                 .chain_type
-                .is_nu_active(NetworkUpgrade::Nu8, next_height)
+                .is_nu_active(NetworkUpgrade::Nu8, self.next_height())
         {
             return Err(KeyError::SaplingClosedToDeposits);
         }
@@ -94,6 +114,14 @@ impl LightWallet {
         self.mark_dirty();
 
         Ok((address_id, unified_address))
+    }
+
+    /// The height of the next block. Before the first sync it is the block after the birthday.
+    pub(super) fn next_height(&self) -> BlockHeight {
+        self.sync_state
+            .last_known_chain_height()
+            .unwrap_or(self.birthday)
+            + 1
     }
 
     /// Generates a new transparent address of `external` scope for the given `account_id`.
@@ -256,7 +284,11 @@ impl LightWallet {
                         encoded_address: encoded_address.to_string(),
                     })
                 } else {
-                    None
+                    self.pq_key_id(&address)
+                        .map(|key_id| WalletAddressRef::PqTransparent {
+                            key_id,
+                            encoded_address: encoded_address.to_string(),
+                        })
                 }
             }
             zcash_keys::address::Address::Sapling(address) => {
@@ -311,7 +343,7 @@ impl LightWallet {
                         // a unified address index will not be assigned if it does not match the address in the wallet
                         let address_index = u32::try_from(orchard_diversifier_index).ok().and_then(
                             |address_index| {
-                                self.unified_addresses()
+                                self.unified_addresses
                                     .get(&UnifiedAddressId {
                                         account_id,
                                         address_index,
@@ -348,7 +380,7 @@ impl LightWallet {
                         u32::try_from(diversifier_index)
                             .ok()
                             .and_then(|address_index| {
-                                self.unified_addresses()
+                                self.unified_addresses
                                     .get(&UnifiedAddressId {
                                         account_id,
                                         address_index,
@@ -371,7 +403,11 @@ impl LightWallet {
                         encoded_address: encoded_address.to_string(),
                     })
                 } else {
-                    None
+                    self.pq_key_id(&address)
+                        .map(|key_id| WalletAddressRef::PqTransparent {
+                            key_id,
+                            encoded_address: encoded_address.to_string(),
+                        })
                 }
             }
             zcash_keys::address::Address::Sapling(address) => {
@@ -494,7 +530,7 @@ mod test {
         pub fn get_address(&self, pool: PoolType) -> String {
             match pool {
                 PoolType::ORCHARD | PoolType::IRONWOOD => self
-                    .unified_addresses()
+                    .unified_addresses
                     .get(&UnifiedAddressId {
                         address_index: 0,
                         account_id: zip32::AccountId::ZERO,
@@ -503,7 +539,7 @@ mod test {
                     .encode(&self.chain_type),
                 // The second UA sits at the first index after 0 that has a sapling address.
                 PoolType::SAPLING => self
-                    .unified_addresses()
+                    .unified_addresses
                     .iter()
                     .find(|(address_id, _)| {
                         address_id.account_id == zip32::AccountId::ZERO

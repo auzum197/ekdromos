@@ -23,7 +23,7 @@ use zcash_transparent::address::Script;
 use zcash_transparent::bundle::OutPoint;
 
 use crate::{
-    keys::{KeyId, TransparentAddressId},
+    keys::{KeyId, TransparentAddressId, default_encoding},
     status::ConfirmationStatus,
     transaction::UnrecognizedParts,
 };
@@ -1229,7 +1229,7 @@ impl OutgoingNoteInterface for OutgoingSaplingNote {
     {
         self.recipient_full_unified_address
             .as_ref()
-            .map(|unified_address| unified_address.encode(consensus_parameters))
+            .map(|unified_address| default_encoding(consensus_parameters, unified_address))
     }
 
     fn transaction_outgoing_notes(transaction: &WalletTransaction) -> &[Self] {
@@ -1288,7 +1288,7 @@ impl OutgoingNoteInterface for OutgoingOrchardNote {
     {
         self.recipient_full_unified_address
             .as_ref()
-            .map(|unified_address| unified_address.encode(consensus_parameters))
+            .map(|unified_address| default_encoding(consensus_parameters, unified_address))
     }
 
     fn transaction_outgoing_notes(transaction: &WalletTransaction) -> &[Self] {
@@ -1347,7 +1347,7 @@ impl OutgoingNoteInterface for OutgoingIronwoodNote {
     {
         self.recipient_full_unified_address
             .as_ref()
-            .map(|unified_address| unified_address.encode(consensus_parameters))
+            .map(|unified_address| default_encoding(consensus_parameters, unified_address))
     }
 
     fn transaction_outgoing_notes(transaction: &WalletTransaction) -> &[Self] {

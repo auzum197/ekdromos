@@ -1,13 +1,17 @@
 //! Data structures for wallet summaries.
 
+use std::collections::BTreeMap;
+
 use chrono::DateTime;
+use ekdromos_common::pq::{PqKeyId, PqReceiver};
 use ekdromos_common::transaction::UnrecognizedParts;
 
-use zcash_protocol::{TxId, consensus::BlockHeight};
+use zcash_protocol::{PoolType, ShieldedPool, TxId, consensus::BlockHeight};
 
 use ekdromos_common::status::ConfirmationStatus;
-use pepper_sync::keys::transparent::TransparentScope;
+use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
 
+use crate::wallet::keys::unified::WalletUnifiedAddressId;
 use crate::wallet::output::SpendStatus;
 
 /// Scope enum with `std::fmt::Display` impl for use with summaries.
@@ -35,6 +39,43 @@ impl From<zip32::Scope> for Scope {
         match value {
             zip32::Scope::External => Scope::External,
             zip32::Scope::Internal => Scope::Internal,
+        }
+    }
+}
+
+/// A pool of wallet funds.
+///
+/// [`PoolType`] has one transparent pool. Here the post-quantum transparent funds have their own,
+/// because they have different keys, addresses and balances.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum WalletPool {
+    Transparent,
+    PqTransparent,
+    Sapling,
+    Orchard,
+    Ironwood,
+}
+
+impl std::fmt::Display for WalletPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            WalletPool::Transparent => "Transparent",
+            WalletPool::PqTransparent => "PQ Transparent",
+            WalletPool::Sapling => "Sapling",
+            WalletPool::Orchard => "Orchard",
+            WalletPool::Ironwood => "Ironwood",
+        })
+    }
+}
+
+/// [`PoolType::Transparent`] gives [`WalletPool::Transparent`].
+impl From<PoolType> for WalletPool {
+    fn from(pool: PoolType) -> Self {
+        match pool {
+            PoolType::Transparent => WalletPool::Transparent,
+            PoolType::Shielded(ShieldedPool::Sapling) => WalletPool::Sapling,
+            PoolType::Shielded(ShieldedPool::Orchard) => WalletPool::Orchard,
+            PoolType::Shielded(ShieldedPool::Ironwood) => WalletPool::Ironwood,
         }
     }
 }
@@ -71,7 +112,7 @@ pub enum SendType {
     /// payment to an Orchard receiver is built as an Ironwood output.
     PoolMove {
         /// The pool that gained the most value.
-        to: zcash_protocol::PoolType,
+        to: WalletPool,
     },
 }
 
@@ -142,10 +183,14 @@ pub struct TransactionSummary {
     pub orchard_notes: Vec<BasicNoteSummary>,
     pub sapling_notes: Vec<BasicNoteSummary>,
     pub transparent_coins: Vec<BasicCoinSummary>,
+    /// The post-quantum transparent outputs that pay the wallet.
+    pub pq_coins: Vec<BasicPqCoinSummary>,
     pub outgoing_ironwood_notes: Vec<OutgoingNoteSummary>,
     pub outgoing_orchard_notes: Vec<OutgoingNoteSummary>,
     pub outgoing_sapling_notes: Vec<OutgoingNoteSummary>,
     pub outgoing_transparent_coins: Vec<OutgoingCoinSummary>,
+    /// The post-quantum transparent outputs that do not pay the wallet.
+    pub outgoing_pq_coins: Vec<OutgoingPqCoinSummary>,
 }
 
 impl TransactionSummary {
@@ -248,10 +293,12 @@ impl std::fmt::Display for TransactionSummary {
     orchard notes: {}
     sapling notes: {}
     transparent coins: {}
+    post-quantum transparent coins: {}
     outgoing ironwood notes: {}
     outgoing orchard notes: {}
     outgoing sapling notes: {}
     outgoing transparent coins: {}
+    outgoing post-quantum transparent coins: {}
     unrecognized bundles: {}
 }}",
             self.txid,
@@ -266,10 +313,12 @@ impl std::fmt::Display for TransactionSummary {
             orchard_notes,
             sapling_notes,
             transparent_coins,
+            display_lines(&self.pq_coins),
             outgoing_ironwood_notes,
             outgoing_orchard_notes,
             outgoing_sapling_notes,
             outgoing_transparent_coins,
+            display_lines(&self.outgoing_pq_coins),
             self.unrecognized.as_ref().map_or_else(
                 || "none".to_string(),
                 |parts| format!("{:?}", parts.bundles())
@@ -676,6 +725,90 @@ impl std::fmt::Display for CoinSummary {
             self.address_index,
         )
     }
+}
+
+/// Post-quantum transparent coin summary.
+///
+/// Intended for a list of these coins outside the context of transactions. Each coin is mined.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PqCoinSummary {
+    pub value: u64,
+    pub block_height: BlockHeight,
+    pub spend_status: SpendStatus,
+    pub txid: TxId,
+    pub output_index: u32,
+    /// The key that the coin pays.
+    pub key_id: PqKeyId,
+}
+
+/// The total value of the outputs that paid each address of the wallet. An address without a
+/// payment has no entry.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct ReceivedTotals {
+    pub unified: BTreeMap<WalletUnifiedAddressId, u64>,
+    pub transparent: BTreeMap<TransparentAddressId, u64>,
+}
+
+/// Post-quantum transparent coin in a transaction summary.
+#[derive(Clone, PartialEq, Debug)]
+pub struct BasicPqCoinSummary {
+    pub value: u64,
+    pub spend_status: SpendStatus,
+    pub output_index: u32,
+    /// The key that the coin pays.
+    pub key_id: PqKeyId,
+}
+
+impl std::fmt::Display for BasicPqCoinSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "\t{{
+            value: {}
+            spend status: {}
+            output index: {}
+            account id: {}
+            key index: {}
+        }}",
+            self.value,
+            self.spend_status,
+            self.output_index,
+            u32::from(self.key_id.account_id),
+            self.key_id.key_index,
+        )
+    }
+}
+
+/// Post-quantum transparent output that pays someone else.
+#[derive(Clone, PartialEq, Debug)]
+pub struct OutgoingPqCoinSummary {
+    pub value: u64,
+    /// [`PqReceiver::address`] gives its `tu` address.
+    pub recipient: PqReceiver,
+    pub output_index: u32,
+}
+
+impl std::fmt::Display for OutgoingPqCoinSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "\t{{
+            value: {}
+            recipient commitment: {}
+            output index: {}
+        }}",
+            self.value,
+            hex::encode(self.recipient.commitment),
+            self.output_index,
+        )
+    }
+}
+
+fn display_lines(summaries: &[impl std::fmt::Display]) -> String {
+    summaries
+        .iter()
+        .map(|summary| format!("\n{summary}"))
+        .collect()
 }
 
 /// Transparent coin summary.

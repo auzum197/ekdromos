@@ -17,6 +17,15 @@ The screens are Home, Transactions, Receive, Addresses, and Sync. Each opens wit
 letter of its name, from anywhere: `h` `t` `r` `a` `s`. `j` `k` move, `Enter` opens, `Esc`
 goes back, `c` picks a colour theme, `?` lists everything, and `q` quits after saving.
 
+Unified addresses have the `zu1` form. Press `f` for the older `u1` form, if the sender cannot pay
+the new one.
+
+On Receive, `v` switches between the unified, transparent and post-quantum address. The viewing
+key of the wallet cannot derive a post-quantum address, so press `n` there to import the key that
+`export_pq_viewing_key` makes in the wallet with the seed. The address is available from NU8. Each
+account has one, and payments to it are publicly linked. So the app hides it until you agree to
+that, once in each session.
+
 ## Themes
 
 Nord, Catppuccin (Latte, Frappé, Macchiato, Mocha), Vitesse (Dark, Light, Black), Vercel

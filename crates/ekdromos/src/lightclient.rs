@@ -21,7 +21,7 @@ use pepper_sync::{
     sync::SyncResult, wallet::SyncMode,
 };
 
-use crate::wallet::pq::{PqBalance, PqKeyError};
+use crate::wallet::pq::{PqBalance, PqKeyError, PqReceiveAddress};
 use crate::{
     address_signature::{ReceiveAuthoritySignature, SignError, SpendAuthoritySignature},
     config::{Birthday, ChainType, WalletConfig},
@@ -30,9 +30,9 @@ use crate::{
         balance::AccountBalance,
         encryption::{self, EncryptionConfig, WalletEncryptionError},
         error::{BalanceError, KeyError, SummaryError, WalletError},
-        keys::unified::{ReceiverSelection, UnifiedAddressId},
+        keys::unified::{ReceiverSelection, UnifiedAddressId, WalletUnifiedAddressId},
         summary::data::{
-            TransactionSummaries, TransactionSummary, WalletEvents,
+            ReceivedTotals, TransactionSummaries, TransactionSummary, WalletEvents,
             finsight::{TotalMemoBytesToAddress, TotalSendsToAddress, TotalValueToAddress},
         },
     },
@@ -428,9 +428,9 @@ impl LightClient {
         signer.sign_receive_authority(message, rand::rng())
     }
 
-    /// Returns the wallet's unified addresses and their derivation identifiers.
-    pub async fn unified_addresses(&self) -> BTreeMap<UnifiedAddressId, UnifiedAddress> {
-        self.wallet().read().await.unified_addresses().clone()
+    /// Wrapper for [`crate::wallet::LightWallet::unified_addresses`].
+    pub async fn unified_addresses(&self) -> BTreeMap<WalletUnifiedAddressId, UnifiedAddress> {
+        self.wallet().read().await.unified_addresses()
     }
 
     /// Returns the wallet's transparent addresses and their derivation identifiers.
@@ -452,6 +452,14 @@ impl LightClient {
         account_id: zip32::AccountId,
     ) -> Result<Option<PqBalance>, zcash_protocol::value::BalanceError> {
         self.wallet().read().await.pq_balance(account_id)
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::pq_receive_address`].
+    pub async fn pq_receive_address(
+        &self,
+        account_id: zip32::AccountId,
+    ) -> Result<PqReceiveAddress, PqKeyError> {
+        self.wallet().write().await.pq_receive_address(account_id)
     }
 
     /// Wrapper for [`crate::wallet::LightWallet::export_pq_viewing_key`].
@@ -532,6 +540,11 @@ impl LightClient {
             .await
             .do_total_spends_to_address()
             .await
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::received_totals`].
+    pub async fn received_totals(&self) -> ReceivedTotals {
+        self.wallet().read().await.received_totals()
     }
 
     /// Wrapper for [`crate::wallet::LightWallet::do_total_value_to_address`].

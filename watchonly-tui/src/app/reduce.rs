@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use super::action::{Action, Command, Key, OpenSpec, SyncNote};
 use super::state::{
-    DetailMode, FoundTx, Overlay, PassphrasePrompt, Phase, ReceiveKind, Screen, State, Wizard,
-    WizardStep,
+    AddressRow, DetailMode, FoundTx, Overlay, PassphrasePrompt, Phase, ReceiveKind, Screen, State,
+    Wizard, WizardStep,
 };
 use crate::format;
 
@@ -223,6 +223,12 @@ fn on_paste(state: &mut State, text: &str) -> Vec<Command> {
             wizard.error = None;
         }
         Phase::Passphrase(prompt) => prompt.input.push_str(text),
+        Phase::Main => {
+            if let Overlay::PqKeyImport { input, error } = &mut state.overlay {
+                input.push_str(&cleaned);
+                *error = None;
+            }
+        }
         _ => {}
     }
     Vec::new()
@@ -441,8 +447,16 @@ fn request_quit(state: &mut State) -> Vec<Command> {
     vec![Command::Quit]
 }
 
+/// Whether `text` has a prefix of a Revision 2 unified incoming viewing key.
+fn is_incoming_viewing_key(text: &str) -> bool {
+    ["uvi1", "uvitest1", "uviregtest1"]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
 fn main_key(state: &mut State, key: Key) -> Vec<Command> {
-    if matches!(key, Key::CtrlC | Key::Char('q')) {
+    let is_text_field = matches!(state.overlay, Overlay::PqKeyImport { .. });
+    if key == Key::CtrlC || (key == Key::Char('q') && !is_text_field) {
         return request_quit(state);
     }
     match state.overlay.clone() {
@@ -499,12 +513,45 @@ fn main_key(state: &mut State, key: Key) -> Vec<Command> {
             match key {
                 Key::Esc => state.overlay = Overlay::None,
                 Key::Char('y') => {
-                    if let Some(a) = state.selected_address() {
-                        return vec![Command::Copy(a.address.clone())];
-                    }
+                    let address = state.selected_address().cloned();
+                    return copy_address(state, address);
                 }
+                Key::Enter => {
+                    let address = state.selected_address().cloned();
+                    agree_to_show(state, address);
+                }
+                Key::Char('f') => state.show_revision_0 = !state.show_revision_0,
                 _ => {}
             }
+            Vec::new()
+        }
+        Overlay::PqKeyImport { mut input, .. } => {
+            match key {
+                Key::Esc => {
+                    state.overlay = Overlay::None;
+                    return Vec::new();
+                }
+                Key::Enter if !is_incoming_viewing_key(&input) => {
+                    state.overlay = Overlay::PqKeyImport {
+                        input,
+                        error: Some(
+                            "not a post-quantum viewing key: expected a prefix of uvi1, uvitest1, or uviregtest1"
+                                .into(),
+                        ),
+                    };
+                    return Vec::new();
+                }
+                Key::Enter => {
+                    state.overlay = Overlay::None;
+                    return vec![Command::ImportPqViewingKey(input)];
+                }
+                Key::Backspace => {
+                    input.pop();
+                }
+                Key::Char(c) if !c.is_whitespace() => input.push(c),
+                _ => {}
+            }
+            state.overlay = Overlay::PqKeyImport { input, error: None };
             Vec::new()
         }
         Overlay::ThemePicker { original } => {
@@ -586,17 +633,23 @@ fn screen_key(state: &mut State, key: Key) -> Vec<Command> {
         }
         Screen::Receive => match key {
             Key::Char('v') => {
-                state.receive_kind = match state.receive_kind {
-                    ReceiveKind::Unified => ReceiveKind::Transparent,
-                    ReceiveKind::Transparent => ReceiveKind::Unified,
-                };
+                state.receive_kind = state.receive_kind.next();
                 Vec::new()
             }
-            Key::Char('n') => new_address(state, state.receive_kind == ReceiveKind::Unified),
-            Key::Char('y') => match state.receive_address() {
-                Some(a) => vec![Command::Copy(a.address.clone())],
-                None => Vec::new(),
-            },
+            Key::Char('n') => new_address(state, state.receive_kind),
+            Key::Char('y') => {
+                let address = state.receive_address().cloned();
+                copy_address(state, address)
+            }
+            Key::Enter => {
+                let address = state.receive_address().cloned();
+                agree_to_show(state, address);
+                Vec::new()
+            }
+            Key::Char('f') => {
+                state.show_revision_0 = !state.show_revision_0;
+                Vec::new()
+            }
             _ => Vec::new(),
         },
         Screen::Addresses => {
@@ -607,14 +660,20 @@ fn screen_key(state: &mut State, key: Key) -> Vec<Command> {
                     state.overlay = Overlay::AddressQr;
                     Vec::new()
                 }
-                Key::Char('n') => {
-                    let unified = state.selected_address().is_none_or(|a| a.kind.is_unified());
-                    new_address(state, unified)
+                Key::Char('f') => {
+                    state.show_revision_0 = !state.show_revision_0;
+                    Vec::new()
                 }
-                Key::Char('y') => match state.selected_address() {
-                    Some(a) => vec![Command::Copy(a.address.clone())],
-                    None => Vec::new(),
-                },
+                Key::Char('n') => {
+                    let kind = state
+                        .selected_address()
+                        .map_or(ReceiveKind::Unified, |a| a.kind.receive_kind());
+                    new_address(state, kind)
+                }
+                Key::Char('y') => {
+                    let address = state.selected_address().cloned();
+                    copy_address(state, address)
+                }
                 _ => Vec::new(),
             }
         }
@@ -637,9 +696,35 @@ fn screen_key(state: &mut State, key: Key) -> Vec<Command> {
     }
 }
 
-fn new_address(state: &mut State, unified: bool) -> Vec<Command> {
-    if !unified {
-        return vec![Command::NewTransparentAddress];
+fn copy_address(state: &mut State, address: Option<AddressRow>) -> Vec<Command> {
+    match address {
+        Some(a) if state.needs_agreement(&a) => {
+            state.set_notice("not copied: the address is hidden until you agree, press Enter");
+            Vec::new()
+        }
+        Some(a) => vec![Command::Copy(state.address_form(&a).to_string())],
+        None => Vec::new(),
+    }
+}
+
+fn agree_to_show(state: &mut State, address: Option<AddressRow>) {
+    if address.is_some_and(|a| state.needs_agreement(&a)) {
+        state.pq_linking_agreed = true;
+    }
+}
+
+fn new_address(state: &mut State, kind: ReceiveKind) -> Vec<Command> {
+    match kind {
+        ReceiveKind::Transparent => return vec![Command::NewTransparentAddress],
+        // The viewing key of the wallet cannot derive a post-quantum address.
+        ReceiveKind::PqTransparent => {
+            state.overlay = Overlay::PqKeyImport {
+                input: String::new(),
+                error: None,
+            };
+            return Vec::new();
+        }
+        ReceiveKind::Unified => {}
     }
     // A new address has no Sapling receiver, because the Sapling pool closes to deposits at NU8.
     if state.has_orchard() {
@@ -848,6 +933,107 @@ mod tests {
     }
 
     #[test]
+    fn post_quantum_view_imports_a_viewing_key() {
+        let mut s = main_state();
+        keys(&mut s, &[Key::Char('r'), Key::Char('v'), Key::Char('v')]);
+        assert_eq!(s.receive_kind, ReceiveKind::PqTransparent);
+        assert!(keys(&mut s, &[Key::Char('n')]).is_empty());
+
+        reduce(&mut s, Action::Paste("uview1q".into()));
+        assert!(keys(&mut s, &[Key::Enter]).is_empty());
+        assert!(matches!(
+            s.overlay,
+            Overlay::PqKeyImport { error: Some(_), .. }
+        ));
+
+        keys(&mut s, &[Key::Esc, Key::Char('n')]);
+        reduce(&mut s, Action::Paste("uvi1 ab\nc".into()));
+        // a letter of the key, not the command to quit
+        let cmds = keys(&mut s, &[Key::Char('q'), Key::Enter]);
+        assert_eq!(cmds, vec![Command::ImportPqViewingKey("uvi1abcq".into())]);
+        assert_eq!(s.overlay, Overlay::None);
+        keys(&mut s, &[Key::Char('v')]);
+        assert_eq!(s.receive_kind, ReceiveKind::Unified);
+    }
+
+    #[test]
+    fn old_form_is_copied_only_for_an_address_that_has_one() {
+        let shielded = AddressRow {
+            kind: AddressKind::Unified {
+                orchard: true,
+                sapling: false,
+                transparent: false,
+            },
+            index: 0,
+            address: "zu1new".into(),
+            revision_0: Some("u1old".into()),
+            received: 0,
+        };
+        let post_quantum = AddressRow {
+            kind: AddressKind::PqTransparent {
+                used: false,
+                scanned: true,
+            },
+            address: "tu1pq".into(),
+            revision_0: None,
+            ..shielded.clone()
+        };
+        let mut s = main_state();
+        s.addresses = vec![shielded, post_quantum];
+        s.pq_linking_agreed = true;
+        let copied = |address: &str| vec![Command::Copy(address.into())];
+
+        let press = [Key::Char('r'), Key::Char('y')];
+        assert_eq!(keys(&mut s, &press), copied("zu1new"));
+        assert_eq!(
+            keys(&mut s, &[Key::Char('f'), Key::Char('y')]),
+            copied("u1old")
+        );
+        // the list and its QR view use the same form
+        assert_eq!(
+            keys(&mut s, &[Key::Char('a'), Key::Char('y')]),
+            copied("u1old")
+        );
+        assert_eq!(
+            keys(&mut s, &[Key::Enter, Key::Char('f'), Key::Char('y')]),
+            copied("zu1new")
+        );
+
+        s.show_revision_0 = true;
+        assert_eq!(
+            keys(&mut s, &[Key::Esc, Key::Char('j'), Key::Char('y')]),
+            copied("tu1pq")
+        );
+    }
+
+    #[test]
+    fn post_quantum_address_is_hidden_until_the_user_agrees() {
+        let row = |index| AddressRow {
+            kind: AddressKind::PqTransparent {
+                used: false,
+                scanned: true,
+            },
+            index,
+            address: format!("tu1{index}"),
+            revision_0: None,
+            received: 0,
+        };
+        let copied = vec![Command::Copy("tu10".into())];
+
+        let mut s = main_state();
+        s.addresses = vec![row(0), row(1)];
+        s.receive_kind = ReceiveKind::PqTransparent;
+        assert!(keys(&mut s, &[Key::Char('r'), Key::Char('y')]).is_empty());
+        assert_eq!(keys(&mut s, &[Key::Enter, Key::Char('y')]), copied);
+
+        let mut s = main_state();
+        s.addresses = vec![row(0)];
+        assert!(keys(&mut s, &[Key::Char('a'), Key::Char('y')]).is_empty());
+        assert!(keys(&mut s, &[Key::Enter, Key::Char('y')]).is_empty());
+        assert_eq!(keys(&mut s, &[Key::Enter, Key::Char('y')]), copied);
+    }
+
+    #[test]
     fn sapling_only_wallet_derives_no_unified_address() {
         let mut s = main_state();
         s.wallet.as_mut().unwrap().has_orchard = false;
@@ -867,6 +1053,7 @@ mod tests {
             kind,
             index,
             address: format!("addr{index}"),
+            revision_0: None,
             received: 0,
         };
         let unified = |i| {

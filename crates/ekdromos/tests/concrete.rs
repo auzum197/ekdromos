@@ -236,7 +236,7 @@ mod fast {
                     .read()
                     .await
                     .unified_addresses()
-                    .contains_key(&address_id),
+                    .contains_key(&address_id.into()),
                 "ua should not be in fresh wallet yet!"
             );
         }
@@ -249,7 +249,7 @@ mod fast {
                 .read()
                 .await
                 .unified_addresses()
-                .get(&orchard_only_id)
+                .get(&orchard_only_id.into())
                 .unwrap()
                 .encode(&network),
             orchard_only_addr
@@ -260,7 +260,7 @@ mod fast {
                 .read()
                 .await
                 .unified_addresses()
-                .get(&sapling_only_id)
+                .get(&sapling_only_id.into())
                 .unwrap()
                 .encode(&network),
             sapling_only_addr
@@ -271,7 +271,7 @@ mod fast {
                 .read()
                 .await
                 .unified_addresses()
-                .get(&all_shielded_id)
+                .get(&all_shielded_id.into())
                 .unwrap()
                 .encode(&network),
             all_shielded_encoded
@@ -1425,7 +1425,11 @@ mod slow {
                 .chain(transaction.outgoing_orchard_notes.iter())
                 .chain(transaction.outgoing_sapling_notes.iter())
                 .any(|note| {
-                    note.recipient_unified_address == Some(recipient_unified_address.clone())
+                    note.recipient_unified_address
+                        == Some(ekdromos::testutils::history_form(
+                            recipient.chain_type(),
+                            &recipient_unified_address,
+                        ))
                 })
         }));
         faucet.rescan_and_await().await.unwrap();
@@ -1437,7 +1441,11 @@ mod slow {
                 .chain(transaction.outgoing_orchard_notes.iter())
                 .chain(transaction.outgoing_sapling_notes.iter())
                 .any(|note| {
-                    note.recipient_unified_address == Some(recipient_unified_address.clone())
+                    note.recipient_unified_address
+                        == Some(ekdromos::testutils::history_form(
+                            recipient.chain_type(),
+                            &recipient_unified_address,
+                        ))
                 })
         }));
         assert_eq!(
@@ -1475,10 +1483,12 @@ mod slow {
             )],
             sapling_notes: vec![],
             transparent_coins: vec![],
+            pq_coins: vec![],
             outgoing_ironwood_notes: vec![],
             outgoing_orchard_notes: vec![],
             outgoing_sapling_notes: vec![],
             outgoing_transparent_coins: vec![],
+            outgoing_pq_coins: vec![],
         };
 
         // Send to faucet (external) sapling
@@ -1518,6 +1528,7 @@ mod slow {
             )],
             sapling_notes: vec![],
             transparent_coins: vec![],
+            pq_coins: vec![],
             outgoing_ironwood_notes: vec![],
             outgoing_orchard_notes: vec![],
             outgoing_sapling_notes: vec![OutgoingNoteSummary {
@@ -1525,11 +1536,12 @@ mod slow {
                  value: first_send_to_sapling,
                  memo: None,
                  recipient: "zregtestsapling1sa4rckrf4zs6ny3l3ljnezupacvxfnjjn90lpeaa4ddtjeyww2ypzqr3jxfsta3t8dn3jk8cm4f".to_string(),
-                 recipient_unified_address: Some("uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht".to_string()),
+                 recipient_unified_address: Some(ekdromos::testutils::history_form(recipient.chain_type(), "uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht")),
                  account_id: AccountId::ZERO,
                  scope: summary::data::Scope::from(zip32::Scope::External),
              }],
             outgoing_transparent_coins: vec![],
+            outgoing_pq_coins: vec![],
         };
 
         // Send to faucet (external) transparent
@@ -1554,10 +1566,12 @@ mod slow {
             )],
             sapling_notes: vec![],
             transparent_coins: vec![],
+            pq_coins: vec![],
             outgoing_ironwood_notes: vec![],
             outgoing_orchard_notes: vec![],
             outgoing_sapling_notes: vec![],
             outgoing_transparent_coins: vec![],
+            outgoing_pq_coins: vec![],
         };
 
         from_inputs::quick_send(
@@ -1636,10 +1650,12 @@ mod slow {
             )],
             sapling_notes: vec![],
             transparent_coins: vec![],
+            pq_coins: vec![],
             outgoing_ironwood_notes: vec![],
             outgoing_orchard_notes: vec![],
             outgoing_sapling_notes: vec![],
             outgoing_transparent_coins: vec![],
+            outgoing_pq_coins: vec![],
         };
         from_inputs::quick_send(
             &mut faucet,
@@ -1679,10 +1695,12 @@ mod slow {
             )],
             sapling_notes: vec![],
             transparent_coins: vec![],
+            pq_coins: vec![],
             outgoing_ironwood_notes: vec![],
             outgoing_orchard_notes: vec![],
             outgoing_sapling_notes: vec![],
             outgoing_transparent_coins: vec![],
+            outgoing_pq_coins: vec![],
         };
         from_inputs::quick_send(
             &mut recipient,
@@ -1719,6 +1737,7 @@ TransactionSummary {
             )],
             sapling_notes: vec![],
             transparent_coins: vec![],
+            pq_coins: vec![],
             outgoing_ironwood_notes: vec![],
             outgoing_orchard_notes: vec![],
             outgoing_sapling_notes: vec![OutgoingNoteSummary {
@@ -1726,11 +1745,12 @@ TransactionSummary {
                  value: second_send_to_sapling,
                 memo: None,
                  recipient: "zregtestsapling1sa4rckrf4zs6ny3l3ljnezupacvxfnjjn90lpeaa4ddtjeyww2ypzqr3jxfsta3t8dn3jk8cm4f".to_string(),
-                 recipient_unified_address: Some("uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht".to_string()),
+                 recipient_unified_address: Some(ekdromos::testutils::history_form(recipient.chain_type(), "uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht")),
                  account_id: AccountId::ZERO,
                  scope: summary::data::Scope::from(zip32::Scope::External),
             }],
             outgoing_transparent_coins: vec![],
+            outgoing_pq_coins: vec![],
         };
         from_inputs::quick_send(
             &mut recipient,
@@ -1768,10 +1788,12 @@ TransactionSummary {
             )],
             sapling_notes: vec![],
             transparent_coins: vec![],
+            pq_coins: vec![],
             outgoing_ironwood_notes: vec![],
             outgoing_orchard_notes: vec![],
             outgoing_sapling_notes: vec![],
             outgoing_transparent_coins: vec![],
+            outgoing_pq_coins: vec![],
         };
         from_inputs::quick_send(
             &mut recipient,
@@ -2085,10 +2107,13 @@ TransactionSummary {
                 .read()
                 .await
                 .unified_addresses()
-                .get(&UnifiedAddressId {
-                    address_index: 1,
-                    account_id: zip32::AccountId::ZERO,
-                })
+                .get(
+                    &UnifiedAddressId {
+                        address_index: 1,
+                        account_id: zip32::AccountId::ZERO,
+                    }
+                    .into(),
+                )
                 .unwrap()
                 .sapling()
                 .unwrap();
@@ -2197,10 +2222,13 @@ TransactionSummary {
                 .read()
                 .await
                 .unified_addresses()
-                .get(&UnifiedAddressId {
-                    address_index: 1,
-                    account_id: zip32::AccountId::ZERO,
-                })
+                .get(
+                    &UnifiedAddressId {
+                        address_index: 1,
+                        account_id: zip32::AccountId::ZERO,
+                    }
+                    .into(),
+                )
                 .unwrap()
                 .sapling()
                 .copied()
@@ -2831,6 +2859,8 @@ TransactionSummary {
     async fn by_address_finsight() {
         let (local_net, mut faucet, recipient) = scenarios::faucet_recipient_default().await;
         let base_uaddress = get_base_address_macro!(recipient, "unified");
+        let recipient_key =
+            ekdromos::testutils::history_form(recipient.chain_type(), &base_uaddress);
         increase_height_and_wait_for_client(&local_net, &mut faucet, 2)
             .await
             .unwrap();
@@ -2847,7 +2877,7 @@ TransactionSummary {
         faucet.sync_and_await().await.unwrap();
 
         assert_eq!(
-            faucet.do_total_memobytes_to_address().await.unwrap().0[&base_uaddress],
+            faucet.do_total_memobytes_to_address().await.unwrap().0[&recipient_key],
             2
         );
 
@@ -2858,7 +2888,7 @@ TransactionSummary {
         faucet.sync_and_await().await.unwrap();
 
         assert_eq!(
-            faucet.do_total_memobytes_to_address().await.unwrap().0[&base_uaddress],
+            faucet.do_total_memobytes_to_address().await.unwrap().0[&recipient_key],
             6
         );
     }

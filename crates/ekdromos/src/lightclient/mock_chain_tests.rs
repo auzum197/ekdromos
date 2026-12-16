@@ -1452,7 +1452,7 @@ mod sources {
     }
 
     #[tokio::test]
-    async fn indexer_short_form_gives_an_event_for_each_request() {
+    async fn indexer_short_form_emits_an_event_for_each_request() {
         let net = MockNet::launch().await;
         net.generate_blocks(10).await;
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));

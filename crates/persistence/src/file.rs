@@ -573,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn read_any_gives_regtest_default_heights_and_read_keeps_the_callers() {
+    fn read_any_uses_regtest_default_heights_and_read_keeps_the_callers() {
         let custom = ChainType::Regtest(LocalNetwork {
             sapling: Some(100.into()),
             blossom: Some(100.into()),

@@ -99,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_gives_defaults() {
+    fn a_missing_file_loads_defaults() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             Settings::read(&dir.path().join("absent")),

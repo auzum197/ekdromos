@@ -733,7 +733,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn each_request_to_a_source_gives_one_event() {
+    async fn each_request_to_a_source_emits_one_event() {
         let (down, up) = (failing(), mock(UNVERIFIED, 10, "a"));
         let (events, receiver) = recorded();
         let sources = set(&[&down, &up], Failover::default()).with_events(receiver);
@@ -757,7 +757,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failure_inside_a_stream_gives_a_second_event() {
+    async fn failure_inside_a_stream_emits_a_second_event() {
         let broken = custom(|source| source.breaks_streams = true);
         let (events, receiver) = recorded();
         let sources = set(&[&broken], Failover::default()).with_events(receiver);
@@ -864,7 +864,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn router_in_an_arc_gives_the_health_of_each_source() {
+    async fn router_in_an_arc_returns_the_health_of_each_source() {
         let router = Arc::new(Failover::default());
         let (down, up) = (failing(), mock(UNVERIFIED, 10, "a"));
         let sources = set(&[&down, &up], router.clone());
@@ -1028,7 +1028,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn route_info_gives_the_weakest_transport_on_the_route() {
+    async fn route_info_returns_the_weakest_transport_on_the_route() {
         let (direct, private) = (
             mock(UNVERIFIED, 10, "a"),
             custom(|source| {

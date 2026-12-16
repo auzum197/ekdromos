@@ -239,7 +239,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doh_only_gives_an_error_for_a_failed_lookup() {
+    async fn doh_only_returns_an_error_for_a_failed_lookup() {
         let error = unreachable_doh()
             .addresses("example.com", 443)
             .await

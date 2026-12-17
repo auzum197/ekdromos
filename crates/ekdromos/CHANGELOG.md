@@ -19,7 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `import_pq_address` of `LightWallet` and `LightClient` watches the post-quantum receiver of an
     address that is unrelated to the other keys.
   - `set_keyring_paused` of `LightWallet` and `LightClient` excludes a keyring from sync. Its data
-    stays as of one block. After a resume, the next sync scans the missed blocks.
+    stays as of one block. After a resume, the next sync scans the missed blocks. The client applies
+    a pause at once: it stops a running sync and starts it again without the keyring.
+  - `remove_keyring` of `LightWallet` and `LightClient` removes a keyring with its notes, coins,
+    addresses and the transactions that only it has. The first keyring cannot be removed.
+  - `keyring_transaction_summaries` and `keyring_wallet_events` of `LightWallet` and `LightClient`
+    give the transactions of one keyring, as a wallet with only its keys has them.
+- `LightClient::export_view_only`, `LightWallet::write_view_only` and
+  `wallet::disk::WalletEncoder::encode_view_only`: the wallet without its seed and spending keys. The
+  copy has all keyrings and all scanned data.
   - `rename_keyring` of `LightWallet` and `LightClient` sets the name.
   - `LightWallet::keyrings` lists the keyrings, with the last block that each balance includes.
 - `LightWallet::accounts` and `LightWallet::account_keys`.

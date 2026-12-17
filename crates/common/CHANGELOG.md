@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `keys::KeyringId` and `keys::KeyringAccountId`: an account of one of the keyrings of a wallet.
 - `pq::WatchedReceivers` and `pq::append_receivers`.
+- `wallet::WalletTransaction::with_outputs_of` and `has_outputs_of`: the coins and notes of selected
+  accounts.
 - `engine::SyncStateOps::extend_to_birthday` and `engine::WalletTransactionOps::add_outputs_of`.
 
 - `address_signature`, behind the `address-signatures` feature: off-chain signatures that bind a

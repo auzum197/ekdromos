@@ -97,6 +97,23 @@ pub enum KeyringImportError {
     PqReceiver(#[from] ekdromos_common::pq::PqReceiverError),
 }
 
+/// A copy of the wallet without spending keys was not made.
+#[derive(Debug, thiserror::Error)]
+pub enum ViewOnlyExportError {
+    /// A viewing key was not derived.
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    /// The post-quantum receivers of the seed were not derived.
+    #[error(transparent)]
+    PqReceiver(#[from] ekdromos_common::pq::PqReceiverError),
+    /// The key of the passphrase was not derived, or the encryption failed.
+    #[error(transparent)]
+    Encryption(#[from] crate::wallet::encryption::WalletEncryptionError),
+    /// The wallet was not encoded.
+    #[error("the wallet was not encoded. {0}")]
+    Encoding(#[from] std::io::Error),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PriceError {
     #[error("price error. {0}")]
@@ -107,6 +124,8 @@ pub enum PriceError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SummaryError {
+    #[error(transparent)]
+    UnknownKeyring(#[from] super::keyring::UnknownKeyring),
     #[error("key error. {0}")]
     KeyError(#[from] KeyError),
     #[error("address parse error. {0}")]

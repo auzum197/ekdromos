@@ -40,7 +40,10 @@
 //! To encrypt an already-open wallet or rotate the passphrase, use
 //! [`WalletEncoder::set_passphrase`].
 
-use std::io::{self, Read, Write};
+use std::{
+    collections::BTreeMap,
+    io::{self, Read, Write},
+};
 
 use zcash_protocol::consensus;
 
@@ -48,7 +51,11 @@ use ekdromos_common::{chain::ChainType, keys::KeyError};
 pub use ekdromos_persistence::{WalletFile, WalletFileRef};
 pub use encoder::WalletEncoder;
 
-use super::{LightWallet, error::WalletError, keyring::Keyring};
+use super::{
+    LightWallet,
+    error::{ViewOnlyExportError, WalletError},
+    keyring::Keyring,
+};
 
 impl LightWallet {
     #[must_use]
@@ -73,6 +80,31 @@ impl LightWallet {
             price_list: &self.price_list,
         }
         .write(writer, consensus_parameters)
+    }
+
+    /// Writes the wallet without the seed and the spending keys. The copy has all keyrings and all
+    /// scanned data, so it needs no rescan.
+    ///
+    /// A wallet with a seed first derives its post-quantum receivers, which the copy cannot derive.
+    pub fn write_view_only<W: Write>(&mut self, writer: W) -> Result<(), ViewOnlyExportError> {
+        self.derive_pq_receivers()?;
+        let keyrings = self
+            .keyrings
+            .iter()
+            .map(|(keyring_id, keyring)| Ok((*keyring_id, keyring.to_view_only()?)))
+            .collect::<Result<BTreeMap<_, _>, KeyError>>()?;
+        WalletFileRef {
+            chain_type: self.chain_type,
+            keyrings: keyrings
+                .iter()
+                .map(|(keyring_id, keyring)| (*keyring_id, keyring.to_record()))
+                .collect(),
+            chain: &self.chain,
+            wallet_settings: &self.wallet_settings,
+            price_list: &self.price_list,
+        }
+        .write(writer, &self.chain_type)?;
+        Ok(())
     }
 
     /// Derives the wallet's addresses from the keys and address indices held in `file`.

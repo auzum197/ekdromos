@@ -2805,6 +2805,38 @@ mod nu8 {
         }
 
         #[tokio::test]
+        async fn removed_address_leaves_only_the_payments_of_others() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let address = encoded(other_receiver());
+            let imported = client.import_pq_address(&address, ACTIVATION.into()).await;
+            let imported = imported.unwrap();
+            let (shared, payment) =
+                pq_transaction(&[], &[(other_receiver(), VALUE), (derived(0), VALUE)]);
+            let (alone, other_payment) = pq_transaction(&[], &[(other_receiver(), 3)]);
+            mine(&net, vec![payment, other_payment]).await;
+            client.sync_and_await().await.unwrap();
+            assert_eq!(keyring_balance(&client, imported).await.0, VALUE + 3);
+
+            let list = client.keyring_transaction_summaries(imported, false).await;
+            let values: Vec<_> = list.unwrap().iter().map(|summary| summary.value).collect();
+            assert_eq!(values.len(), 2);
+            assert!(values.contains(&VALUE) && values.contains(&3));
+
+            client.remove_keyring(imported).await.unwrap();
+            for _ in 0..2 {
+                let wallet = client.wallet().read().await;
+                let txids: Vec<_> = wallet.wallet_transactions().keys().copied().collect();
+                assert_eq!(txids, [shared], "{alone} has no other payment");
+                assert_eq!(wallet.pq_balance(imported.first_account()), Ok(None));
+                assert_eq!(wallet.pq_coin_summaries(true).len(), 1);
+                drop(wallet);
+                assert_eq!(balance(&client).await.0, VALUE);
+                client.sync_and_await().await.unwrap();
+            }
+        }
+
+        #[tokio::test]
         async fn imported_address_is_stored() {
             let net = net_at_activation().await;
             let mut client = seed_client(&net).await;

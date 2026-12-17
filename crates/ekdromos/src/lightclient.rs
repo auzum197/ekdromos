@@ -37,8 +37,11 @@ use crate::{
         balance::AccountBalance,
         disk::WalletEncoder,
         encryption::{self, EncryptionConfig, WalletEncryptionError},
-        error::{BalanceError, KeyError, KeyringImportError, SummaryError, WalletError},
-        keyring::UnknownKeyring,
+        error::{
+            BalanceError, KeyError, KeyringImportError, SummaryError, ViewOnlyExportError,
+            WalletError,
+        },
+        keyring::{KeyringRemovalError, UnknownKeyring},
         keys::unified::{
             ReceiverSelection, Revision, UnifiedAddressId, WalletUnifiedAddress,
             WalletUnifiedAddressId,
@@ -50,7 +53,7 @@ use crate::{
     },
 };
 use ekdromos_persistence::WalletFileError;
-use error::{CreateError, OpenError};
+use error::{CreateError, KeyringChangeError, LightClientError, OpenError};
 use save::SaveState;
 use store::WalletStore;
 
@@ -525,16 +528,93 @@ impl LightClient {
         self.wallet().write().await.rename_keyring(keyring_id, name)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::set_keyring_paused`].
+    /// Excludes a keyring from sync, or includes it again, see
+    /// [`crate::wallet::LightWallet::set_keyring_paused`].
+    ///
+    /// A pause applies at once: a running sync is stopped and started again without the keyring.
     pub async fn set_keyring_paused(
         &mut self,
         keyring_id: KeyringId,
         is_paused: bool,
-    ) -> Result<(), UnknownKeyring> {
-        self.wallet()
-            .write()
+    ) -> Result<(), KeyringChangeError<UnknownKeyring>> {
+        self.change_keyrings(|wallet| wallet.set_keyring_paused(keyring_id, is_paused))
             .await
-            .set_keyring_paused(keyring_id, is_paused)
+    }
+
+    /// Removes a keyring, see [`crate::wallet::LightWallet::remove_keyring`]. A running sync is
+    /// stopped and started again.
+    pub async fn remove_keyring(
+        &mut self,
+        keyring_id: KeyringId,
+    ) -> Result<(), KeyringChangeError<KeyringRemovalError>> {
+        self.change_keyrings(|wallet| wallet.remove_keyring(keyring_id))
+            .await
+    }
+
+    /// Makes a change that a running sync must not miss. Sync has its keys from its start, so it is
+    /// stopped before the change and started again after it. The result of the stopped sync is
+    /// discarded.
+    async fn change_keyrings<E>(
+        &mut self,
+        change: impl FnOnce(&mut LightWallet) -> Result<(), E>,
+    ) -> Result<(), KeyringChangeError<E>> {
+        let mode = self.sync_mode();
+        let was_running = matches!(mode, SyncMode::Running | SyncMode::Paused);
+        if was_running {
+            self.stop_sync().map_err(LightClientError::from)?;
+            let _stopped = self.await_sync().await;
+        }
+        let changed = change(&mut *self.wallet().write().await);
+        if was_running {
+            self.sync().await?;
+            if mode == SyncMode::Paused {
+                self.pause_sync().map_err(LightClientError::from)?;
+            }
+        }
+        changed.map_err(KeyringChangeError::Keyring)
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::keyring_transaction_summaries`].
+    pub async fn keyring_transaction_summaries(
+        &self,
+        keyring_id: KeyringId,
+        reverse_sort: bool,
+    ) -> Result<TransactionSummaries, SummaryError> {
+        self.wallet()
+            .read()
+            .await
+            .keyring_transaction_summaries(keyring_id, reverse_sort)
+            .await
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::keyring_wallet_events`].
+    pub async fn keyring_wallet_events(
+        &self,
+        keyring_id: KeyringId,
+        sort_highest_to_lowest: bool,
+    ) -> Result<WalletEvents, SummaryError> {
+        self.wallet()
+            .read()
+            .await
+            .keyring_wallet_events(keyring_id, sort_highest_to_lowest)
+            .await
+    }
+
+    /// The wallet without its seed and spending keys, in the encoding of a wallet store. A client
+    /// that opens it can watch all keyrings and needs no rescan.
+    ///
+    /// The viewing keys in it show all transactions, so give an `encryption` if the bytes leave the
+    /// device. The key derivation of the passphrase is slow on purpose and blocks the thread.
+    pub async fn export_view_only(
+        &self,
+        encryption: Encryption,
+    ) -> Result<Vec<u8>, ViewOnlyExportError> {
+        let encryption = match encryption {
+            Encryption::None => None,
+            Encryption::Passphrase(config) => Some(config),
+        };
+        let encoder = WalletEncoder::new(encryption)?;
+        encoder.encode_view_only(&mut *self.wallet().write().await)
     }
 
     /// Wrapper for [`crate::wallet::LightWallet::import_pq_address`].

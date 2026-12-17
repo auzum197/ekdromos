@@ -120,6 +120,7 @@ impl LightWallet {
                     (*keyring_id, (keyring.birthday, &keyring.unified_key_store))
                 })
                 .collect(),
+            pending_keyrings: &self.chain.pending_keyrings,
         }
         .write(writer, consensus_parameters)
     }
@@ -145,6 +146,7 @@ impl LightWallet {
             pq_ledger,
             pq_receivers,
             imported_keyrings,
+            pending_keyrings,
         } = file;
 
         let first = Keyring::new(mnemonic, birthday, unified_key_store);
@@ -237,6 +239,7 @@ impl LightWallet {
                 shard_trees,
                 sync_state,
                 pq_ledger,
+                pending_keyrings,
             },
             wallet_settings,
             price_list,

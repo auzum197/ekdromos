@@ -31,6 +31,7 @@ pub(super) struct MockWallet {
     outpoint_map: BTreeMap<OutputId, ScanTarget>,
     shard_trees: ShardTrees,
     pq_ledger: PqLedger,
+    pending_keyrings: BTreeMap<crate::keys::KeyringId, BlockHeight>,
 }
 impl MockWalletError {}
 
@@ -110,6 +111,7 @@ impl MockWalletBuilder {
             outpoint_map: self.outpoint_map,
             shard_trees: self.shard_trees,
             pq_ledger: PqLedger::default(),
+            pending_keyrings: BTreeMap::new(),
         }
     }
 }
@@ -148,6 +150,12 @@ impl SyncWallet for MockWallet {
 
     fn get_sync_state_mut(&mut self) -> Result<&mut crate::wallet::SyncState, Self::Error> {
         Ok(&mut self.sync_state)
+    }
+
+    fn get_pending_keyrings_mut(
+        &mut self,
+    ) -> Result<&mut BTreeMap<crate::keys::KeyringId, BlockHeight>, Self::Error> {
+        Ok(&mut self.pending_keyrings)
     }
 
     fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error> {

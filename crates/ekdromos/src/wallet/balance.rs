@@ -548,6 +548,7 @@ impl LightWallet {
                     && self.can_build_witness::<N>(transaction.status().get_height(), anchor_height)
                     && (include_potentially_spent_notes
                         || self.note_spends_confirmed(
+                            account_id.keyring_id,
                             transaction.status().get_height(),
                             spend_horizon,
                             note.refetch_nullifier_ranges(),

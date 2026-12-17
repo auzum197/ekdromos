@@ -3069,7 +3069,8 @@ mod nu8 {
                 let receivers = wallet.pq_receivers(ACCOUNT).to_vec();
                 let receivers = [(ACCOUNT.into(), receivers)].into();
                 ekdromos_common::pq::write_receivers(&mut later, &receivers).unwrap();
-                later.push(0);
+                // no imported keyrings and no pending keyrings
+                later.extend([0; 2]);
                 file.truncate(file.len() - later.len());
                 file[..8].copy_from_slice(&41u64.to_le_bytes());
 

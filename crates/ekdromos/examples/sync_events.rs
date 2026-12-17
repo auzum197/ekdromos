@@ -648,6 +648,15 @@ async fn handle_event(event: SequencedSyncEvent, view: &mut View, lc: &LightClie
         SyncEvent::TipMoved { to } => {
             view.line(&format!("tip moved to {to}"));
         }
+        SyncEvent::KeyringScanned {
+            keyring_id,
+            scanned_height,
+            end_height,
+        } => {
+            view.line(&format!(
+                "keyring {keyring_id}: old blocks scanned to {scanned_height} of {end_height}"
+            ));
+        }
     }
 }
 

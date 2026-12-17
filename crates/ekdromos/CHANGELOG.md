@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Added
+- A wallet can have more than one keyring. Each has its own birthday, accounts, balances and scan
+  progress, and all share the blocks, transactions and note commitment trees.
+  - `import_ufvk` of `LightWallet` and `LightClient` adds a unified full viewing key. The next sync
+    first scans the blocks that the wallet has, only for the new key. `SyncEvent::KeyringScanned`
+    reports the progress. The notes of the key are not spendable until this scan is complete.
+  - `import_pq_address` of `LightWallet` and `LightClient` watches the post-quantum receiver of an
+    address that is unrelated to the other keys.
+- `LightWallet::keyring_birthdays`, `LightWallet::accounts` and `LightWallet::account_keys`.
+- `LightClient::encoded_wallet`: the wallet in the encoding of its store, for a backup.
 - `wallet::keys::unified::encode_unified_address`, `default_encoding`, `Revision` and
   `DEFAULT_ADDRESS_REVISION`,
   re-exported from `ekdromos_common`. Revision 2 of ZIP 316 gives a `zu` or `tu` address. It is
@@ -59,10 +68,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `moved_to` in the JSON of a transaction summary: the destination pool of a pool move, or null.
 
 ### Changed
-- The fields of `LightWallet` with keys and chain data are private. `unified_key_store`,
-  `wallet_transactions`, `sync_state` and `shard_trees` are now methods that return a reference.
-  For `wallet_blocks`, `nullifier_map`, `outpoint_map` and write access, use the getters of the
-  `pepper_sync::wallet::traits`. The wallet file layout is the same.
+- The fields of `LightWallet` with keys and chain data are private. `wallet_transactions`,
+  `sync_state` and `shard_trees` are now methods that return a reference. `accounts` and
+  `account_keys` replace `unified_key_store`. For the other data and for write access, use the
+  getters of the `pepper_sync::wallet::traits`.
+- The account IDs of notes, coins, addresses and summaries are a `wallet::keys::KeyringAccountId`,
+  formerly a `zip32::AccountId`. Methods with an account parameter take both. A `zip32::AccountId`
+  is an account of `KeyringId::FIRST`, the keyring that the wallet was created with.
+- `LightWallet::transparent_addresses` returns the map by value.
+- `wallet::disk::WalletEncoder` encrypts and encodes the wallet. It replaces `LightWallet::save`,
+  `is_encrypted`, `set_passphrase`, `set_passphrase_with_params`, `change_passphrase` and
+  `remove_passphrase`. `LightWallet::new` has no encryption parameter, and
+  `LightWallet::read_encrypted` also returns the encoder. For a wallet in a `LightClient`, use
+  `is_encrypted`, `set_passphrase` and `remove_passphrase` of the client.
+- The wallet file layout is version 44. It appends the imported keyrings. Layouts 41 to 43 are still
+  read. Earlier releases cannot read layout 44.
 - `LightWallet::unified_addresses` and `LightClient::unified_addresses` include the post-quantum
   `tu` addresses from NU8. The key is a `wallet::keys::unified::WalletUnifiedAddressId`, formerly a
   `UnifiedAddressId`, and `LightWallet` returns the map by value. The value is a
@@ -72,7 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WalletUnifiedAddress`. They fail with `KeyError::SaplingClosedToDeposits` for a Sapling receiver when NU8 is active at the
   next block. The Sapling pool takes no new value from NU8 (ZIP 219). The wallet still scans and
   spends Sapling notes.
-- The wallet file layout is version 43. Version 42 appends the post-quantum receivers and coins, and
+- Version 42 of the wallet file layout appends the post-quantum receivers and coins, and
   version 43 adds the revision of each unified address. Layouts 41 and 42 are still read, and their
   addresses get Revision 0. Earlier releases cannot read layout 43.
 - A transaction summary lists the post-quantum transparent outputs of a v7 transaction. Those that

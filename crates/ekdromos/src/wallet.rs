@@ -199,6 +199,7 @@ impl LightWallet {
             pq_ledger: PqLedger::default(),
             pq_receivers: BTreeMap::new(),
             imported_keyrings: BTreeMap::new(),
+            pending_keyrings: BTreeMap::new(),
         })?;
 
         Ok(wallet)

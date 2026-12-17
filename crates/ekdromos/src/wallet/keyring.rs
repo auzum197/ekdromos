@@ -5,16 +5,23 @@ use std::collections::BTreeMap;
 use bip0039::Mnemonic;
 use ekdromos_common::pq::{PqKeyId, PqReceiver};
 use pepper_sync::{
-    keys::{KeyringAccountId, KeyringId, transparent::TransparentAddressId},
+    keys::{
+        KeyringAccountId, KeyringId,
+        transparent::{TransparentAddressId, TransparentScope, encode_address},
+    },
     wallet::KeyIdInterface as _,
 };
+use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
+use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::AccountId;
 
 use super::{
     LightWallet,
-    error::KeyringImportError,
-    keys::unified::{UnifiedAddressId, UnifiedKeyStore, WalletUnifiedAddress},
+    error::{KeyError, KeyringImportError},
+    keys::unified::{
+        DEFAULT_ADDRESS_REVISION, UnifiedAddressId, UnifiedKeyStore, WalletUnifiedAddress,
+    },
 };
 
 /// Keys that enter a wallet together, with their addresses.
@@ -96,6 +103,70 @@ impl LightWallet {
         self.keyrings.insert(keyring_id, keyring);
         self.mark_dirty();
         Ok(keyring_id)
+    }
+
+    /// Adds the keys of `ufvk` in a new keyring, which shares the blocks, transactions and note
+    /// commitment trees of the wallet. The key can be unrelated to the other keys.
+    ///
+    /// The keyring has one account, [`KeyringId::first_account`]. The next sync first scans the
+    /// blocks from `birthday` that the wallet already has, only for this keyring. Until then, its
+    /// notes are not spendable, because their spends can be unknown.
+    pub fn import_ufvk(
+        &mut self,
+        ufvk: String,
+        birthday: BlockHeight,
+    ) -> Result<KeyringId, KeyringImportError> {
+        let keys = UnifiedKeyStore::new_from_ufvk(self.chain_type, ufvk)?;
+        let viewing_key = UnifiedFullViewingKey::try_from(&keys)?;
+        for (account_id, account_keys) in self.accounts() {
+            if shares_a_key(&viewing_key, &account_keys.try_into()?) {
+                return Err(KeyringImportError::AlreadyInWallet(account_id));
+            }
+        }
+        let keyring_id = self.add_keyring(Keyring::new(
+            None,
+            birthday,
+            BTreeMap::from([(AccountId::ZERO, keys)]),
+        ))?;
+        self.chain.pending_keyrings.insert(keyring_id, birthday);
+        self.add_first_addresses(keyring_id.first_account())?;
+        Ok(keyring_id)
+    }
+
+    /// Derives the addresses that every account starts with.
+    fn add_first_addresses(&mut self, account_id: KeyringAccountId) -> Result<(), KeyError> {
+        let keys = self
+            .account_keys(account_id)
+            .ok_or(KeyError::NoAccountKeys)?;
+        let unified = keys
+            .default_receivers()
+            .map(|receivers| keys.find_unified_address(0, receivers))
+            .transpose()?;
+        let transparent = match keys
+            .generate_transparent_address(NonHardenedChildIndex::ZERO, TransparentScope::External)
+        {
+            Ok(address) => Some(address),
+            Err(KeyError::NoViewCapability) => None,
+            Err(e) => return Err(e),
+        };
+        if let Some((address_index, address)) = unified {
+            let address_id = UnifiedAddressId {
+                account_id,
+                address_index,
+            };
+            let address = WalletUnifiedAddress::new(address, DEFAULT_ADDRESS_REVISION);
+            self.insert_shielded_address(address_id, address);
+        }
+        if let Some(address) = transparent {
+            let address_id = TransparentAddressId::new(
+                account_id,
+                TransparentScope::External,
+                NonHardenedChildIndex::ZERO,
+            );
+            let address = encode_address(&self.chain_type, address);
+            self.insert_transparent_address(address_id, address);
+        }
+        Ok(())
     }
 
     /// The keyring that the wallet was created with.
@@ -181,4 +252,13 @@ impl LightWallet {
             keyring.transparent_addresses.insert(address_id, address);
         }
     }
+}
+
+/// Whether both keys find the outputs of one pool.
+fn shares_a_key(a: &UnifiedFullViewingKey, b: &UnifiedFullViewingKey) -> bool {
+    let sapling = a.sapling().map(|key| key.to_bytes());
+    let transparent = a.p2pkh().map(|key| key.serialize());
+    (a.orchard().is_some() && a.orchard() == b.orchard())
+        || (sapling.is_some() && sapling == b.sapling().map(|key| key.to_bytes()))
+        || (transparent.is_some() && transparent == b.p2pkh().map(|key| key.serialize()))
 }

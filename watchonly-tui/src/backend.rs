@@ -499,6 +499,13 @@ impl Backend {
                     + u64::from(already_scanned_ironwood_outputs),
                 scanned_blocks: u64::from(already_scanned_blocks),
             }),
+            SyncEvent::KeyringScanned {
+                scanned_height,
+                end_height,
+                ..
+            } => self.send(Action::Notice(format!(
+                "old blocks of an imported key: {scanned_height} of {end_height}"
+            ))),
             SyncEvent::ScanPlanUpdated { ranges } => {
                 self.sync_note(SyncNote::ScanPlanUpdated {
                     ranges: ranges

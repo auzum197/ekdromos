@@ -424,8 +424,8 @@ fn in_current_layout(mut bytes: Vec<u8>, fresh: &WalletFile) -> Vec<u8> {
 
     bytes[..8].copy_from_slice(&WalletFile::VERSION.to_le_bytes());
     PqLedger::default().write(&mut bytes, ()).unwrap();
-    // no receivers and no imported keyrings
-    bytes.extend([0; 2]);
+    // no receivers, no imported keyrings and no pending keyrings
+    bytes.extend([0; 3]);
     bytes
 }
 
@@ -466,6 +466,7 @@ fn wallet(
         pq_ledger: PqLedger::default(),
         pq_receivers: BTreeMap::new(),
         imported_keyrings: BTreeMap::new(),
+        pending_keyrings: BTreeMap::new(),
     }
 }
 

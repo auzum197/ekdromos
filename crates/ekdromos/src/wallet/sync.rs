@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use ekdromos_common::pq::{PqLedger, WatchedReceivers};
 use pepper_sync::{
-    keys::{KeyringAccountId, transparent::TransparentAddressId},
+    keys::{KeyringAccountId, KeyringId, transparent::TransparentAddressId},
     wallet::{
         NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, WalletBlock,
         traits::{
@@ -50,6 +50,12 @@ impl SyncWallet for LightWallet {
 
     fn get_sync_state_mut(&mut self) -> Result<&mut SyncState, Self::Error> {
         Ok(&mut self.chain.sync_state)
+    }
+
+    fn get_pending_keyrings_mut(
+        &mut self,
+    ) -> Result<&mut BTreeMap<KeyringId, BlockHeight>, Self::Error> {
+        Ok(&mut self.chain.pending_keyrings)
     }
 
     fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error> {

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use zip32::DiversifierIndex;
 
-use crate::keys::KeyringAccountId;
+use crate::keys::{KeyringAccountId, KeyringId};
 use orchard::tree::MerkleHashOrchard;
 use shardtree::ShardTree;
 use shardtree::store::memory::MemoryShardStore;
@@ -42,6 +42,12 @@ pub trait SyncWallet {
 
     /// Returns a mutable reference to wallet sync state.
     fn get_sync_state_mut(&mut self) -> Result<&mut SyncState, Self::Error>;
+
+    /// Returns the next block to scan for each keyring that was imported after the first sync. The
+    /// other keyrings have no entry.
+    fn get_pending_keyrings_mut(
+        &mut self,
+    ) -> Result<&mut BTreeMap<KeyringId, BlockHeight>, Self::Error>;
 
     /// Returns a reference to the post-quantum transparent coins of the wallet.
     fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error>;

@@ -318,6 +318,7 @@ impl LightWallet {
                                 && note.key_id().account_id() == account
                                 && (include_potentially_spent_notes
                                     || self.note_spends_confirmed(
+                                        account.keyring_id,
                                         transaction.status().get_height(),
                                         spend_horizon,
                                         note.refetch_nullifier_ranges(),
@@ -374,6 +375,10 @@ impl LightWallet {
                                     // scanned as all relevant transactions containing transparent spends are known and
                                     // targetted before scanning begins.
                                     transaction.status().get_height() >= spend_horizon
+                                        && !self
+                                            .chain
+                                            .pending_keyrings
+                                            .contains_key(&coin.key_id().account_id().keyring_id)
                                 }
                         })
                         .collect()

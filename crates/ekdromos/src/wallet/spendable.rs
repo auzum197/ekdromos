@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use pepper_sync::keys::KeyringId;
 use pepper_sync::sync::{ScanPriority, ScanRange};
 use pepper_sync::wallet::NoteInterface;
 use zcash_protocol::ShieldedPool;
@@ -53,14 +54,17 @@ impl LightWallet {
     ///
     /// Requires that `note_height >= spend_horizon` (all ranges above the note are scanned) and that every
     /// `refetch_nullifier_range` recorded on the note is fully contained within a `Scanned` scan range
-    /// (nullifiers that were discarded due to memory constraints have since been re-fetched).
+    /// (nullifiers that were discarded due to memory constraints have since been re-fetched). The old blocks must
+    /// also be scanned for the keyring of the note, see [`super::chain::ChainState::pending_keyrings`].
     pub(crate) fn note_spends_confirmed(
         &self,
+        keyring_id: KeyringId,
         note_height: BlockHeight,
         spend_horizon: BlockHeight,
         refetch_nullifier_ranges: &[std::ops::Range<BlockHeight>],
     ) -> bool {
-        note_height >= spend_horizon
+        !self.chain.pending_keyrings.contains_key(&keyring_id)
+            && note_height >= spend_horizon
             && refetch_nullifier_ranges.iter().all(|refetch_range| {
                 self.chain
                     .sync_state

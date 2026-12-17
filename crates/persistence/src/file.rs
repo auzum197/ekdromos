@@ -100,6 +100,8 @@ pub struct WalletFile {
     pub pq_receivers: PqReceivers,
     /// The keyrings after the first.
     pub imported_keyrings: BTreeMap<KeyringId, ImportedKeyring>,
+    /// Next block to scan for each keyring whose old blocks are not scanned yet.
+    pub pending_keyrings: BTreeMap<KeyringId, BlockHeight>,
 }
 
 /// Borrowed view of what goes into a wallet file, so a wallet can be written without
@@ -140,6 +142,8 @@ pub struct WalletFileRef<'a> {
     /// The birthday and the keys of the keyrings after the first.
     pub imported_keyrings:
         BTreeMap<KeyringId, (BlockHeight, &'a BTreeMap<AccountId, UnifiedKeyStore>)>,
+    /// Next block to scan for each keyring whose old blocks are not scanned yet.
+    pub pending_keyrings: &'a BTreeMap<KeyringId, BlockHeight>,
 }
 
 impl<'a> From<&'a WalletFile> for WalletFileRef<'a> {
@@ -166,6 +170,7 @@ impl<'a> From<&'a WalletFile> for WalletFileRef<'a> {
                 .iter()
                 .map(|(id, keyring)| (*id, (keyring.birthday, &keyring.unified_key_store)))
                 .collect(),
+            pending_keyrings: &file.pending_keyrings,
         }
     }
 }
@@ -379,6 +384,26 @@ impl WalletFile {
             BTreeMap::new()
         };
 
+        let pending_keyrings: BTreeMap<_, _> = if version >= 44 {
+            collect_unique(
+                Vector::read(&mut reader, |r| {
+                    let keyring_id = KeyringId::from(r.read_u32::<LittleEndian>()?);
+                    let next_height = BlockHeight::from_u32(r.read_u32::<LittleEndian>()?);
+                    Ok((keyring_id, next_height))
+                })?,
+                BTreeMap::len,
+                "pending keyring",
+            )?
+        } else {
+            BTreeMap::new()
+        };
+        if pending_keyrings
+            .keys()
+            .any(|keyring_id| !imported_keyrings.contains_key(keyring_id))
+        {
+            return Err(invalid_data("a pending keyring was not imported"));
+        }
+
         let has_keys = |account_id: &KeyringAccountId| {
             let key_stores = if account_id.keyring_id == KeyringId::FIRST {
                 Some(&unified_key_store)
@@ -446,6 +471,7 @@ impl WalletFile {
             pq_ledger,
             pq_receivers,
             imported_keyrings,
+            pending_keyrings,
         })
     }
 }
@@ -574,6 +600,14 @@ impl WalletFileRef<'_> {
                 w.write_u32::<LittleEndian>((*birthday).into())?;
                 write_key_stores(w, key_stores, self.chain_type)
             },
+        )?;
+        Vector::write(
+            &mut writer,
+            &self.pending_keyrings.iter().collect::<Vec<_>>(),
+            |w, (keyring_id, next_height)| {
+                w.write_u32::<LittleEndian>((**keyring_id).into())?;
+                w.write_u32::<LittleEndian>((**next_height).into())
+            },
         )
     }
 }
@@ -650,6 +684,7 @@ mod tests {
             pq_ledger: PqLedger::default(),
             pq_receivers: BTreeMap::new(),
             imported_keyrings: BTreeMap::new(),
+            pending_keyrings: BTreeMap::new(),
         }
     }
 
@@ -928,8 +963,8 @@ mod tests {
     }
 
     /// The bytes after the price list of a wallet with only the first keyring: the version of the
-    /// post-quantum ledger and four empty vectors.
-    const EMPTY_LAYOUT_44_LEN: usize = 5;
+    /// post-quantum ledger and five empty vectors.
+    const EMPTY_LAYOUT_44_LEN: usize = 6;
 
     /// A wallet with a viewing key and a post-quantum receiver that were imported later. Both use
     /// account zero, like the first keyring.
@@ -951,6 +986,7 @@ mod tests {
             };
             file.imported_keyrings.insert(id, keyring);
         }
+        file.pending_keyrings.insert(viewing, birthday + 10);
         file.transparent_addresses.insert(TransparentAddressId::new(
             viewing.first_account(),
             TransparentScope::External,
@@ -980,6 +1016,7 @@ mod tests {
         assert_eq!(bytes(&read_back), written);
         assert_eq!(read_back.pq_receivers, file.pq_receivers);
         assert_eq!(read_back.pq_ledger, file.pq_ledger);
+        assert_eq!(read_back.pending_keyrings, file.pending_keyrings);
         assert_eq!(read_back.transparent_addresses, file.transparent_addresses);
         let keyrings = |file: &WalletFile| -> Vec<_> {
             let keyrings = file.imported_keyrings.iter();

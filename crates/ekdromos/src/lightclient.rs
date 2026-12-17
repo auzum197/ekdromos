@@ -506,6 +506,15 @@ impl LightClient {
             .import_pq_viewing_key(account_id, viewing_key)
     }
 
+    /// Wrapper for [`crate::wallet::LightWallet::import_ufvk`].
+    pub async fn import_ufvk(
+        &mut self,
+        ufvk: String,
+        birthday: BlockHeight,
+    ) -> Result<KeyringId, KeyringImportError> {
+        self.wallet().write().await.import_ufvk(ufvk, birthday)
+    }
+
     /// Wrapper for [`crate::wallet::LightWallet::import_pq_address`].
     pub async fn import_pq_address(
         &mut self,
@@ -602,6 +611,8 @@ impl std::fmt::Debug for LightClient {
 
 #[cfg(test)]
 mod darkside;
+#[cfg(test)]
+mod imported_keys_tests;
 #[cfg(test)]
 mod mock_chain_tests;
 

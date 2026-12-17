@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncation there and was cleared with a truncation error instead.
 
 ### Added
+- Sync scans the old blocks for a keyring that was imported after the first sync. It runs before the
+  normal scan, reads the blocks with the keys of that keyring only, and continues after a stop.
+  `events::SyncEvent::KeyringScanned` reports the progress.
 - Sync reads the known bundles of a v7 transaction with unknown bundles and stores its original
   bytes. Before, such a transaction stopped the sync, also if it was in the mempool and did not
   belong to the wallet. The ID of the transaction comes from its block and is not checked, because
@@ -86,6 +89,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `config::DEFAULT_EVENT_CHANNEL_CAPACITY`). Serialized version incremented to 2.
 
 ### Changed
+- `wallet::traits::SyncWallet`: new methods `get_pending_keyrings_mut`, `get_watched_pq_receivers` and
+  `add_transparent_address`, which replaces `get_transparent_addresses_mut`.
+  `get_transparent_addresses` returns the map by value. The accounts are a `keys::KeyringAccountId`.
+- Post-quantum coins are scanned with separate progress for each keyring.
 - The wallet state types, the key identifiers, the scan scheduler, the scan ranges, the sync
   configuration and their codecs moved to `ekdromos-common`. Every item is re-exported from its
   original path, so `use pepper_sync::…` paths are unchanged.

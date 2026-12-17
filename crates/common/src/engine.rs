@@ -136,6 +136,10 @@ pub trait WalletTransactionOps: sealed::Sealed {
     /// Records the parts that the scan did not know.
     #[must_use]
     fn with_unrecognized(self, unrecognized: Option<UnrecognizedParts>) -> Self;
+
+    /// Adds the coins and notes of `other`, the same transaction scanned with other keys. Those
+    /// that this one has keep their spend status.
+    fn add_outputs_of(&mut self, other: Self);
 }
 
 impl WalletTransactionOps for WalletTransaction {
@@ -172,6 +176,50 @@ impl WalletTransactionOps for WalletTransaction {
         self.unrecognized = unrecognized;
         self
     }
+
+    fn add_outputs_of(&mut self, other: Self) {
+        add_missing(
+            &mut self.transparent_coins,
+            other.transparent_coins,
+            |coin| coin.output_id,
+        );
+        add_missing(&mut self.sapling_notes, other.sapling_notes, |note| {
+            note.output_id
+        });
+        add_missing(&mut self.orchard_notes, other.orchard_notes, |note| {
+            note.output_id
+        });
+        add_missing(&mut self.ironwood_notes, other.ironwood_notes, |note| {
+            note.output_id
+        });
+        add_missing(
+            &mut self.outgoing_sapling_notes,
+            other.outgoing_sapling_notes,
+            |note| note.output_id,
+        );
+        add_missing(
+            &mut self.outgoing_orchard_notes,
+            other.outgoing_orchard_notes,
+            |note| note.output_id,
+        );
+        add_missing(
+            &mut self.outgoing_ironwood_notes,
+            other.outgoing_ironwood_notes,
+            |note| note.output_id,
+        );
+    }
+}
+
+fn add_missing<O>(outputs: &mut Vec<O>, others: Vec<O>, output_id: fn(&O) -> OutputId) {
+    for other in others {
+        if !outputs
+            .iter()
+            .any(|output| output_id(output) == output_id(&other))
+        {
+            outputs.push(other);
+        }
+    }
+    outputs.sort_by_key(output_id);
 }
 
 /// Engine constructor of [`TransparentCoin`].
@@ -376,6 +424,9 @@ pub trait SyncStateOps: sealed::Sealed {
 
     /// Drops scan targets at or below `fully_scanned_height`, which have all been scanned.
     fn remove_scanned_scan_targets(&mut self, fully_scanned_height: BlockHeight);
+
+    /// Adds a scanned range from `birthday` to the first range, if `birthday` is below it.
+    fn extend_to_birthday(&mut self, birthday: BlockHeight);
 
     /// Returns each range that is in work to a priority that the scheduler selects again.
     ///

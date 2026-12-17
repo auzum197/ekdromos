@@ -74,6 +74,9 @@ pub enum KeyringImportError {
     /// The string is not a unified address of the chain.
     #[error("not a unified address of the chain: {0}")]
     Address(std::io::Error),
+    /// The viewing key is not valid.
+    #[error(transparent)]
+    Key(#[from] KeyError),
     /// The address has no post-quantum receiver.
     #[error("the address has no post-quantum receiver")]
     NoPqReceiver,

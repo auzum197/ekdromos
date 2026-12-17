@@ -27,6 +27,7 @@ use tokio::sync::broadcast;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
 
+use crate::keys::KeyringId;
 use crate::sync::{ScanPriority, ScanRange};
 
 /// Wall-clock cost of the commit phase, split into its sub-phases for tuning. The sub-phases
@@ -131,6 +132,16 @@ pub enum SyncEvent {
         already_scanned_ironwood_outputs: u32,
         /// Blocks scanned in previous sessions.
         already_scanned_blocks: u32,
+    },
+    /// A batch of old blocks was scanned for a keyring that was imported after the first sync. These
+    /// events come before [`Self::SessionStarted`], and its totals do not include the blocks.
+    KeyringScanned {
+        /// The imported keyring.
+        keyring_id: KeyringId,
+        /// The last block that was scanned for it.
+        scanned_height: BlockHeight,
+        /// The last block to scan before the normal scan starts.
+        end_height: BlockHeight,
     },
     /// A complete snapshot of the scheduler's current chain ranges. This is advisory and is
     /// replaced by the next snapshot after a lagged stream or a later scheduler change.

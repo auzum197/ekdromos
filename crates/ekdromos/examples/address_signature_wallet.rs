@@ -8,11 +8,11 @@ use std::num::NonZeroU32;
 
 use ekdromos::address_signature::{verify_receive_authority, verify_spend_authority};
 use ekdromos::config::{Birthday, ChainType, WalletConfig};
-use ekdromos::wallet::{LightWallet, WalletSettings};
+use ekdromos::wallet::{WalletDb, WalletSettings};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let chain_type = ChainType::Mainnet;
-    let wallet = LightWallet::new(
+    let wallet = WalletDb::new(
         chain_type,
         WalletConfig::NewSeed {
             no_of_accounts: NonZeroU32::MIN,

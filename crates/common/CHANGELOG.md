@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `keys::KeyringId` and `keys::KeyringAccountId`: an account of one of the keyrings of a wallet.
+- `keys::WalletId` and `keys::WalletAccountId`: an account of one of the wallets of a wallet.
 - `pq::WatchedReceivers` and `pq::append_receivers`.
 - `wallet::WalletTransaction::with_outputs_of` and `has_outputs_of`: the coins and notes of selected
   accounts.
@@ -70,9 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `account_id` of `keys::KeyId`, `keys::UnifiedAddressId`, `keys::TransparentAddressId`, `pq::PqKeyId`
-  and `wallet::KeyIdInterface` is a `keys::KeyringAccountId`. The encoding of an account of the first
-  keyring is the same.
-- `pq::PqLedger` has the coins and the scanned block of each keyring, but no receivers. The wallet
+  and `wallet::KeyIdInterface` is a `keys::WalletAccountId`. The encoding of an account of the first
+  wallet is the same.
+- `pq::PqLedger` has the coins and the scanned block of each wallet, but no receivers. The wallet
   file stores its parts, so it does not implement `ReadableWriteable`. `read_with_receivers` reads the
   ledger of the wallet file layouts 42 and 43.
 - `wallet::OutgoingNoteInterface::encoded_recipient`, for an Orchard receiver, and

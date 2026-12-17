@@ -31,7 +31,7 @@ use zcash_transparent::address::Script;
 
 use crate::{
     keys::{
-        KeyId, KeyringAccountId, TransparentAddressId, TransparentScope, decode_unified_address,
+        KeyId, TransparentAddressId, TransparentScope, WalletAccountId, decode_unified_address,
     },
     serialization::{ReadableWriteable, check_oldest_version, collect_unique, invalid_data},
     status::ConfirmationStatus,
@@ -82,7 +82,7 @@ impl OutputId {
 impl KeyId {
     /// Unversioned: the account id followed by the scope tag.
     pub fn read<R: Read>(mut reader: R) -> std::io::Result<Self> {
-        let account_id = KeyringAccountId::read(&mut reader)?;
+        let account_id = WalletAccountId::read(&mut reader)?;
         let scope = match reader.read_u8()? {
             0 => Ok(zip32::Scope::External),
             1 => Ok(zip32::Scope::Internal),
@@ -104,7 +104,7 @@ impl KeyId {
 impl TransparentAddressId {
     /// Unversioned: the account id, the scope tag, then the address index.
     pub fn read<R: Read>(mut reader: R) -> std::io::Result<Self> {
-        let account_id = KeyringAccountId::read(&mut reader)?;
+        let account_id = WalletAccountId::read(&mut reader)?;
         let scope = TransparentScope::try_from(reader.read_u8()?)?;
         let address_index = NonHardenedChildIndex::from_index(reader.read_u32::<LittleEndian>()?)
             .ok_or_else(|| {

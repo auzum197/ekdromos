@@ -626,7 +626,7 @@ mod fast {
     }
 
     pub mod tex {
-        use ekdromos::{testutils, wallet::LightWallet};
+        use ekdromos::{testutils, wallet::WalletDb};
         use pepper_sync::keys::decode_address;
         use zcash_client_backend::address::Address;
         use zcash_primitives::transaction::TxId;
@@ -634,7 +634,7 @@ mod fast {
 
         use super::*;
 
-        fn first_taddr_to_tex(wallet: &LightWallet) -> ZcashAddress {
+        fn first_taddr_to_tex(wallet: &WalletDb) -> ZcashAddress {
             let taddrs = wallet.transparent_addresses();
             let taddr = taddrs.values().next().unwrap();
             let Address::Transparent(taddr) =

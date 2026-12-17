@@ -1,6 +1,6 @@
 //! All things needed to create, manaage, and use notes
 
-use pepper_sync::keys::KeyringAccountId;
+use pepper_sync::keys::WalletAccountId;
 use pepper_sync::wallet::KeyIdInterface;
 use shardtree::store::ShardStore;
 use zcash_primitives::transaction::TxId;
@@ -10,7 +10,7 @@ use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::value::Zatoshis;
 
-use super::LightWallet;
+use super::WalletDb;
 use super::error::WalletError;
 use ekdromos_common::status::ConfirmationStatus;
 use pepper_sync::wallet::NoteInterface;
@@ -122,7 +122,7 @@ impl std::fmt::Display for SpendStatus {
     }
 }
 
-impl LightWallet {
+impl WalletDb {
     /// Returns the transaction the given `output` belongs to.
     pub fn output_transaction(&self, output: &impl OutputInterface) -> &WalletTransaction {
         self.chain
@@ -246,7 +246,7 @@ impl LightWallet {
         &'a self,
         anchor_height: BlockHeight,
         exclude: &'a [OutputId],
-        account: KeyringAccountId,
+        account: WalletAccountId,
         include_potentially_spent_notes: bool,
     ) -> Result<Vec<&'a N>, WalletError> {
         let Some(spend_horizon) = self.spend_horizon(false) else {
@@ -318,7 +318,7 @@ impl LightWallet {
                                 && note.key_id().account_id() == account
                                 && (include_potentially_spent_notes
                                     || self.note_spends_confirmed(
-                                        account.keyring_id,
+                                        account.wallet_id,
                                         transaction.status().get_height(),
                                         spend_horizon,
                                         note.refetch_nullifier_ranges(),
@@ -378,7 +378,7 @@ impl LightWallet {
                                         && !self
                                             .chain
                                             .next_blocks
-                                            .contains_key(&coin.key_id().account_id().keyring_id)
+                                            .contains_key(&coin.key_id().account_id().wallet_id)
                                 }
                         })
                         .collect()
@@ -400,7 +400,7 @@ impl LightWallet {
         remaining_value_needed: &mut RemainingNeeded,
         anchor_height: BlockHeight,
         exclude: &'a [OutputId],
-        account: KeyringAccountId,
+        account: WalletAccountId,
         include_potentially_spent_notes: bool,
     ) -> Result<Vec<&'a N>, WalletError> {
         let target_value = match remaining_value_needed {

@@ -23,7 +23,7 @@ use pepper_sync::{
     SyncStrategy,
     error::SyncError,
     events::SyncEmitter,
-    keys::{KeyringAccountId, KeyringId, transparent::TransparentAddressId},
+    keys::{WalletAccountId, WalletId, transparent::TransparentAddressId},
     sync::SyncResult,
     wallet::SyncMode,
 };
@@ -33,19 +33,19 @@ use crate::{
     address_signature::{ReceiveAuthoritySignature, SignError, SpendAuthoritySignature},
     config::{Birthday, ChainType, WalletConfig},
     wallet::{
-        LightWallet,
+        WalletDb,
         balance::AccountBalance,
         disk::WalletEncoder,
         encryption::{self, EncryptionConfig, WalletEncryptionError},
         error::{
-            BalanceError, KeyError, KeyringImportError, SummaryError, ViewOnlyExportError,
-            WalletError,
+            BalanceError, KeyError, SummaryError, ViewOnlyExportError, WalletError,
+            WalletImportError,
         },
-        keyring::{KeyringRemovalError, UnknownKeyring},
         keys::unified::{
             ReceiverSelection, Revision, UnifiedAddressId, WalletUnifiedAddress,
             WalletUnifiedAddressId,
         },
+        light_wallet::{UnknownWallet, WalletRemovalError},
         summary::data::{
             ReceivedTotals, TransactionSummaries, TransactionSummary, WalletEvents,
             finsight::{TotalMemoBytesToAddress, TotalSendsToAddress, TotalValueToAddress},
@@ -53,7 +53,7 @@ use crate::{
     },
 };
 use ekdromos_persistence::WalletFileError;
-use error::{CreateError, KeyringChangeError, LightClientError, OpenError};
+use error::{CreateError, LightClientError, OpenError, WalletChangeError};
 use save::SaveState;
 use store::WalletStore;
 
@@ -73,7 +73,7 @@ struct WalletMeta {
     /// The mnemonic seed phrase, if this is a spending wallet.
     mnemonic: Option<Mnemonic>,
     /// The locked mutable wallet state.
-    wallet_data: Arc<RwLock<LightWallet>>,
+    wallet_data: Arc<RwLock<WalletDb>>,
 }
 
 impl std::fmt::Debug for WalletMeta {
@@ -87,9 +87,9 @@ impl std::fmt::Debug for WalletMeta {
 }
 
 impl WalletMeta {
-    /// Creates a new `WalletMeta` by wrapping a [`crate::wallet::LightWallet`] in a lock alongside metadata and
+    /// Creates a new `WalletMeta` by wrapping a [`crate::wallet::WalletDb`] in a lock alongside metadata and
     /// immutable wallet data.
-    fn new(wallet: LightWallet) -> Self {
+    fn new(wallet: WalletDb) -> Self {
         Self {
             chain_type: wallet.chain_type(),
             birthday: wallet.birthday(),
@@ -111,13 +111,13 @@ pub enum Unlock {
     Passphrase(String),
 }
 
-/// Struct which owns and manages the [`crate::wallet::LightWallet`]. Responsible for network operations such as
+/// Struct which owns and manages the [`crate::wallet::WalletDb`]. Responsible for network operations such as
 /// storing the indexer URI, creating gRPC clients and syncing the wallet to the blockchain.
 ///
 /// `sync_mode` publishes the [`pepper_sync::wallet::SyncMode`] to the sync engine, which wakes on every change.
 pub struct LightClient {
     sources: Arc<SourceSet>,
-    strategy: Arc<dyn SyncStrategy<ChainType, LightWallet>>,
+    strategy: Arc<dyn SyncStrategy<ChainType, WalletDb>>,
     events: Option<Arc<dyn EventReceiver>>,
     wallet: WalletMeta,
     sync_mode: watch::Sender<SyncMode>,
@@ -133,7 +133,7 @@ pub struct LightClientBuilder {
     chain_type: ChainType,
     sources: Vec<Arc<dyn ChainSource>>,
     router: Arc<dyn Router>,
-    strategy: Arc<dyn SyncStrategy<ChainType, LightWallet>>,
+    strategy: Arc<dyn SyncStrategy<ChainType, WalletDb>>,
     events: Option<Arc<dyn EventReceiver>>,
 }
 
@@ -182,7 +182,7 @@ impl LightClientBuilder {
     }
 
     /// Replaces the default [`pepper_sync::Auto`] strategy.
-    pub fn sync(mut self, strategy: impl SyncStrategy<ChainType, LightWallet> + 'static) -> Self {
+    pub fn sync(mut self, strategy: impl SyncStrategy<ChainType, WalletDb> + 'static) -> Self {
         self.strategy = Arc::new(strategy);
         self
     }
@@ -214,7 +214,7 @@ impl LightClientBuilder {
             Encryption::None => None,
             Encryption::Passphrase(config) => Some(config),
         };
-        let wallet = LightWallet::new(chain_type, wallet_config)?;
+        let wallet = WalletDb::new(chain_type, wallet_config)?;
         let mut encoder = WalletEncoder::new(encryption).map_err(WalletError::from)?;
         if let Some(bytes) = encoder.encode_changes(&wallet)? {
             store.write(&bytes)?;
@@ -245,7 +245,7 @@ impl LightClientBuilder {
             (Unlock::Passphrase(_), false) => return Err(OpenError::NotEncrypted),
         };
         let (wallet, encoder) =
-            LightWallet::read_encrypted(bytes.as_slice(), self.chain_type, passphrase).map_err(
+            WalletDb::read_encrypted(bytes.as_slice(), self.chain_type, passphrase).map_err(
                 |e| match e {
                     WalletError::File(WalletFileError::Encryption(
                         WalletEncryptionError::DecryptionFailed,
@@ -320,9 +320,9 @@ impl LightClient {
     fn assemble(
         store: impl WalletStore,
         sources: SourceSet,
-        strategy: Arc<dyn SyncStrategy<ChainType, LightWallet>>,
+        strategy: Arc<dyn SyncStrategy<ChainType, WalletDb>>,
         events: Option<Arc<dyn EventReceiver>>,
-        wallet: LightWallet,
+        wallet: WalletDb,
         encoder: WalletEncoder,
     ) -> Self {
         let (sync_events, _root_receiver) =
@@ -371,7 +371,7 @@ impl LightClient {
 
     /// Returns a reference to the locked mutable wallet state.
     // TODO: remove this from public API and replace with APIs to pass through all wallet methods without the consumer having access to the rwlock
-    pub fn wallet(&self) -> &Arc<RwLock<LightWallet>> {
+    pub fn wallet(&self) -> &Arc<RwLock<WalletDb>> {
         &self.wallet.wallet_data
     }
 
@@ -402,12 +402,12 @@ impl LightClient {
         Ok(self.sources.info().await?.value)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::generate_unified_address`].
+    /// Wrapper for [`crate::wallet::WalletDb::generate_unified_address`].
     pub async fn generate_unified_address(
         &mut self,
         receivers: ReceiverSelection,
         revision: Revision,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<(UnifiedAddressId, WalletUnifiedAddress), KeyError> {
         self.wallet()
             .write()
@@ -415,10 +415,10 @@ impl LightClient {
             .generate_unified_address(receivers, revision, account_id)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::generate_transparent_address`].
+    /// Wrapper for [`crate::wallet::WalletDb::generate_transparent_address`].
     pub async fn generate_transparent_address(
         &mut self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
         enforce_no_gap: bool,
     ) -> Result<(TransparentAddressId, TransparentAddress), KeyError> {
         self.wallet()
@@ -454,7 +454,7 @@ impl LightClient {
         signer.sign_receive_authority(message, rand::rng())
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::unified_addresses`].
+    /// Wrapper for [`crate::wallet::WalletDb::unified_addresses`].
     pub async fn unified_addresses(
         &self,
     ) -> BTreeMap<WalletUnifiedAddressId, WalletUnifiedAddress> {
@@ -466,42 +466,42 @@ impl LightClient {
         self.wallet().read().await.transparent_addresses()
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::account_balance`].
+    /// Wrapper for [`crate::wallet::WalletDb::account_balance`].
     pub async fn account_balance(
         &self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<AccountBalance, BalanceError> {
         self.wallet().read().await.account_balance(account_id)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::pq_balance`].
+    /// Wrapper for [`crate::wallet::WalletDb::pq_balance`].
     pub async fn pq_balance(
         &self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Option<PqBalance>, zcash_protocol::value::BalanceError> {
         self.wallet().read().await.pq_balance(account_id)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::pq_receive_address`].
+    /// Wrapper for [`crate::wallet::WalletDb::pq_receive_address`].
     pub async fn pq_receive_address(
         &self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<PqReceiveAddress, PqKeyError> {
         self.wallet().write().await.pq_receive_address(account_id)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::export_pq_viewing_key`].
+    /// Wrapper for [`crate::wallet::WalletDb::export_pq_viewing_key`].
     pub async fn export_pq_viewing_key(
         &self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<String, PqKeyError> {
         self.wallet().read().await.export_pq_viewing_key(account_id)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::import_pq_viewing_key`].
+    /// Wrapper for [`crate::wallet::WalletDb::import_pq_viewing_key`].
     pub async fn import_pq_viewing_key(
         &mut self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
         viewing_key: &str,
     ) -> Result<(), PqKeyError> {
         self.wallet()
@@ -510,54 +510,54 @@ impl LightClient {
             .import_pq_viewing_key(account_id, viewing_key)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::import_ufvk`].
+    /// Wrapper for [`crate::wallet::WalletDb::import_ufvk`].
     pub async fn import_ufvk(
         &mut self,
         ufvk: String,
         birthday: BlockHeight,
-    ) -> Result<KeyringId, KeyringImportError> {
+    ) -> Result<WalletId, WalletImportError> {
         self.wallet().write().await.import_ufvk(ufvk, birthday)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::rename_keyring`].
-    pub async fn rename_keyring(
+    /// Wrapper for [`crate::wallet::WalletDb::rename_wallet`].
+    pub async fn rename_wallet(
         &mut self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
         name: String,
-    ) -> Result<(), UnknownKeyring> {
-        self.wallet().write().await.rename_keyring(keyring_id, name)
+    ) -> Result<(), UnknownWallet> {
+        self.wallet().write().await.rename_wallet(wallet_id, name)
     }
 
-    /// Excludes a keyring from sync, or includes it again, see
-    /// [`crate::wallet::LightWallet::set_keyring_paused`].
+    /// Excludes a wallet from sync, or includes it again, see
+    /// [`crate::wallet::WalletDb::set_wallet_paused`].
     ///
-    /// A pause applies at once: a running sync is stopped and started again without the keyring.
-    pub async fn set_keyring_paused(
+    /// A pause applies at once: a running sync is stopped and started again without the wallet.
+    pub async fn set_wallet_paused(
         &mut self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
         is_paused: bool,
-    ) -> Result<(), KeyringChangeError<UnknownKeyring>> {
-        self.change_keyrings(|wallet| wallet.set_keyring_paused(keyring_id, is_paused))
+    ) -> Result<(), WalletChangeError<UnknownWallet>> {
+        self.change_wallets(|wallet| wallet.set_wallet_paused(wallet_id, is_paused))
             .await
     }
 
-    /// Removes a keyring, see [`crate::wallet::LightWallet::remove_keyring`]. A running sync is
+    /// Removes a wallet, see [`crate::wallet::WalletDb::remove_wallet`]. A running sync is
     /// stopped and started again.
-    pub async fn remove_keyring(
+    pub async fn remove_wallet(
         &mut self,
-        keyring_id: KeyringId,
-    ) -> Result<(), KeyringChangeError<KeyringRemovalError>> {
-        self.change_keyrings(|wallet| wallet.remove_keyring(keyring_id))
+        wallet_id: WalletId,
+    ) -> Result<(), WalletChangeError<WalletRemovalError>> {
+        self.change_wallets(|wallet| wallet.remove_wallet(wallet_id))
             .await
     }
 
     /// Makes a change that a running sync must not miss. Sync has its keys from its start, so it is
     /// stopped before the change and started again after it. The result of the stopped sync is
     /// discarded.
-    async fn change_keyrings<E>(
+    async fn change_wallets<E>(
         &mut self,
-        change: impl FnOnce(&mut LightWallet) -> Result<(), E>,
-    ) -> Result<(), KeyringChangeError<E>> {
+        change: impl FnOnce(&mut WalletDb) -> Result<(), E>,
+    ) -> Result<(), WalletChangeError<E>> {
         let mode = self.sync_mode();
         let was_running = matches!(mode, SyncMode::Running | SyncMode::Paused);
         if was_running {
@@ -571,37 +571,37 @@ impl LightClient {
                 self.pause_sync().map_err(LightClientError::from)?;
             }
         }
-        changed.map_err(KeyringChangeError::Keyring)
+        changed.map_err(WalletChangeError::LightWallet)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::keyring_transaction_summaries`].
-    pub async fn keyring_transaction_summaries(
+    /// Wrapper for [`crate::wallet::WalletDb::wallet_transaction_summaries`].
+    pub async fn wallet_transaction_summaries(
         &self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
         reverse_sort: bool,
     ) -> Result<TransactionSummaries, SummaryError> {
         self.wallet()
             .read()
             .await
-            .keyring_transaction_summaries(keyring_id, reverse_sort)
+            .wallet_transaction_summaries(wallet_id, reverse_sort)
             .await
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::keyring_wallet_events`].
-    pub async fn keyring_wallet_events(
+    /// Wrapper for [`crate::wallet::WalletDb::wallet_events_of`].
+    pub async fn wallet_events_of(
         &self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
         sort_highest_to_lowest: bool,
     ) -> Result<WalletEvents, SummaryError> {
         self.wallet()
             .read()
             .await
-            .keyring_wallet_events(keyring_id, sort_highest_to_lowest)
+            .wallet_events_of(wallet_id, sort_highest_to_lowest)
             .await
     }
 
     /// The wallet without its seed and spending keys, in the encoding of a wallet store. A client
-    /// that opens it can watch all keyrings and needs no rescan.
+    /// that opens it can watch all wallets and needs no rescan.
     ///
     /// The viewing keys in it show all transactions, so give an `encryption` if the bytes leave the
     /// device. The key derivation of the passphrase is slow on purpose and blocks the thread.
@@ -617,19 +617,19 @@ impl LightClient {
         encoder.encode_view_only(&mut *self.wallet().write().await)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::import_pq_address`].
+    /// Wrapper for [`crate::wallet::WalletDb::import_pq_address`].
     pub async fn import_pq_address(
         &mut self,
         address: &str,
         birthday: BlockHeight,
-    ) -> Result<KeyringId, KeyringImportError> {
+    ) -> Result<WalletId, WalletImportError> {
         self.wallet()
             .write()
             .await
             .import_pq_address(address, birthday)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::transaction_summaries`].
+    /// Wrapper for [`crate::wallet::WalletDb::transaction_summaries`].
     pub async fn transaction_summaries(
         &self,
         reverse_sort: bool,
@@ -641,7 +641,7 @@ impl LightClient {
             .await
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::transaction_summary`].
+    /// Wrapper for [`crate::wallet::WalletDb::transaction_summary`].
     pub async fn transaction_summary(
         &self,
         txid: TxId,
@@ -649,7 +649,7 @@ impl LightClient {
         self.wallet().read().await.transaction_summary(txid)
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::wallet_events`].
+    /// Wrapper for [`crate::wallet::WalletDb::wallet_events`].
     pub async fn wallet_events(
         &self,
         sort_highest_to_lowest: bool,
@@ -661,7 +661,7 @@ impl LightClient {
             .await
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::messages_containing`].
+    /// Wrapper for [`crate::wallet::WalletDb::messages_containing`].
     pub async fn messages_containing(
         &self,
         filter: Option<&str>,
@@ -669,7 +669,7 @@ impl LightClient {
         self.wallet().read().await.messages_containing(filter).await
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::do_total_memobytes_to_address`].
+    /// Wrapper for [`crate::wallet::WalletDb::do_total_memobytes_to_address`].
     pub async fn do_total_memobytes_to_address(
         &self,
     ) -> Result<TotalMemoBytesToAddress, SummaryError> {
@@ -680,7 +680,7 @@ impl LightClient {
             .await
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::do_total_spends_to_address`].
+    /// Wrapper for [`crate::wallet::WalletDb::do_total_spends_to_address`].
     pub async fn do_total_spends_to_address(&self) -> Result<TotalSendsToAddress, SummaryError> {
         self.wallet()
             .read()
@@ -689,12 +689,12 @@ impl LightClient {
             .await
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::received_totals`].
+    /// Wrapper for [`crate::wallet::WalletDb::received_totals`].
     pub async fn received_totals(&self) -> ReceivedTotals {
         self.wallet().read().await.received_totals()
     }
 
-    /// Wrapper for [`crate::wallet::LightWallet::do_total_value_to_address`].
+    /// Wrapper for [`crate::wallet::WalletDb::do_total_value_to_address`].
     pub async fn do_total_value_to_address(&self) -> Result<TotalValueToAddress, SummaryError> {
         self.wallet().read().await.do_total_value_to_address().await
     }

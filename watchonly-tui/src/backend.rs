@@ -499,7 +499,7 @@ impl Backend {
                     + u64::from(already_scanned_ironwood_outputs),
                 scanned_blocks: u64::from(already_scanned_blocks),
             }),
-            SyncEvent::KeyringScanned {
+            SyncEvent::WalletScanned {
                 scanned_height,
                 end_height,
                 ..

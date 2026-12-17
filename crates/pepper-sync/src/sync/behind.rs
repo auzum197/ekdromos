@@ -1,10 +1,10 @@
-//! Scan of the blocks that other keyrings have and some do not, see [`super::keyrings`].
+//! Scan of the blocks that other wallets have and some do not, see [`super::wallets`].
 //!
 //! A note can only be found with its key, so these blocks must be read again. One scan reads them in
-//! height order for all keyrings that are behind, so that a spend follows its note and each block is
-//! requested once. It adds the results to the transactions and the trees of the other keyrings.
+//! height order for all wallets that are behind, so that a spend follows its note and each block is
+//! requested once. It adds the results to the transactions and the trees of the other wallets.
 //!
-//! It runs after the normal scan, up to the last block of it. A keyring that reaches this block is
+//! It runs after the normal scan, up to the last block of it. A wallet that reaches this block is
 //! active from then on.
 
 use std::{
@@ -21,8 +21,7 @@ use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade};
 
 use super::{
-    ScanPriority, ScanRange, check_bundles, discover_unified_addresses, keyrings, spend,
-    transparent,
+    ScanPriority, ScanRange, check_bundles, discover_unified_addresses, spend, transparent, wallets,
 };
 use crate::{
     client::{self, FetchRequest},
@@ -30,7 +29,7 @@ use crate::{
     engine::{SyncStateOps as _, WalletTransactionOps as _},
     error::{ScanError, ServerError, SyncError},
     events::{SyncEmitter, SyncEvent},
-    keys::{KeyringAccountId, KeyringId},
+    keys::{WalletAccountId, WalletId},
     scan::{
         DecryptedNoteData, ScanResults, scan,
         task::{self, ScanTask},
@@ -51,7 +50,7 @@ const MAX_BATCH_BLOCKS: u32 = 1_000;
 /// How [`BehindScan::run`] ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
-    /// No keyring is behind, except paused ones.
+    /// No wallet is behind, except paused ones.
     Complete,
     /// The sync was stopped.
     Stopped,
@@ -69,14 +68,14 @@ pub(super) struct BehindScan<'a, P, W> {
     pub(super) events: &'a SyncEmitter,
 }
 
-type Ufvks = HashMap<KeyringAccountId, UnifiedFullViewingKey>;
+type Ufvks = HashMap<WalletAccountId, UnifiedFullViewingKey>;
 
 /// The next batch to scan.
 struct Plan {
-    /// The keyrings that are scanned from `range.start`.
-    keyring_ids: BTreeSet<KeyringId>,
+    /// The wallets that are scanned from `range.start`.
+    wallet_ids: BTreeSet<WalletId>,
     ufvks: Ufvks,
-    /// It ends where another keyring starts, or after `last_block`.
+    /// It ends where another wallet starts, or after `last_block`.
     range: Range<BlockHeight>,
     /// The last block of the normal scan.
     last_block: BlockHeight,
@@ -110,14 +109,14 @@ where
         + SyncShardTrees
         + Send,
 {
-    /// Scans for the keyrings that are behind. The wallet is not locked during a download.
+    /// Scans for the wallets that are behind. The wallet data is not locked during a download.
     ///
-    /// The keyrings are selected again before each batch, so an import or a pause applies at once.
+    /// The wallets are selected again before each batch, so an import or a pause applies at once.
     pub(super) async fn run(
         &self,
         mut sync_mode: watch::Receiver<SyncMode>,
     ) -> Result<Outcome, SyncError<W::Error>> {
-        let mut scan_targets = BTreeMap::<KeyringId, BTreeSet<ScanTarget>>::new();
+        let mut scan_targets = BTreeMap::<WalletId, BTreeSet<ScanTarget>>::new();
         let mut previous_block: Option<WalletBlock> = None;
         let mut fetched: Option<Batch> = None;
         loop {
@@ -134,10 +133,10 @@ where
             };
             let start = plan.range.start;
 
-            for keyring_id in &plan.keyring_ids {
-                if !scan_targets.contains_key(keyring_id) {
-                    let targets = self.find_scan_targets(*keyring_id, &plan).await?;
-                    scan_targets.insert(*keyring_id, targets);
+            for wallet_id in &plan.wallet_ids {
+                if !scan_targets.contains_key(wallet_id) {
+                    let targets = self.find_scan_targets(*wallet_id, &plan).await?;
+                    scan_targets.insert(*wallet_id, targets);
                 }
             }
             let follows_previous = previous_block
@@ -154,9 +153,9 @@ where
 
             let batch_end = batch.range().end;
             let batch_targets = plan
-                .keyring_ids
+                .wallet_ids
                 .iter()
-                .filter_map(|keyring_id| scan_targets.get(keyring_id))
+                .filter_map(|wallet_id| scan_targets.get(wallet_id))
                 .flatten()
                 .filter(|target| batch.range().contains(&target.block_height))
                 .copied()
@@ -189,7 +188,7 @@ where
         }
     }
 
-    /// Plans the batch at the lowest next block. Returns `None` if no keyring is behind.
+    /// Plans the batch at the lowest next block. Returns `None` if no wallet is behind.
     async fn plan(&self) -> Result<Option<Plan>, SyncError<W::Error>> {
         let mut wallet = self.wallet.write().await;
         let last_block = wallet
@@ -198,13 +197,13 @@ where
             .fully_scanned_height()
             .expect("the normal scan is complete");
         let mut next_blocks = BTreeMap::new();
-        for keyring in keyrings::behind(&*wallet).map_err(SyncError::WalletError)? {
-            match keyring.next_block {
+        for scan_state in wallets::behind(&*wallet).map_err(SyncError::WalletError)? {
+            match scan_state.next_block {
                 Some(next_block) if next_block <= last_block => {
-                    next_blocks.insert(keyring.keyring_id, next_block);
+                    next_blocks.insert(scan_state.wallet_id, next_block);
                 }
                 _ => wallet
-                    .set_next_block(keyring.keyring_id, None)
+                    .set_next_block(scan_state.wallet_id, None)
                     .map_err(SyncError::WalletError)?,
             }
         }
@@ -217,27 +216,27 @@ where
             .min()
             .map_or(last_block + 1, |next_block| *next_block);
         next_blocks.retain(|_, next_block| *next_block == start);
-        let keyring_ids: BTreeSet<_> = next_blocks.into_keys().collect();
+        let wallet_ids: BTreeSet<_> = next_blocks.into_keys().collect();
         let mut ufvks = wallet
             .get_unified_full_viewing_keys()
             .map_err(SyncError::WalletError)?;
-        ufvks.retain(|account_id, _| keyring_ids.contains(&account_id.keyring_id));
+        ufvks.retain(|account_id, _| wallet_ids.contains(&account_id.wallet_id));
         Ok(Some(Plan {
-            keyring_ids,
+            wallet_ids,
             ufvks,
             range: start..end,
             last_block,
         }))
     }
 
-    /// Finds the transactions of the transparent addresses of a keyring up to the last block.
+    /// Finds the transactions of the transparent addresses of a wallet up to the last block.
     async fn find_scan_targets(
         &self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
         plan: &Plan,
     ) -> Result<BTreeSet<ScanTarget>, SyncError<W::Error>> {
         let mut ufvks = plan.ufvks.clone();
-        ufvks.retain(|account_id, _| account_id.keyring_id == keyring_id);
+        ufvks.retain(|account_id, _| account_id.wallet_id == wallet_id);
         let mut wallet = self.wallet.write().await;
         transparent::find_scan_targets(
             self.consensus_parameters,
@@ -407,7 +406,7 @@ where
         );
         let (sapling, orchard, ironwood) =
             spend::detect_shielded_spends(&mut nullifiers, sapling, orchard, ironwood);
-        // A spend without change has no note of the keyrings, so trial decryption does not find it.
+        // A spend without change has no note of the wallets, so trial decryption does not find it.
         let spends: BTreeSet<_> = sapling
             .values()
             .chain(orchard.values())
@@ -465,9 +464,9 @@ where
                     .collect(),
             )
             .map_err(SyncError::WalletError)?;
-        for keyring_id in &plan.keyring_ids {
+        for wallet_id in &plan.wallet_ids {
             wallet
-                .set_next_block(*keyring_id, Some(range.end))
+                .set_next_block(*wallet_id, Some(range.end))
                 .map_err(SyncError::WalletError)?;
         }
         wallet.set_save_flag().map_err(SyncError::WalletError)?;
@@ -476,9 +475,9 @@ where
         for (txid, status) in found {
             self.events.emit(SyncEvent::TxDiscovered { txid, status });
         }
-        for keyring_id in &plan.keyring_ids {
-            self.events.emit(SyncEvent::KeyringScanned {
-                keyring_id: *keyring_id,
+        for wallet_id in &plan.wallet_ids {
+            self.events.emit(SyncEvent::WalletScanned {
+                wallet_id: *wallet_id,
                 scanned_height: range.end - 1,
                 end_height: plan.last_block,
             });
@@ -486,7 +485,7 @@ where
         Ok(last_block)
     }
 
-    /// Extends the scan ranges down to the oldest active keyring.
+    /// Extends the scan ranges down to the oldest active wallet.
     async fn extend_to_birthday(&self) -> Result<(), SyncError<W::Error>> {
         let (birthday, is_stored) = {
             let wallet = self.wallet.read().await;

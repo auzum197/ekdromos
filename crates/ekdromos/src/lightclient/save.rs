@@ -10,7 +10,7 @@ use tokio::sync::{RwLock, watch};
 
 use super::{LightClient, error::SaveError, store::WalletStore};
 use crate::wallet::{
-    LightWallet,
+    WalletDb,
     disk::WalletEncoder,
     encryption::{EncryptionConfig, WalletEncryptionError},
 };
@@ -21,7 +21,7 @@ pub type SaveState = Result<u64, SaveError>;
 /// Starts the task that saves `wallet` to `store`, at most once a second. A failed save is retried.
 /// The task ends when the wallet is dropped. `encoder` must already have encoded `wallet`.
 pub(super) fn spawn(
-    wallet: Weak<RwLock<LightWallet>>,
+    wallet: Weak<RwLock<WalletDb>>,
     mut changes: watch::Receiver<u64>,
     encoder: Arc<Mutex<WalletEncoder>>,
     store: Arc<dyn WalletStore>,

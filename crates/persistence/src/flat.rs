@@ -1,4 +1,4 @@
-//! The wallet file layouts 41 to 43. They have the fields of one keyring in sequence, without a
+//! The file layouts 41 to 43. They have the fields of one wallet in sequence, without a
 //! hierarchy.
 
 use std::{
@@ -9,8 +9,8 @@ use std::{
 use ekdromos_common::{
     chain::ChainType,
     keys::{
-        KeyringAccountId, KeyringId, ReceiverSelection, Revision, TransparentAddressId,
-        UnifiedAddressId, UnifiedAddressSpec, UnifiedKeyStore,
+        ReceiverSelection, Revision, TransparentAddressId, UnifiedAddressId, UnifiedAddressSpec,
+        UnifiedKeyStore, WalletAccountId, WalletId,
     },
     pq::{PqLedger, PqReceivers},
     price::PriceList,
@@ -22,13 +22,13 @@ use zip32::AccountId;
 
 use crate::{
     file::{
-        AccountRecord, ChainState, KeyringRecord, WalletFile, collect_unique, read_account_id,
+        AccountRecord, ChainState, WalletFile, WalletRecord, collect_unique, read_account_id,
         read_birthday, read_mnemonic,
     },
     settings::WalletSettings,
 };
 
-/// Reads the part after the chain type into a wallet with one keyring.
+/// Reads the part after the chain type into a file with one wallet.
 pub(crate) fn read_body<R: Read>(
     mut reader: R,
     chain_type: ChainType,
@@ -103,7 +103,7 @@ pub(crate) fn read_body<R: Read>(
         account(&mut accounts, id)?.pq_receivers = receivers;
     }
 
-    let keyring = KeyringRecord {
+    let light_wallet = WalletRecord {
         name: String::new(),
         mnemonic,
         birthday,
@@ -113,26 +113,26 @@ pub(crate) fn read_body<R: Read>(
     let file = WalletFile {
         read_version: version,
         chain_type,
-        keyrings: BTreeMap::from([(KeyringId::FIRST, keyring)]),
+        wallets: BTreeMap::from([(WalletId::FIRST, light_wallet)]),
         chain,
         wallet_settings,
         price_list,
     };
-    file.check_keyrings()?;
+    file.check_wallets()?;
     Ok(file)
 }
 
 fn account(
     accounts: &mut BTreeMap<AccountId, AccountRecord>,
-    id: KeyringAccountId,
+    id: WalletAccountId,
 ) -> io::Result<&mut AccountRecord> {
     accounts
         .get_mut(&id.account_id)
-        .filter(|_| id.keyring_id == KeyringId::FIRST)
+        .filter(|_| id.wallet_id == WalletId::FIRST)
         .ok_or_else(|| invalid_data(format!("data of account {id}, which has no keys")))
 }
 
-/// Writes `file` in layout 41, 42 or 43, for tests of the reader. Only the first keyring is written.
+/// Writes `file` in layout 41, 42 or 43, for tests of the reader. Only the first wallet is written.
 #[cfg(any(test, feature = "test-features"))]
 pub fn write_flat(file: &WalletFile, version: u64) -> Vec<u8> {
     use byteorder::{LittleEndian, WriteBytesExt as _};
@@ -140,14 +140,14 @@ pub fn write_flat(file: &WalletFile, version: u64) -> Vec<u8> {
 
     use crate::file::{write_height, write_mnemonic};
 
-    let keyring = &file.keyrings[&KeyringId::FIRST];
-    let accounts = &keyring.accounts;
+    let light_wallet = &file.wallets[&WalletId::FIRST];
+    let accounts = &light_wallet.accounts;
     let mut out = Vec::new();
     let mut write = || {
         out.write_u64::<LittleEndian>(version)?;
         file.chain_type.write(&mut out)?;
-        write_mnemonic(&mut out, keyring.mnemonic.as_ref())?;
-        write_height(&mut out, keyring.birthday)?;
+        write_mnemonic(&mut out, light_wallet.mnemonic.as_ref())?;
+        write_height(&mut out, light_wallet.birthday)?;
         let key_stores: Vec<_> = accounts.iter().collect();
         Vector::write(&mut out, &key_stores, |w, (account_id, account)| {
             w.write_u32::<LittleEndian>((**account_id).into())?;
@@ -196,7 +196,7 @@ pub fn write_flat(file: &WalletFile, version: u64) -> Vec<u8> {
                 Vector::write(w, &account.pq_receivers, |w, receiver| receiver.write(w))
             })?;
             file.chain.pq_ledger.write_coins(&mut out)?;
-            let scanned = file.chain.pq_ledger.scanned(KeyringId::FIRST);
+            let scanned = file.chain.pq_ledger.scanned(WalletId::FIRST);
             Optional::write(&mut out, scanned, |w, scanned| scanned.write(w))?;
         }
         io::Result::Ok(())

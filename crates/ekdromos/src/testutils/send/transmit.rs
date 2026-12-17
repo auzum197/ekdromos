@@ -16,7 +16,7 @@ use ekdromos_common::status::ConfirmationStatus;
 use super::error::{CalculateTransactionError, SendError, TransmissionError};
 use super::proposal::StoredProposal;
 use crate::lightclient::LightClient;
-use crate::wallet::LightWallet;
+use crate::wallet::WalletDb;
 use crate::wallet::error::{KeyError, WalletError};
 use crate::wallet::output::OutputRef;
 
@@ -39,7 +39,7 @@ fn read_sapling_params() -> Result<(Vec<u8>, Vec<u8>), String> {
     ))
 }
 
-impl LightWallet {
+impl WalletDb {
     /// Creates and stores transaction from the given `proposal`, returning the txids for each calculated transaction.
     pub(crate) async fn calculate_transactions<NoteRef>(
         &mut self,

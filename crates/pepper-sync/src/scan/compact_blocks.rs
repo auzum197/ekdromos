@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use crate::keys::KeyringAccountId;
+use crate::keys::WalletAccountId;
 use chain_router::{
     SourceError,
     chain::{BlockNullifiers, CompactAction, CompactBlock, CompactOutputDescription},
@@ -45,7 +45,7 @@ mod runners;
 pub(super) fn scan_compact_blocks<P>(
     compact_blocks: Vec<CompactBlock>,
     consensus_parameters: &P,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     initial_scan_data: InitialScanData,
     trial_decrypt_task_size: usize,
     checkpoint_heights: &BTreeSet<BlockHeight>,

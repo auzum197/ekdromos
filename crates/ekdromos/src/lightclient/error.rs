@@ -19,12 +19,12 @@ pub enum LightClientError {
     SyncModeError(#[from] SyncModeError),
 }
 
-/// Why a change to the keyrings of a client failed.
+/// Why a change to the wallets of a client failed.
 #[derive(Debug, thiserror::Error)]
-pub enum KeyringChangeError<E> {
+pub enum WalletChangeError<E> {
     /// The wallet refused the change.
     #[error(transparent)]
-    Keyring(E),
+    LightWallet(E),
     /// The sync that ran before the change did not stop or did not start again. If it did not
     /// start again, the change was made.
     #[error(transparent)]

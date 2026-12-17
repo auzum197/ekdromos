@@ -3,7 +3,7 @@
 use ekdromos_common::wallet::MAX_REORG_ALLOWANCE;
 use pepper_sync::{
     events::SyncEvent,
-    keys::{KeyringAccountId, KeyringId},
+    keys::{WalletAccountId, WalletId},
     wallet::{
         IronwoodNote, KeyIdInterface as _, NoteInterface, OutgoingNoteInterface as _, OutputId,
         OutputInterface, SaplingNote, SyncMode, TransparentCoin,
@@ -16,7 +16,7 @@ use zcash_protocol::{PoolType, consensus::BlockHeight};
 
 use super::{
     Encryption, LightClient, Unlock,
-    error::KeyringChangeError,
+    error::WalletChangeError,
     store::{MemoryStore, WalletStore as _},
 };
 use crate::{
@@ -30,10 +30,10 @@ use crate::{
         },
     },
     wallet::{
-        LightWallet,
+        WalletDb,
         encryption::{Argon2Params, EncryptionConfig},
-        error::KeyringImportError,
-        keyring::KeyringRemovalError,
+        error::WalletImportError,
+        light_wallet::WalletRemovalError,
         output::SpendStatus,
     },
 };
@@ -98,19 +98,19 @@ struct Output {
 
 /// The shielded notes, coins and outgoing notes of `account_id` in blocks. A re-org leaves the removed
 /// transactions as failed ones until a rescan, so they are not compared.
-async fn outputs(client: &LightClient, account_id: KeyringAccountId) -> Vec<Vec<Output>> {
+async fn outputs(client: &LightClient, account_id: WalletAccountId) -> Vec<Vec<Output>> {
     outputs_at(client, account_id, true).await
 }
 
 /// [`outputs`], with the witnesses only if the wallet is at the chain tip.
 async fn outputs_at(
     client: &LightClient,
-    account_id: KeyringAccountId,
+    account_id: WalletAccountId,
     with_witnesses: bool,
 ) -> Vec<Vec<Output>> {
     fn of_account<'a, Op>(
-        wallet: &'a LightWallet,
-        account_id: KeyringAccountId,
+        wallet: &'a WalletDb,
+        account_id: WalletAccountId,
         witness: impl Fn(&Op) -> Option<(u64, Vec<[u8; 32]>)>,
     ) -> Vec<Output>
     where
@@ -182,7 +182,7 @@ async fn outputs_at(
 /// Syncs both wallets and compares the data of one account in each.
 async fn assert_same_data(
     shared: &mut LightClient,
-    account_id: KeyringAccountId,
+    account_id: WalletAccountId,
     own: &mut LightClient,
 ) {
     shared.sync_and_await().await.unwrap();
@@ -369,7 +369,7 @@ async fn stopped_scan_continues_after_a_reload() {
     let mut events = host.subscribe_sync_events();
     host.sync().await.unwrap();
     let first = loop {
-        if let SyncEvent::KeyringScanned { scanned_height, .. } = events.recv().await.unwrap().event
+        if let SyncEvent::WalletScanned { scanned_height, .. } = events.recv().await.unwrap().event
         {
             break scanned_height;
         }
@@ -384,12 +384,12 @@ async fn stopped_scan_continues_after_a_reload() {
     }
 
     let bytes = host.encoded_wallet().await.unwrap();
-    *host.wallet().write().await = LightWallet::read(&bytes[..], net.chain_type()).unwrap();
+    *host.wallet().write().await = WalletDb::read(&bytes[..], net.chain_type()).unwrap();
     let mut events = host.subscribe_sync_events();
     assert_same_data(&mut host, account_id, &mut guest).await;
     let mut continued = vec![];
     while let Ok(event) = events.try_recv() {
-        if let SyncEvent::KeyringScanned { scanned_height, .. } = event.event {
+        if let SyncEvent::WalletScanned { scanned_height, .. } = event.event {
             continued.push(scanned_height);
         }
     }
@@ -415,7 +415,7 @@ async fn key_that_is_imported_during_the_scan_of_another_is_found() {
     host.sync().await.unwrap();
     while !matches!(
         events.recv().await.unwrap().event,
-        SyncEvent::KeyringScanned { .. }
+        SyncEvent::WalletScanned { .. }
     ) {}
     let second = host.import_ufvk(ufvk(&payee).await, 1.into()).await;
     let second = second.unwrap().first_account();
@@ -445,19 +445,21 @@ async fn key_before_the_first_sync_needs_no_second_scan() {
     let mut events = host.subscribe_sync_events();
     assert_same_data(&mut host, account_id, &mut guest).await;
     while let Ok(event) = events.try_recv() {
-        assert!(!matches!(event.event, SyncEvent::KeyringScanned { .. }));
+        assert!(!matches!(event.event, SyncEvent::WalletScanned { .. }));
     }
 }
 
 async fn scanned_heights(client: &LightClient) -> Vec<Option<u32>> {
     let wallet = client.wallet().read().await;
-    let heights = wallet.keyrings().map(|keyring| keyring.scanned_height);
+    let heights = wallet
+        .wallets()
+        .map(|light_wallet| light_wallet.scanned_height);
     heights.map(|height| height.map(u32::from)).collect()
 }
 
-/// The blocks are requested once for all keyrings that are behind, from the lowest birthday.
+/// The blocks are requested once for all wallets that are behind, from the lowest birthday.
 #[tokio::test]
-async fn keyrings_that_are_behind_share_one_download() {
+async fn wallets_that_are_behind_share_one_download() {
     let mut net = MockNet::launch().await;
     let (mut payee, mut payer) = host_and_guest(&mut net).await;
     net.chain.write().await.mine_empty_blocks(3_000);
@@ -474,28 +476,28 @@ async fn keyrings_that_are_behind_share_one_download() {
     assert_same_data(&mut host, account_ids[0], &mut payee).await;
     assert_same_data(&mut host, account_ids[1], &mut payer).await;
 
-    let mut scans = std::collections::BTreeMap::<KeyringId, Vec<BlockHeight>>::new();
+    let mut scans = std::collections::BTreeMap::<WalletId, Vec<BlockHeight>>::new();
     while let Ok(event) = events.try_recv() {
-        if let SyncEvent::KeyringScanned {
-            keyring_id,
+        if let SyncEvent::WalletScanned {
+            wallet_id,
             scanned_height,
             ..
         } = event.event
         {
-            scans.entry(keyring_id).or_default().push(scanned_height);
+            scans.entry(wallet_id).or_default().push(scanned_height);
         }
     }
     let [first, second] = scans.values().collect::<Vec<_>>()[..] else {
-        panic!("two keyrings were behind");
+        panic!("two wallets were behind");
     };
     assert_eq!(first, second);
     let tip = net.chain.read().await.tip();
     assert_eq!(scanned_heights(&host).await, [Some(tip); 3]);
 }
 
-/// A keyring with a later birthday joins the scan of an older one at its birthday.
+/// A wallet with a later birthday joins the scan of an older one at its birthday.
 #[tokio::test]
-async fn later_keyring_joins_the_scan_at_its_birthday() {
+async fn later_wallet_joins_the_scan_at_its_birthday() {
     let mut net = MockNet::launch().await;
     let (mut payee, mut payer) = host_and_guest(&mut net).await;
     let payee_address = get_base_address(&payee, PoolType::ORCHARD).await;
@@ -518,7 +520,7 @@ async fn later_keyring_joins_the_scan_at_its_birthday() {
     assert_same_data(&mut host, late_id.first_account(), &mut late).await;
 }
 
-/// New blocks are scanned for the active keyrings before the old blocks of an imported one.
+/// New blocks are scanned for the active wallets before the old blocks of an imported one.
 #[tokio::test]
 async fn new_blocks_do_not_wait_for_an_imported_key() {
     let mut net = MockNet::launch().await;
@@ -537,7 +539,7 @@ async fn new_blocks_do_not_wait_for_an_imported_key() {
     let mut is_behind = false;
     while !is_behind {
         let event = events.recv().await.unwrap().event;
-        is_behind = matches!(event, SyncEvent::KeyringScanned { .. });
+        is_behind = matches!(event, SyncEvent::WalletScanned { .. });
     }
     let heights = scanned_heights(&host).await;
     assert!(heights[0] >= Some(payment) && heights[1] < Some(payment));
@@ -549,9 +551,9 @@ async fn new_blocks_do_not_wait_for_an_imported_key() {
     assert_same_data(&mut host, account_id, &mut guest).await;
 }
 
-/// The data of a paused keyring stays as of one block, also if others spend or receive with it.
+/// The data of a paused wallet stays as of one block, also if others spend or receive with it.
 #[tokio::test]
-async fn paused_keyring_does_not_change_until_it_is_resumed() {
+async fn paused_wallet_does_not_change_until_it_is_resumed() {
     let mut net = MockNet::launch().await;
     let (mut host, mut guest) = host_and_guest(&mut net).await;
     let mut reference = net.client(HOSPITAL_MUSEUM_SEED).await;
@@ -564,7 +566,7 @@ async fn paused_keyring_does_not_change_until_it_is_resumed() {
     let account_id = imported.first_account();
     assert_same_data(&mut host, account_id, &mut guest).await;
 
-    host.set_keyring_paused(imported, true).await.unwrap();
+    host.set_wallet_paused(imported, true).await.unwrap();
     let paused_at = scanned_heights(&host).await[1];
     let before = outputs_without_witnesses(&host, account_id).await;
     send(&net, &mut guest, &host_address, 40_000).await;
@@ -579,7 +581,7 @@ async fn paused_keyring_does_not_change_until_it_is_resumed() {
         assert_eq!(spendable.unwrap().into_u64(), 0);
     }
 
-    host.set_keyring_paused(imported, false).await.unwrap();
+    host.set_wallet_paused(imported, false).await.unwrap();
     assert_same_data(&mut host, account_id, &mut guest).await;
     assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
     let tip = net.chain.read().await.tip();
@@ -588,7 +590,7 @@ async fn paused_keyring_does_not_change_until_it_is_resumed() {
 
 async fn outputs_without_witnesses(
     client: &LightClient,
-    account_id: KeyringAccountId,
+    account_id: WalletAccountId,
 ) -> Vec<(OutputId, Option<TxId>)> {
     let outputs = outputs_at(client, account_id, false).await;
     let outputs = outputs.into_iter().flatten();
@@ -597,9 +599,9 @@ async fn outputs_without_witnesses(
         .collect()
 }
 
-/// The blocks that a re-org replaces are scanned again for a paused keyring.
+/// The blocks that a re-org replaces are scanned again for a paused wallet.
 #[tokio::test]
-async fn reorg_below_a_paused_keyring_is_scanned_after_a_resume() {
+async fn reorg_below_a_paused_wallet_is_scanned_after_a_resume() {
     let mut net = MockNet::launch().await;
     let (mut host, mut guest) = host_and_guest(&mut net).await;
     let host_address = get_base_address(&host, PoolType::ORCHARD).await;
@@ -612,7 +614,7 @@ async fn reorg_below_a_paused_keyring_is_scanned_after_a_resume() {
         .unwrap();
     let account_id = imported.first_account();
     assert_same_data(&mut host, account_id, &mut guest).await;
-    host.set_keyring_paused(imported, true).await.unwrap();
+    host.set_wallet_paused(imported, true).await.unwrap();
 
     {
         let mut chain = net.chain.write().await;
@@ -624,7 +626,7 @@ async fn reorg_below_a_paused_keyring_is_scanned_after_a_resume() {
     host.sync_and_await().await.unwrap();
     assert!(scanned_heights(&host).await[1] <= Some(fork));
 
-    host.set_keyring_paused(imported, false).await.unwrap();
+    host.set_wallet_paused(imported, false).await.unwrap();
     assert_same_data(&mut host, account_id, &mut guest).await;
 }
 
@@ -647,7 +649,7 @@ async fn reorg_during_the_scan_of_old_blocks_is_followed() {
     host.sync().await.unwrap();
     while !matches!(
         events.recv().await.unwrap().event,
-        SyncEvent::KeyringScanned { .. }
+        SyncEvent::WalletScanned { .. }
     ) {}
     let tip = {
         let mut chain = net.chain.write().await;
@@ -669,9 +671,9 @@ async fn reorg_during_the_scan_of_old_blocks_is_followed() {
     assert_same_data(&mut host, account_id, &mut guest).await;
 }
 
-/// The first keyring can also be paused, and the rescan of a wallet keeps the pause.
+/// The first wallet can also be paused, and a rescan keeps the pause.
 #[tokio::test]
-async fn first_keyring_can_be_paused() {
+async fn first_wallet_can_be_paused() {
     let mut net = MockNet::launch().await;
     let (mut host, mut guest) = host_and_guest(&mut net).await;
     let mut reference = net.client(HOSPITAL_MUSEUM_SEED).await;
@@ -681,9 +683,7 @@ async fn first_keyring_can_be_paused() {
         .unwrap();
     let account_id = imported.first_account();
     host.sync_and_await().await.unwrap();
-    host.set_keyring_paused(KeyringId::FIRST, true)
-        .await
-        .unwrap();
+    host.set_wallet_paused(WalletId::FIRST, true).await.unwrap();
     host.rescan_and_await().await.unwrap();
     assert_same_data(&mut host, account_id, &mut guest).await;
     assert_eq!(scanned_heights(&host).await[0], None);
@@ -693,28 +693,26 @@ async fn first_keyring_can_be_paused() {
             .is_empty()
     );
 
-    // all keyrings are paused, and the blocks are still followed
-    host.set_keyring_paused(imported, true).await.unwrap();
+    // all wallets are paused, and the blocks are still followed
+    host.set_wallet_paused(imported, true).await.unwrap();
     net.chain.write().await.mine_empty_blocks(5);
     host.sync_and_await().await.unwrap();
 
-    for keyring_id in [KeyringId::FIRST, imported] {
-        host.set_keyring_paused(keyring_id, false).await.unwrap();
+    for wallet_id in [WalletId::FIRST, imported] {
+        host.set_wallet_paused(wallet_id, false).await.unwrap();
     }
     assert_same_data(&mut host, account_id, &mut guest).await;
     assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
 }
 
-/// The transactions of a wallet as text, for a comparison of all their fields. The ID of the keyring
+/// The transactions of a wallet as text, for a comparison of all their fields. The ID of the wallet
 /// is not in it, because the same key has another ID in another wallet.
-async fn listed(client: &LightClient, keyring_id: Option<KeyringId>) -> (String, String) {
+async fn listed(client: &LightClient, wallet_id: Option<WalletId>) -> (String, String) {
     let wallet = client.wallet().read().await;
-    let (summaries, events) = match keyring_id {
-        Some(keyring_id) => (
-            wallet
-                .keyring_transaction_summaries(keyring_id, false)
-                .await,
-            wallet.keyring_wallet_events(keyring_id, false).await,
+    let (summaries, events) = match wallet_id {
+        Some(wallet_id) => (
+            wallet.wallet_transaction_summaries(wallet_id, false).await,
+            wallet.wallet_events_of(wallet_id, false).await,
         ),
         None => (
             wallet.transaction_summaries(false).await,
@@ -722,7 +720,7 @@ async fn listed(client: &LightClient, keyring_id: Option<KeyringId>) -> (String,
         ),
     };
     let without_ids = |text: String| {
-        let mut parts = text.split("KeyringId(");
+        let mut parts = text.split("WalletId(");
         let first = parts.next().unwrap_or_default().to_string();
         parts.fold(first, |text, part| {
             let (_id, after) = part.split_once(')').unwrap();
@@ -735,8 +733,8 @@ async fn listed(client: &LightClient, keyring_id: Option<KeyringId>) -> (String,
     )
 }
 
-/// Payments between the two keyrings, in each direction, and a payment of each to someone else.
-async fn host_with_guest(net: &mut MockNet) -> (LightClient, LightClient, KeyringId) {
+/// Payments between the two wallets, in each direction, and a payment of each to someone else.
+async fn host_with_guest(net: &mut MockNet) -> (LightClient, LightClient, WalletId) {
     let (mut host, mut guest) = host_and_guest(net).await;
     let host_address = get_base_address(&host, PoolType::ORCHARD).await;
     let guest_address = get_base_address(&guest, PoolType::ORCHARD).await;
@@ -755,10 +753,10 @@ async fn host_with_guest(net: &mut MockNet) -> (LightClient, LightClient, Keyrin
     (host, guest, imported)
 }
 
-/// The list of a keyring is the list of a wallet with only its keys. In the list of the wallet, the
-/// payments between its keyrings are payments to itself.
+/// The list of a wallet is the list of a client with only that wallet. In the list of the client, the
+/// payments between its wallets are payments to itself.
 #[tokio::test]
-async fn each_keyring_has_the_transaction_list_of_its_own_wallet() {
+async fn each_wallet_has_the_transaction_list_of_its_own_wallet() {
     let mut net = MockNet::launch().await;
     let (mut host, guest, imported) = host_with_guest(&mut net).await;
     let mut reference = net.client(HOSPITAL_MUSEUM_SEED).await;
@@ -768,18 +766,18 @@ async fn each_keyring_has_the_transaction_list_of_its_own_wallet() {
         listed(&host, Some(imported)).await,
         listed(&guest, None).await
     );
-    let first = listed(&host, Some(KeyringId::FIRST)).await;
+    let first = listed(&host, Some(WalletId::FIRST)).await;
     assert_eq!(first, listed(&reference, None).await);
     assert_ne!(listed(&host, None).await, first);
 
     let unknown = imported.next().unwrap();
     let wallet = host.wallet().read().await;
-    let refused = wallet.keyring_transaction_summaries(unknown, false).await;
+    let refused = wallet.wallet_transaction_summaries(unknown, false).await;
     assert!(refused.is_err());
     drop(wallet);
 
-    // the list is as of the last scanned block of the keyring
-    host.set_keyring_paused(imported, true).await.unwrap();
+    // the list is as of the last scanned block of the wallet
+    host.set_wallet_paused(imported, true).await.unwrap();
     let paused = listed(&host, Some(imported)).await;
     let host_address = get_base_address(&host, PoolType::ORCHARD).await;
     let mut guest = guest;
@@ -788,9 +786,9 @@ async fn each_keyring_has_the_transaction_list_of_its_own_wallet() {
     assert_eq!(listed(&host, Some(imported)).await, paused);
 }
 
-/// A wallet without a removed keyring is a wallet that never had it.
+/// A client without a removed wallet is a client that never had it.
 #[tokio::test]
-async fn removed_keyring_leaves_no_data() {
+async fn removed_wallet_leaves_no_data() {
     let mut net = MockNet::launch().await;
     let (mut host, mut guest, imported) = host_with_guest(&mut net).await;
     let mut reference = net.client(HOSPITAL_MUSEUM_SEED).await;
@@ -798,36 +796,38 @@ async fn removed_keyring_leaves_no_data() {
     let stored = host.encoded_wallet().await.unwrap();
     assert!(contains(&stored, guest_key.as_bytes()));
 
-    let first = host.remove_keyring(KeyringId::FIRST).await;
+    let first = host.remove_wallet(WalletId::FIRST).await;
     assert!(matches!(
         first,
-        Err(KeyringChangeError::Keyring(
-            KeyringRemovalError::FirstKeyring
+        Err(WalletChangeError::LightWallet(
+            WalletRemovalError::FirstWallet
         ))
     ));
-    host.remove_keyring(imported).await.unwrap();
-    let again = host.remove_keyring(imported).await;
+    host.remove_wallet(imported).await.unwrap();
+    let again = host.remove_wallet(imported).await;
     assert!(matches!(
         again,
-        Err(KeyringChangeError::Keyring(KeyringRemovalError::Unknown(_)))
+        Err(WalletChangeError::LightWallet(WalletRemovalError::Unknown(
+            _
+        )))
     ));
 
     for _ in 0..2 {
         assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
         assert_eq!(listed(&host, None).await, listed(&reference, None).await);
         let wallet = host.wallet().read().await;
-        assert_eq!(wallet.keyrings().count(), 1);
+        assert_eq!(wallet.wallets().count(), 1);
         assert_eq!(wallet.accounts().count(), 1);
         let transactions = wallet.wallet_transactions().values();
         assert!(transactions.clone().all(|transaction| {
-            !transaction.has_outputs_of(|account_id| account_id.keyring_id == imported)
+            !transaction.has_outputs_of(|account_id| account_id.wallet_id == imported)
         }));
         let reference = reference.wallet().read().await;
         assert_eq!(transactions.len(), reference.wallet_transactions().len());
         drop(wallet);
         let stored = host.encoded_wallet().await.unwrap();
         assert!(!contains(&stored, guest_key.as_bytes()));
-        let reloaded = LightWallet::read(&stored[..], net.chain_type()).unwrap();
+        let reloaded = WalletDb::read(&stored[..], net.chain_type()).unwrap();
         *host.wallet().write().await = reloaded;
     }
 
@@ -846,9 +846,9 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
-/// A keyring that is removed during a sync does not come back.
+/// A wallet that is removed during a sync does not come back.
 #[tokio::test]
-async fn keyring_is_removed_during_a_sync() {
+async fn wallet_is_removed_during_a_sync() {
     let mut net = MockNet::launch().await;
     let (mut host, guest) = host_and_guest(&mut net).await;
     let mut reference = net.client(HOSPITAL_MUSEUM_SEED).await;
@@ -864,15 +864,15 @@ async fn keyring_is_removed_during_a_sync() {
         events.recv().await.unwrap().event,
         SyncEvent::TxDiscovered { .. }
     ) {}
-    host.remove_keyring(imported).await.unwrap();
+    host.remove_wallet(imported).await.unwrap();
     assert_ne!(host.sync_mode(), SyncMode::NotRunning);
     host.await_sync().await.unwrap();
     assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
     assert_eq!(listed(&host, None).await, listed(&reference, None).await);
-    assert_eq!(host.wallet().read().await.keyrings().count(), 1);
+    assert_eq!(host.wallet().read().await.wallets().count(), 1);
 }
 
-/// A pause stops the scan for the keyring at once, and the sync continues for the others.
+/// A pause stops the scan for the wallet at once, and the sync continues for the others.
 #[tokio::test]
 async fn pause_applies_during_a_sync() {
     let mut net = MockNet::launch().await;
@@ -887,14 +887,14 @@ async fn pause_applies_during_a_sync() {
         .unwrap();
     let account_id = imported.first_account();
 
-    // before the first sync, both keyrings are in the normal scan
+    // before the first sync, both wallets are in the normal scan
     let mut events = host.subscribe_sync_events();
     host.sync().await.unwrap();
     while !matches!(
         events.recv().await.unwrap().event,
         SyncEvent::RangeScanned { .. }
     ) {}
-    host.set_keyring_paused(imported, true).await.unwrap();
+    host.set_wallet_paused(imported, true).await.unwrap();
     assert_ne!(host.sync_mode(), SyncMode::NotRunning);
     let paused_at = scanned_heights(&host).await[1];
     let paused = outputs_without_witnesses(&host, account_id).await;
@@ -906,16 +906,16 @@ async fn pause_applies_during_a_sync() {
     assert_eq!(outputs_without_witnesses(&host, account_id).await, paused);
     assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
 
-    host.set_keyring_paused(imported, false).await.unwrap();
+    host.set_wallet_paused(imported, false).await.unwrap();
     assert_same_data(&mut host, account_id, &mut guest).await;
 }
 
-/// The copy has no seed and no spending key, and it has the data of all keyrings.
+/// The copy has no seed and no spending key, and it has the data of all wallets.
 #[tokio::test]
 async fn view_only_copy_has_no_secrets_and_needs_no_rescan() {
     let mut net = MockNet::launch().await;
     let (mut host, mut guest, imported) = host_with_guest(&mut net).await;
-    host.rename_keyring(imported, "Guest".into()).await.unwrap();
+    host.rename_wallet(imported, "Guest".into()).await.unwrap();
     let original = host.encoded_wallet().await.unwrap();
     let phrase = host.mnemonic_phrase().unwrap();
     let entropy = bip0039::Mnemonic::<bip0039::English>::from_phrase(phrase)
@@ -952,7 +952,10 @@ async fn view_only_copy_has_no_secrets_and_needs_no_rescan() {
     {
         let wallet = viewer.wallet().read().await;
         assert!(wallet.accounts().all(|(_, keys)| !keys.is_spending_key()));
-        let names: Vec<_> = wallet.keyrings().map(|keyring| keyring.name).collect();
+        let names: Vec<_> = wallet
+            .wallets()
+            .map(|light_wallet| light_wallet.name)
+            .collect();
         assert_eq!(names, ["", "Guest"]);
         let scanned = wallet.sync_state().scan_ranges().to_vec();
         assert_eq!(
@@ -962,7 +965,7 @@ async fn view_only_copy_has_no_secrets_and_needs_no_rescan() {
     }
     assert_eq!(listed(&viewer, None).await, listed(&host, None).await);
 
-    // the copy follows the chain for all keyrings
+    // the copy follows the chain for all wallets
     let host_address = get_base_address(&host, PoolType::ORCHARD).await;
     send(&net, &mut guest, &host_address, 5_000).await;
     assert_same_data(&mut viewer, imported.first_account(), &mut guest).await;
@@ -978,28 +981,31 @@ async fn view_only_copy_has_no_secrets_and_needs_no_rescan() {
     let sealed = host.export_view_only(Encryption::Passphrase(encryption));
     let sealed = sealed.await.unwrap();
     assert!(crate::wallet::encryption::is_encrypted(&sealed));
-    let opened = LightWallet::read_encrypted(&sealed[..], net.chain_type(), Some(passphrase));
+    let opened = WalletDb::read_encrypted(&sealed[..], net.chain_type(), Some(passphrase));
     assert!(opened.is_ok());
     assert!(!host.is_encrypted());
 }
 
 #[tokio::test]
-async fn name_and_pause_of_a_keyring_are_stored() {
+async fn name_and_pause_of_a_wallet_are_stored() {
     let mut net = MockNet::launch().await;
     let mut host = net.client(HOSPITAL_MUSEUM_SEED).await;
-    let unknown = KeyringId::FIRST.next().unwrap();
-    assert!(host.rename_keyring(unknown, "a".into()).await.is_err());
-    assert!(host.set_keyring_paused(unknown, true).await.is_err());
+    let unknown = WalletId::FIRST.next().unwrap();
+    assert!(host.rename_wallet(unknown, "a".into()).await.is_err());
+    assert!(host.set_wallet_paused(unknown, true).await.is_err());
 
-    let first = KeyringId::FIRST;
-    host.rename_keyring(first, "Savings".into()).await.unwrap();
-    host.set_keyring_paused(first, true).await.unwrap();
+    let first = WalletId::FIRST;
+    host.rename_wallet(first, "Savings".into()).await.unwrap();
+    host.set_wallet_paused(first, true).await.unwrap();
     let bytes = host.encoded_wallet().await.unwrap();
-    let reloaded = LightWallet::read(&bytes[..], net.chain_type()).unwrap();
-    let [keyring] = reloaded.keyrings().collect::<Vec<_>>()[..] else {
-        panic!("the wallet has one keyring");
+    let reloaded = WalletDb::read(&bytes[..], net.chain_type()).unwrap();
+    let [light_wallet] = reloaded.wallets().collect::<Vec<_>>()[..] else {
+        panic!("the client has one wallet");
     };
-    assert_eq!((keyring.name, keyring.is_paused), ("Savings", true));
+    assert_eq!(
+        (light_wallet.name, light_wallet.is_paused),
+        ("Savings", true)
+    );
 }
 
 #[tokio::test]
@@ -1011,19 +1017,19 @@ async fn key_is_refused_where_it_has_no_use() {
     let own = host.import_ufvk(ufvk(&host).await, birthday).await;
     assert!(matches!(
         own,
-        Err(KeyringImportError::AlreadyInWallet(account_id)) if account_id == ACCOUNT.into()
+        Err(WalletImportError::AlreadyInWallet(account_id)) if account_id == ACCOUNT.into()
     ));
     let guest_key = ufvk(&guest).await;
     let early = host.import_ufvk(guest_key.clone(), 0.into()).await;
     assert!(matches!(
         early,
-        Err(KeyringImportError::BirthdayBelowSapling(..))
+        Err(WalletImportError::BirthdayBelowSapling(..))
     ));
     let invalid = host.import_ufvk("uview1".into(), birthday).await;
-    assert!(matches!(invalid, Err(KeyringImportError::Key(_))));
+    assert!(matches!(invalid, Err(WalletImportError::Key(_))));
 
     let imported = host.import_ufvk(guest_key.clone(), birthday).await.unwrap();
-    assert_eq!(imported, KeyringId::FIRST.next().unwrap());
+    assert_eq!(imported, WalletId::FIRST.next().unwrap());
     let again = host.import_ufvk(guest_key, birthday).await;
-    assert!(matches!(again, Err(KeyringImportError::AlreadyInWallet(_))));
+    assert!(matches!(again, Err(WalletImportError::AlreadyInWallet(_))));
 }

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use tokio::sync::mpsc;
 
-use crate::keys::KeyringAccountId;
+use crate::keys::WalletAccountId;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zcash_transparent::keys::NonHardenedChildIndex;
@@ -27,7 +27,7 @@ pub(crate) async fn update_addresses_and_scan_targets<W: SyncWallet>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     last_known_chain_height: BlockHeight,
     chain_height: BlockHeight,
     config: &TransparentAddressDiscovery,
@@ -67,7 +67,7 @@ pub(super) async fn find_scan_targets<W: SyncWallet>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     block_range: Range<BlockHeight>,
     config: &TransparentAddressDiscovery,
 ) -> Result<BTreeSet<ScanTarget>, SyncError<W::Error>> {

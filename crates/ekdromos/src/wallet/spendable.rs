@@ -3,15 +3,15 @@
 
 use std::ops::Range;
 
-use pepper_sync::keys::KeyringId;
+use pepper_sync::keys::WalletId;
 use pepper_sync::sync::{ScanPriority, ScanRange};
 use pepper_sync::wallet::NoteInterface;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::BlockHeight;
 
-use super::LightWallet;
+use super::WalletDb;
 
-impl LightWallet {
+impl WalletDb {
     /// Returns the block height at which all blocks equal to and above this height are scanned (scan ranges set to
     /// `Scanned`, `ScannedWithoutMapping` or `RefetchingNullifiers` priority).
     /// Returns `None` if the wallet has no scan ranges.
@@ -55,15 +55,15 @@ impl LightWallet {
     /// Requires that `note_height >= spend_horizon` (all ranges above the note are scanned) and that every
     /// `refetch_nullifier_range` recorded on the note is fully contained within a `Scanned` scan range
     /// (nullifiers that were discarded due to memory constraints have since been re-fetched). The old blocks must
-    /// also be scanned for the keyring of the note, see [`ekdromos_persistence::ChainState::next_blocks`].
+    /// also be scanned for the wallet of the note, see [`ekdromos_persistence::ChainState::next_blocks`].
     pub(crate) fn note_spends_confirmed(
         &self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
         note_height: BlockHeight,
         spend_horizon: BlockHeight,
         refetch_nullifier_ranges: &[std::ops::Range<BlockHeight>],
     ) -> bool {
-        !self.chain.next_blocks.contains_key(&keyring_id)
+        !self.chain.next_blocks.contains_key(&wallet_id)
             && note_height >= spend_horizon
             && refetch_nullifier_ranges.iter().all(|refetch_range| {
                 self.chain

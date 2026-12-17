@@ -1,4 +1,4 @@
-//! [`crate::wallet::LightWallet`] methods associated with keys and address derivation.
+//! [`crate::wallet::WalletDb`] methods associated with keys and address derivation.
 
 use ekdromos_common::pq::PqKeyId;
 use pepper_sync::{
@@ -15,10 +15,10 @@ use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::DiversifierIndex;
 
-use super::{LightWallet, error::KeyError};
+use super::{WalletDb, error::KeyError};
 use crate::address_signature::{AddressSigner, SignError};
 
-pub use pepper_sync::keys::{KeyringAccountId, KeyringId};
+pub use pepper_sync::keys::{WalletAccountId, WalletId};
 
 /// Re-exported from `ekdromos_common::keys`.
 pub mod unified {
@@ -31,7 +31,7 @@ pub mod unified {
     use zcash_protocol::consensus::Parameters;
 
     /// The derivation identifier of an address in
-    /// [`LightWallet::unified_addresses`](crate::wallet::LightWallet::unified_addresses).
+    /// [`WalletDb::unified_addresses`](crate::wallet::WalletDb::unified_addresses).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub enum WalletUnifiedAddressId {
         /// An address with shielded receivers, derived at a diversifier index.
@@ -92,7 +92,7 @@ pub enum WalletAddressRef {
         encoded_address: String,
     },
     Unified {
-        account_id: KeyringAccountId,
+        account_id: WalletAccountId,
         address_index: Option<u32>,
         has_orchard: bool,
         has_sapling: bool,
@@ -100,24 +100,24 @@ pub enum WalletAddressRef {
         encoded_address: String,
     },
     OrchardInternal {
-        account_id: KeyringAccountId,
+        account_id: WalletAccountId,
         diversifier_index: DiversifierIndex,
         encoded_address: String,
     },
     SaplingExternal {
-        account_id: KeyringAccountId,
+        account_id: WalletAccountId,
         diversifier_index: DiversifierIndex,
         encoded_address: String,
     },
     Transparent {
-        account_id: KeyringAccountId,
+        account_id: WalletAccountId,
         scope: TransparentScope,
         address_index: NonHardenedChildIndex,
         encoded_address: String,
     },
 }
 
-impl LightWallet {
+impl WalletDb {
     /// Returns a new unified address for the given `receivers` and `account_id`, adding this new unified address to
     /// the wallet. The wallet file keeps `revision` with the address.
     ///
@@ -127,7 +127,7 @@ impl LightWallet {
         &mut self,
         receivers: ReceiverSelection,
         revision: Revision,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<(UnifiedAddressId, WalletUnifiedAddress), KeyError> {
         let account_id = account_id.into();
         if receivers.sapling
@@ -174,7 +174,7 @@ impl LightWallet {
     /// If `enforce_no_gap` is `true`, an error is returned if the latest transparent address has not received funds.
     pub fn generate_transparent_address(
         &mut self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
         enforce_no_gap: bool,
     ) -> Result<(TransparentAddressId, TransparentAddress), KeyError> {
         let account_id = account_id.into();
@@ -222,7 +222,7 @@ impl LightWallet {
     pub fn generate_refund_addresses(
         &mut self,
         n: usize,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Vec<(TransparentAddressId, TransparentAddress)>, KeyError> {
         let account_id = account_id.into();
         let first_index = self
@@ -491,7 +491,7 @@ impl LightWallet {
     pub fn is_sapling_address_derived_from_fvks(
         &self,
         address: &sapling_crypto::PaymentAddress,
-    ) -> Option<(KeyringAccountId, DiversifierIndex)> {
+    ) -> Option<(WalletAccountId, DiversifierIndex)> {
         for (account_id, unified_key) in self.accounts() {
             if let Some((diversifier_index, _)) =
                 sapling_crypto::zip32::DiversifiableFullViewingKey::try_from(unified_key)
@@ -512,7 +512,7 @@ impl LightWallet {
     pub fn is_orchard_address_derived_from_fvks(
         &self,
         address: &orchard::Address,
-    ) -> Option<(KeyringAccountId, zip32::Scope, DiversifierIndex)> {
+    ) -> Option<(WalletAccountId, zip32::Scope, DiversifierIndex)> {
         for (account_id, unified_key) in self.accounts() {
             let Ok(fvk) = orchard::keys::FullViewingKey::try_from(unified_key) else {
                 continue;
@@ -554,11 +554,11 @@ impl LightWallet {
 mod test {
     use zcash_protocol::PoolType;
 
-    use crate::wallet::LightWallet;
+    use crate::wallet::WalletDb;
 
     use super::unified::UnifiedAddressId;
 
-    impl LightWallet {
+    impl WalletDb {
         /// Returns an encoded address for a given `pool`.
         ///
         /// Ekdromos test framework generates a second UA with a sapling only receiver for use when `pool` is set to sapling.
@@ -567,7 +567,7 @@ mod test {
         pub fn get_address(&self, pool: PoolType) -> String {
             match pool {
                 PoolType::ORCHARD | PoolType::IRONWOOD => self
-                    .first_keyring()
+                    .first_wallet()
                     .unified_addresses
                     .get(&UnifiedAddressId {
                         address_index: 0,
@@ -578,7 +578,7 @@ mod test {
                     .encode(&self.chain_type),
                 // The second UA sits at the first index after 0 that has a sapling address.
                 PoolType::SAPLING => self
-                    .first_keyring()
+                    .first_wallet()
                     .unified_addresses
                     .iter()
                     .find(|(address_id, _)| {
@@ -590,7 +590,7 @@ mod test {
                     .address()
                     .encode(&self.chain_type),
                 PoolType::Transparent => self
-                    .first_keyring()
+                    .first_wallet()
                     .transparent_addresses
                     .values()
                     .next()

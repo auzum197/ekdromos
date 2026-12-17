@@ -4,8 +4,8 @@
 //! `e645fd031c6f16dc8eb9b8c39287a27f7731ba8b`. Both write layout 41. The files under
 //! `tests/wallet_file/data` were written once by a throwaway integration test,
 //! `zingolib/tests/pinned_vectors.rs`, run in a scratch worktree of each revision. It built the
-//! scenarios below with that revision's `LightWallet` and pepper-sync test constructors, wrote
-//! the plain copies with `LightWallet::write` and the encrypted copies with `LightWallet::save`
+//! scenarios below with that revision's `WalletDb` and pepper-sync test constructors, wrote
+//! the plain copies with `WalletDb::write` and the encrypted copies with `WalletDb::save`
 //! after `set_passphrase_with_params` with the passphrase `conformance` and Argon2 m_cost 8,
 //! t_cost 1, p_cost 1. v0.0.1 ships only `WalletTransaction::new_for_test`, so its worktree
 //! carried v0.0.2's note, coin, transaction and sync state test constructors, copied in without
@@ -51,8 +51,8 @@ use ekdromos_common::{
         TransparentAddressDiscoveryScopes, UnrecognizedBundlePolicy,
     },
     keys::{
-        KeyId, KeyringId, ReceiverSelection, Revision, TransparentAddressId, TransparentScope,
-        UnifiedAddressSpec, UnifiedKeyStore,
+        KeyId, ReceiverSelection, Revision, TransparentAddressId, TransparentScope,
+        UnifiedAddressSpec, UnifiedKeyStore, WalletId,
     },
     serialization::ReadableWriteable,
     status::ConfirmationStatus,
@@ -64,7 +64,7 @@ use ekdromos_common::{
     },
 };
 use ekdromos_persistence::{
-    AccountRecord, ChainState, KeyringRecord, TransparentPath, WalletFile, WalletFileRef,
+    AccountRecord, ChainState, TransparentPath, WalletFile, WalletFileRef, WalletRecord,
     WalletSettings, encryption, write_flat,
 };
 use pepper_sync::{add_scan_targets, keys::transparent::encode_address};
@@ -398,7 +398,7 @@ fn revision_0(receivers: ReceiverSelection) -> UnifiedAddressSpec {
     }
 }
 
-/// A wallet as `LightWallet::new` leaves it: account zero's first unified address with its
+/// A wallet as `WalletDb::new` leaves it: account zero's first unified address with its
 /// default receivers and its first external transparent address, defaults everywhere else.
 fn wallet(
     chain_type: ChainType,
@@ -424,7 +424,7 @@ fn wallet(
             (account_id, account)
         })
         .collect();
-    let keyring = KeyringRecord {
+    let light_wallet = WalletRecord {
         name: String::new(),
         mnemonic,
         birthday: height(0),
@@ -434,7 +434,7 @@ fn wallet(
     WalletFile {
         read_version: WalletFile::VERSION,
         chain_type,
-        keyrings: BTreeMap::from([(KeyringId::FIRST, keyring)]),
+        wallets: BTreeMap::from([(WalletId::FIRST, light_wallet)]),
         chain: ChainState {
             shard_trees: pinned_shard_trees(),
             ..ChainState::new()
@@ -875,18 +875,21 @@ fn notes(chain_type: ChainType, ironwood: bool) -> WalletFile {
     file
 }
 
-fn first_keyring(file: &WalletFile) -> &KeyringRecord {
-    let [keyring] = file.keyrings.values().collect::<Vec<_>>()[..] else {
-        panic!("a pinned file has one keyring");
+fn first_wallet(file: &WalletFile) -> &WalletRecord {
+    let [light_wallet] = file.wallets.values().collect::<Vec<_>>()[..] else {
+        panic!("a pinned file has one wallet");
     };
-    assert_eq!((keyring.name.as_str(), keyring.is_paused), ("", false));
-    keyring
+    assert_eq!(
+        (light_wallet.name.as_str(), light_wallet.is_paused),
+        ("", false)
+    );
+    light_wallet
 }
 
 fn assert_first_addresses(name: &str, file: &WalletFile) {
-    let keyring = first_keyring(file);
-    assert_eq!(keyring.birthday, height(0), "{name}");
-    assert_eq!(keyring.accounts.len(), 1, "{name}");
+    let light_wallet = first_wallet(file);
+    assert_eq!(light_wallet.birthday, height(0), "{name}");
+    assert_eq!(light_wallet.accounts.len(), 1, "{name}");
     let first = first_account(file, 0);
     assert_eq!(
         first.unified_addresses,
@@ -905,7 +908,7 @@ fn assert_first_addresses(name: &str, file: &WalletFile) {
 
 fn assert_empty(decoded: Vec<(&str, WalletFile)>) {
     for (name, file) in decoded {
-        let phrase = first_keyring(&file).mnemonic.as_ref();
+        let phrase = first_wallet(&file).mnemonic.as_ref();
         assert_eq!(
             phrase.map(Mnemonic::phrase),
             Some(mnemonic(0x11).phrase()),
@@ -918,7 +921,7 @@ fn assert_empty(decoded: Vec<(&str, WalletFile)>) {
 
 fn assert_view(decoded: Vec<(&str, WalletFile)>) {
     for (name, file) in decoded {
-        assert!(first_keyring(&file).mnemonic.is_none(), "{name}");
+        assert!(first_wallet(&file).mnemonic.is_none(), "{name}");
         let keys = &first_account(&file, 0).keys;
         assert!(matches!(keys, UnifiedKeyStore::View(_)), "{name}");
         assert_first_addresses(name, &file);
@@ -927,10 +930,10 @@ fn assert_view(decoded: Vec<(&str, WalletFile)>) {
 
 fn assert_addresses_settings(decoded: Vec<(&str, WalletFile)>) {
     for (name, file) in decoded {
-        let keyring = first_keyring(&file);
-        assert_eq!(keyring.birthday, height(0), "{name}");
+        let light_wallet = first_wallet(&file);
+        assert_eq!(light_wallet.birthday, height(0), "{name}");
         assert_eq!(
-            keyring.accounts.keys().copied().collect::<Vec<_>>(),
+            light_wallet.accounts.keys().copied().collect::<Vec<_>>(),
             [account(0), account(1)],
             "{name}"
         );

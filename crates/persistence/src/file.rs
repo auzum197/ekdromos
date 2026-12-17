@@ -21,7 +21,7 @@ use ekdromos_common::price::PriceList;
 use ekdromos_common::sync::SyncState;
 use ekdromos_common::{
     chain::ChainType,
-    keys::{KeyringId, TransparentScope, UnifiedAddressSpec, UnifiedKeyStore},
+    keys::{TransparentScope, UnifiedAddressSpec, UnifiedKeyStore, WalletId},
     serialization::{ReadableWriteable, invalid_data},
     wallet::{NullifierMap, OutputId, ScanTarget, ShardTrees, WalletBlock, WalletTransaction},
 };
@@ -55,11 +55,11 @@ pub enum WalletFileError {
 pub struct WalletFile {
     /// Layout version the file was read with.
     pub read_version: u64,
-    /// Network of all keyrings.
+    /// Network of all wallets.
     pub chain_type: ChainType,
-    /// The keyrings. [`KeyringId::FIRST`] is always present.
-    pub keyrings: BTreeMap<KeyringId, KeyringRecord>,
-    /// The scanned data of all keyrings.
+    /// The wallets. [`WalletId::FIRST`] is always present.
+    pub wallets: BTreeMap<WalletId, WalletRecord>,
+    /// The scanned data of all wallets.
     pub chain: ChainState,
     /// Sync and confirmation settings.
     pub wallet_settings: WalletSettings,
@@ -68,16 +68,16 @@ pub struct WalletFile {
 }
 
 /// Keys that entered the wallet together.
-pub struct KeyringRecord {
+pub struct WalletRecord {
     /// The name that the user gave. It can be empty.
     pub name: String,
-    /// Seed phrase, absent for keyrings built from keys.
+    /// Seed phrase, absent for wallets built from keys.
     pub mnemonic: Option<Mnemonic>,
-    /// First block that can hold activity of the keyring.
+    /// First block that can hold activity of the wallet.
     pub birthday: BlockHeight,
-    /// Whether the user excluded the keyring from sync.
+    /// Whether the user excluded the wallet from sync.
     pub is_paused: bool,
-    /// The accounts of the keyring.
+    /// The accounts of the wallet.
     pub accounts: BTreeMap<AccountId, AccountRecord>,
 }
 
@@ -96,8 +96,8 @@ pub struct AccountRecord {
 /// The derivation path of a transparent address in its account.
 pub type TransparentPath = (TransparentScope, NonHardenedChildIndex);
 
-/// The data that a wallet gets from the block chain, for all its keyrings. Notes and coins have the
-/// ID of their keyring and account.
+/// The data that a client gets from the block chain, for all its wallets. Notes and coins have the
+/// ID of their wallet and account.
 #[derive(Debug)]
 pub struct ChainState {
     /// Blocks with wallet activity.
@@ -110,12 +110,12 @@ pub struct ChainState {
     pub outpoint_map: BTreeMap<OutputId, ScanTarget>,
     /// Note commitment trees.
     pub shard_trees: ShardTrees,
-    /// Scan progress of the keyrings without an entry in [`Self::next_blocks`].
+    /// Scan progress of the wallets without an entry in [`Self::next_blocks`].
     pub sync_state: SyncState,
-    /// Post-quantum transparent coins, with their scan progress per keyring.
+    /// Post-quantum transparent coins, with their scan progress per wallet.
     pub pq_ledger: PqLedger,
-    /// The first block that is not scanned for each keyring that is behind the others.
-    pub next_blocks: BTreeMap<KeyringId, BlockHeight>,
+    /// The first block that is not scanned for each wallet that is behind the others.
+    pub next_blocks: BTreeMap<WalletId, BlockHeight>,
 }
 
 impl ChainState {
@@ -221,27 +221,27 @@ impl ChainState {
         let coins = PqLedger::read_coins(&mut reader)?;
         let progress: BTreeMap<_, _> = collect_unique(
             Vector::read(&mut reader, |r| {
-                let keyring_id = KeyringId::from(r.read_u32::<LittleEndian>()?);
+                let wallet_id = WalletId::from(r.read_u32::<LittleEndian>()?);
                 let next_block = Optional::read(&mut *r, read_height)?;
                 let pq_scanned = Optional::read(r, PqScannedBlock::read)?;
-                Ok((keyring_id, (next_block, pq_scanned)))
+                Ok((wallet_id, (next_block, pq_scanned)))
             })?,
             BTreeMap::len,
-            "keyring progress",
+            "wallet progress",
         )?;
         let mut pq_scanned = BTreeMap::new();
-        for (keyring_id, (next_block, scanned)) in progress {
+        for (wallet_id, (next_block, scanned)) in progress {
             chain
                 .next_blocks
-                .extend(next_block.map(|next_block| (keyring_id, next_block)));
-            pq_scanned.extend(scanned.map(|scanned| (keyring_id, scanned)));
+                .extend(next_block.map(|next_block| (wallet_id, next_block)));
+            pq_scanned.extend(scanned.map(|scanned| (wallet_id, scanned)));
         }
         chain.pq_ledger = PqLedger::from_parts(coins, pq_scanned);
         Ok(chain)
     }
 
-    /// The keyrings with progress of their own.
-    fn keyrings_with_progress(&self) -> BTreeSet<KeyringId> {
+    /// The wallets with progress of their own.
+    fn wallets_with_progress(&self) -> BTreeSet<WalletId> {
         let pq_scanned = self.pq_ledger.scanned_blocks().keys();
         self.next_blocks.keys().chain(pq_scanned).copied().collect()
     }
@@ -253,12 +253,12 @@ impl ChainState {
     ) -> io::Result<()> {
         self.write_shared(&mut writer, consensus_parameters)?;
         self.pq_ledger.write_coins(&mut writer)?;
-        let keyring_ids: Vec<_> = self.keyrings_with_progress().into_iter().collect();
-        Vector::write(&mut writer, &keyring_ids, |w, keyring_id| {
-            w.write_u32::<LittleEndian>((*keyring_id).into())?;
-            let next_block = self.next_blocks.get(keyring_id).copied();
+        let wallet_ids: Vec<_> = self.wallets_with_progress().into_iter().collect();
+        Vector::write(&mut writer, &wallet_ids, |w, wallet_id| {
+            w.write_u32::<LittleEndian>((*wallet_id).into())?;
+            let next_block = self.next_blocks.get(wallet_id).copied();
             Optional::write(&mut *w, next_block, write_height)?;
-            let pq_scanned = self.pq_ledger.scanned(*keyring_id);
+            let pq_scanned = self.pq_ledger.scanned(*wallet_id);
             Optional::write(w, pq_scanned, |w, scanned| scanned.write(w))
         })
     }
@@ -273,11 +273,11 @@ impl Default for ChainState {
 /// Borrowed view of what goes into a wallet file, so a wallet can be written without
 /// cloning its collections.
 pub struct WalletFileRef<'a> {
-    /// Network of all keyrings.
+    /// Network of all wallets.
     pub chain_type: ChainType,
-    /// The keyrings.
-    pub keyrings: BTreeMap<KeyringId, KeyringRecordRef<'a>>,
-    /// The scanned data of all keyrings.
+    /// The wallets.
+    pub wallets: BTreeMap<WalletId, WalletRecordRef<'a>>,
+    /// The scanned data of all wallets.
     pub chain: &'a ChainState,
     /// Sync and confirmation settings.
     pub wallet_settings: &'a WalletSettings,
@@ -285,17 +285,17 @@ pub struct WalletFileRef<'a> {
     pub price_list: &'a PriceList,
 }
 
-/// Borrowed view of a [`KeyringRecord`].
-pub struct KeyringRecordRef<'a> {
+/// Borrowed view of a [`WalletRecord`].
+pub struct WalletRecordRef<'a> {
     /// The name that the user gave.
     pub name: &'a str,
-    /// Seed phrase, absent for keyrings built from keys.
+    /// Seed phrase, absent for wallets built from keys.
     pub mnemonic: Option<&'a Mnemonic>,
-    /// First block that can hold activity of the keyring.
+    /// First block that can hold activity of the wallet.
     pub birthday: BlockHeight,
-    /// Whether the user excluded the keyring from sync.
+    /// Whether the user excluded the wallet from sync.
     pub is_paused: bool,
-    /// The accounts of the keyring.
+    /// The accounts of the wallet.
     pub accounts: BTreeMap<AccountId, AccountRecordRef<'a>>,
 }
 
@@ -315,10 +315,10 @@ impl<'a> From<&'a WalletFile> for WalletFileRef<'a> {
     fn from(file: &'a WalletFile) -> Self {
         Self {
             chain_type: file.chain_type,
-            keyrings: file
-                .keyrings
+            wallets: file
+                .wallets
                 .iter()
-                .map(|(keyring_id, keyring)| (*keyring_id, keyring.into()))
+                .map(|(wallet_id, light_wallet)| (*wallet_id, light_wallet.into()))
                 .collect(),
             chain: &file.chain,
             wallet_settings: &file.wallet_settings,
@@ -327,14 +327,14 @@ impl<'a> From<&'a WalletFile> for WalletFileRef<'a> {
     }
 }
 
-impl<'a> From<&'a KeyringRecord> for KeyringRecordRef<'a> {
-    fn from(keyring: &'a KeyringRecord) -> Self {
+impl<'a> From<&'a WalletRecord> for WalletRecordRef<'a> {
+    fn from(light_wallet: &'a WalletRecord) -> Self {
         Self {
-            name: &keyring.name,
-            mnemonic: keyring.mnemonic.as_ref(),
-            birthday: keyring.birthday,
-            is_paused: keyring.is_paused,
-            accounts: keyring
+            name: &light_wallet.name,
+            mnemonic: light_wallet.mnemonic.as_ref(),
+            birthday: light_wallet.birthday,
+            is_paused: light_wallet.is_paused,
+            accounts: light_wallet
                 .accounts
                 .iter()
                 .map(|(account_id, account)| (*account_id, account.into()))
@@ -354,7 +354,7 @@ impl<'a> From<&'a AccountRecord> for AccountRecordRef<'a> {
     }
 }
 
-impl KeyringRecord {
+impl WalletRecord {
     fn read<R: Read>(mut reader: R, chain_type: ChainType) -> io::Result<Self> {
         let name = Vector::read(&mut reader, |r| r.read_u8())?;
         Ok(Self {
@@ -378,7 +378,7 @@ impl KeyringRecord {
     }
 }
 
-impl KeyringRecordRef<'_> {
+impl WalletRecordRef<'_> {
     fn write<W: Write>(&self, mut writer: W, chain_type: ChainType) -> io::Result<()> {
         Vector::write(&mut writer, self.name.as_bytes(), |w, byte| {
             w.write_u8(*byte)
@@ -457,7 +457,7 @@ impl AccountRecordRef<'_> {
 
 impl WalletFile {
     /// The layout that is written. Version 42 appends the post-quantum ledger. Version 43 adds the
-    /// revision of each unified address. Version 44 has the keyrings, each with its accounts, and
+    /// revision of each unified address. Version 44 has the wallets, each with its accounts, and
     /// then the data that they share.
     pub const VERSION: u64 = 44;
 
@@ -561,42 +561,42 @@ impl WalletFile {
         let file = Self {
             read_version: version,
             chain_type,
-            keyrings: collect_unique(
+            wallets: collect_unique(
                 Vector::read(&mut reader, |r| {
-                    let keyring_id = KeyringId::from(r.read_u32::<LittleEndian>()?);
-                    Ok((keyring_id, KeyringRecord::read(r, chain_type)?))
+                    let wallet_id = WalletId::from(r.read_u32::<LittleEndian>()?);
+                    Ok((wallet_id, WalletRecord::read(r, chain_type)?))
                 })?,
                 BTreeMap::len,
-                "keyring",
+                "wallet",
             )?,
             chain: ChainState::read(&mut reader, chain_type)?,
             wallet_settings: WalletSettings::read(&mut reader)?,
             price_list: PriceList::read(&mut reader, ())?,
         };
-        file.check_keyrings()?;
+        file.check_wallets()?;
         Ok(file)
     }
 
-    /// Checks that the first keyring exists, and that the chain data refers only to keyrings and
+    /// Checks that the first wallet exists, and that the chain data refers only to wallets and
     /// receivers of the file.
-    pub(crate) fn check_keyrings(&self) -> io::Result<()> {
-        if !self.keyrings.contains_key(&KeyringId::FIRST) {
-            return Err(invalid_data("the first keyring is missing"));
+    pub(crate) fn check_wallets(&self) -> io::Result<()> {
+        if !self.wallets.contains_key(&WalletId::FIRST) {
+            return Err(invalid_data("the first wallet is missing"));
         }
-        if let Some(keyring_id) = self
+        if let Some(wallet_id) = self
             .chain
-            .keyrings_with_progress()
+            .wallets_with_progress()
             .iter()
-            .find(|keyring_id| !self.keyrings.contains_key(keyring_id))
+            .find(|wallet_id| !self.wallets.contains_key(wallet_id))
         {
             return Err(invalid_data(format!(
-                "progress of unknown keyring {keyring_id}"
+                "progress of unknown wallet {wallet_id}"
             )));
         }
         let is_watched = |key_id: &PqKeyId| {
-            self.keyrings
-                .get(&key_id.account_id.keyring_id)
-                .and_then(|keyring| keyring.accounts.get(&key_id.account_id.account_id))
+            self.wallets
+                .get(&key_id.account_id.wallet_id)
+                .and_then(|light_wallet| light_wallet.accounts.get(&key_id.account_id.account_id))
                 .is_some_and(|account| (key_id.key_index as usize) < account.pq_receivers.len())
         };
         let mut coins = self.chain.pq_ledger.coins().values();
@@ -677,10 +677,10 @@ impl WalletFileRef<'_> {
         self.chain_type.write(&mut writer)?;
         Vector::write(
             &mut writer,
-            &self.keyrings.iter().collect::<Vec<_>>(),
-            |w, (keyring_id, keyring)| {
-                w.write_u32::<LittleEndian>((**keyring_id).into())?;
-                keyring.write(w, self.chain_type)
+            &self.wallets.iter().collect::<Vec<_>>(),
+            |w, (wallet_id, light_wallet)| {
+                w.write_u32::<LittleEndian>((**wallet_id).into())?;
+                light_wallet.write(w, self.chain_type)
             },
         )?;
         self.chain.write(&mut writer, consensus_parameters)?;
@@ -742,7 +742,7 @@ mod tests {
             transparent_addresses: BTreeSet::from([FIRST_PATH]),
             pq_receivers: Vec::new(),
         };
-        let keyring = KeyringRecord {
+        let light_wallet = WalletRecord {
             name: String::new(),
             mnemonic: Some(mnemonic()),
             birthday: BlockHeight::from_u32(2_000_000),
@@ -752,7 +752,7 @@ mod tests {
         WalletFile {
             read_version: WalletFile::VERSION,
             chain_type,
-            keyrings: BTreeMap::from([(KeyringId::FIRST, keyring)]),
+            wallets: BTreeMap::from([(WalletId::FIRST, light_wallet)]),
             chain: ChainState::new(),
             wallet_settings: WalletSettings::default(),
             price_list: PriceList::new(),
@@ -762,12 +762,12 @@ mod tests {
     const FIRST_PATH: TransparentPath = (TransparentScope::External, NonHardenedChildIndex::ZERO);
 
     fn first_account(file: &mut WalletFile) -> &mut AccountRecord {
-        let keyring = file.keyrings.get_mut(&KeyringId::FIRST).unwrap();
-        keyring.accounts.get_mut(&AccountId::ZERO).unwrap()
+        let light_wallet = file.wallets.get_mut(&WalletId::FIRST).unwrap();
+        light_wallet.accounts.get_mut(&AccountId::ZERO).unwrap()
     }
 
-    /// The fields of each keyring that have a comparison.
-    type KeyringFields<'a> = (
+    /// The fields of each wallet that have a comparison.
+    type WalletFields<'a> = (
         &'a str,
         Option<String>,
         BlockHeight,
@@ -779,16 +779,19 @@ mod tests {
         )>,
     );
 
-    fn keyrings(file: &WalletFile) -> Vec<KeyringFields<'_>> {
-        file.keyrings
+    fn wallets(file: &WalletFile) -> Vec<WalletFields<'_>> {
+        file.wallets
             .values()
-            .map(|keyring| {
+            .map(|light_wallet| {
                 (
-                    keyring.name.as_str(),
-                    keyring.mnemonic.as_ref().map(|m| m.phrase().to_string()),
-                    keyring.birthday,
-                    keyring.is_paused,
-                    keyring
+                    light_wallet.name.as_str(),
+                    light_wallet
+                        .mnemonic
+                        .as_ref()
+                        .map(|m| m.phrase().to_string()),
+                    light_wallet.birthday,
+                    light_wallet.is_paused,
+                    light_wallet
                         .accounts
                         .values()
                         .map(|account| {
@@ -836,7 +839,7 @@ mod tests {
             for file in [&with_chain, &discovered] {
                 assert_eq!(file.read_version, WalletFile::VERSION);
                 assert_eq!(file.chain_type.to_string(), chain_type.to_string());
-                assert_eq!(keyrings(file), keyrings(&original));
+                assert_eq!(wallets(file), wallets(&original));
                 assert_eq!(file.wallet_settings, original.wallet_settings);
                 assert_eq!(bytes(file), written);
             }
@@ -1020,11 +1023,11 @@ mod tests {
 
         let mut view = fresh(chain_type);
         first_account(&mut view).keys = UnifiedKeyStore::new_from_ufvk(chain_type, ufvk).unwrap();
-        view.keyrings.get_mut(&KeyringId::FIRST).unwrap().mnemonic = None;
+        view.wallets.get_mut(&WalletId::FIRST).unwrap().mnemonic = None;
 
         let written = bytes(&view);
         let mut read_back = WalletFile::read_any(written.as_slice()).unwrap();
-        assert!(read_back.keyrings[&KeyringId::FIRST].mnemonic.is_none());
+        assert!(read_back.wallets[&WalletId::FIRST].mnemonic.is_none());
         assert!(matches!(
             first_account(&mut read_back).keys,
             UnifiedKeyStore::View(_)
@@ -1038,8 +1041,8 @@ mod tests {
     /// address, one transparent address and nothing else.
     struct Layout {
         written: Vec<u8>,
-        /// The offset and the length of the only entry of each vector in the keyring.
-        keyring_vectors: Vec<(usize, usize)>,
+        /// The offset and the length of the only entry of each vector in the wallet.
+        wallet_vectors: Vec<(usize, usize)>,
         blocks: usize,
     }
 
@@ -1054,22 +1057,22 @@ mod tests {
     }
 
     fn layouts(file: &WalletFile) -> [Layout; 2] {
-        let account = &file.keyrings[&KeyringId::FIRST].accounts[&AccountId::ZERO];
+        let account = &file.wallets[&WalletId::FIRST].accounts[&AccountId::ZERO];
         let mut keys = Vec::new();
         account.keys.write(&mut keys, file.chain_type).unwrap();
 
         // The layout version and the chain tag come first. The seed is 32 bytes behind their
         // length, and the birthday and each ID have four bytes.
-        let keyring = 9;
-        let accounts = keyring + 1 + 4 + 1 + 33 + 4 + 1;
+        let light_wallet = 9;
+        let accounts = light_wallet + 1 + 4 + 1 + 33 + 4 + 1;
         let unified = accounts + 1 + 4 + keys.len();
         let transparent = unified + 1 + 7;
         let receivers = transparent + 1 + 5;
         let blocks = receivers + 1;
         let current = Layout {
             written: bytes(file),
-            keyring_vectors: vec![
-                (keyring, blocks - keyring - 1),
+            wallet_vectors: vec![
+                (light_wallet, blocks - light_wallet - 1),
                 (accounts, blocks - accounts - 1),
                 (unified, 7),
                 (transparent, 5),
@@ -1082,17 +1085,17 @@ mod tests {
         let transparent = unified + 1 + 11;
         let flat = Layout {
             written: flat::write_flat(file, 43),
-            keyring_vectors: vec![(accounts, 4 + keys.len()), (unified, 11), (transparent, 9)],
+            wallet_vectors: vec![(accounts, 4 + keys.len()), (unified, 11), (transparent, 9)],
             blocks: transparent + 1 + 9,
         };
         [current, flat]
     }
 
     /// A wallet with a viewing key and a post-quantum receiver that were imported later. Both use
-    /// account zero, like the first keyring.
-    fn with_imported_keyrings() -> WalletFile {
+    /// account zero, like the first wallet.
+    fn with_imported_wallets() -> WalletFile {
         let mut file = fresh(ChainType::Mainnet);
-        let viewing = KeyringId::FIRST.next().unwrap();
+        let viewing = WalletId::FIRST.next().unwrap();
         let post_quantum = viewing.next().unwrap();
         let usk =
             UnifiedSpendingKey::from_seed(&ChainType::Mainnet, &[9; 32], AccountId::ZERO).unwrap();
@@ -1116,14 +1119,14 @@ mod tests {
             (viewing, "Ahorros \u{1f4b0}", true, viewing_account),
             (post_quantum, "", false, pq_account),
         ] {
-            let keyring = KeyringRecord {
+            let light_wallet = WalletRecord {
                 name: name.to_string(),
                 mnemonic: None,
                 birthday,
                 is_paused,
                 accounts: BTreeMap::from([(AccountId::ZERO, account)]),
             };
-            file.keyrings.insert(id, keyring);
+            file.wallets.insert(id, light_wallet);
         }
         file.chain.next_blocks.insert(viewing, birthday + 10);
         let key_id = PqKeyId {
@@ -1139,35 +1142,35 @@ mod tests {
     }
 
     #[test]
-    fn imported_keyrings_are_read_back() {
-        let file = with_imported_keyrings();
+    fn imported_wallets_are_read_back() {
+        let file = with_imported_wallets();
         let written = bytes(&file);
         let read_back = WalletFile::read_any(written.as_slice()).unwrap();
         assert_eq!(bytes(&read_back), written);
-        assert_eq!(keyrings(&read_back), keyrings(&file));
+        assert_eq!(wallets(&read_back), wallets(&file));
         assert_eq!(read_back.chain.pq_ledger, file.chain.pq_ledger);
         assert_eq!(read_back.chain.next_blocks, file.chain.next_blocks);
     }
 
     #[test]
-    fn data_of_an_unknown_keyring_is_rejected() {
+    fn data_of_an_unknown_wallet_is_rejected() {
         let removed: [fn(&mut WalletFile); 4] = [
             |file| {
-                file.keyrings.pop_first();
+                file.wallets.pop_first();
             },
             |file| {
-                file.keyrings.remove(&KeyringId::from(1));
+                file.wallets.remove(&WalletId::from(1));
             },
             |file| {
-                file.keyrings.pop_last();
+                file.wallets.pop_last();
             },
             |file| {
-                let keyring = file.keyrings.get_mut(&KeyringId::from(2)).unwrap();
-                keyring.accounts.clear();
+                let light_wallet = file.wallets.get_mut(&WalletId::from(2)).unwrap();
+                light_wallet.accounts.clear();
             },
         ];
         for remove in removed {
-            let mut file = with_imported_keyrings();
+            let mut file = with_imported_wallets();
             remove(&mut file);
             assert!(WalletFile::read_any(bytes(&file).as_slice()).is_err());
         }
@@ -1241,7 +1244,7 @@ mod tests {
     }
 
     #[test]
-    fn old_layouts_are_read_as_the_first_keyring() {
+    fn old_layouts_are_read_as_the_first_wallet() {
         let mut file = fresh(ChainType::Mainnet);
         first_account(&mut file).pq_receivers = vec![PqReceiver {
             parameters: ParameterSet::Bonsai,
@@ -1255,7 +1258,7 @@ mod tests {
         let output_id = OutputId::new(TxId::from_bytes([1; 32]), 0);
         let ledger = &mut file.chain.pq_ledger;
         ledger.add_coin(output_id, key_id, Zatoshis::const_from_u64(5), height);
-        ledger.set_scanned(KeyringId::FIRST, height, BlockHash([4; 32]));
+        ledger.set_scanned(WalletId::FIRST, height, BlockHash([4; 32]));
 
         for version in 41..=43 {
             let flat = flat::write_flat(&file, version);
@@ -1263,7 +1266,7 @@ mod tests {
             assert_eq!(migrated.read_version, version);
 
             let expected = with_flat_content(&file, version);
-            assert_eq!(keyrings(&migrated), keyrings(&expected));
+            assert_eq!(wallets(&migrated), wallets(&expected));
             assert_eq!(migrated.chain.pq_ledger, expected.chain.pq_ledger);
             assert_eq!(bytes(&migrated), bytes(&expected));
         }
@@ -1285,9 +1288,9 @@ mod tests {
     }
 
     #[test]
-    fn repeated_keyrings_accounts_and_addresses_are_rejected() {
+    fn repeated_wallets_accounts_and_addresses_are_rejected() {
         for layout in layouts(&fresh(ChainType::Mainnet)) {
-            for (offset, entry_len) in layout.keyring_vectors {
+            for (offset, entry_len) in layout.wallet_vectors {
                 assert_eq!(layout.written[offset], 1, "a vector starts at {offset}");
                 let repeated = repeat_entry(&layout.written, offset, entry_len);
                 let message = error_text(WalletFile::read_any(repeated.as_slice()));
@@ -1320,7 +1323,7 @@ mod tests {
 
         // a flat layout has the account in each address
         let [_, flat] = layouts(&fresh(ChainType::Mainnet));
-        let (unified, _) = flat.keyring_vectors[1];
+        let (unified, _) = flat.wallet_vectors[1];
         let mut written = flat.written;
         written[unified + 1] = 1;
         assert!(WalletFile::read_any(written.as_slice()).is_err());
@@ -1329,8 +1332,8 @@ mod tests {
     #[test]
     fn birthday_below_sapling_activation_is_rejected() {
         let mut file = fresh(ChainType::Mainnet);
-        let keyring = file.keyrings.get_mut(&KeyringId::FIRST).unwrap();
-        keyring.birthday = BlockHeight::from_u32(1);
+        let light_wallet = file.wallets.get_mut(&WalletId::FIRST).unwrap();
+        light_wallet.birthday = BlockHeight::from_u32(1);
         assert!(WalletFile::read_any(bytes(&file).as_slice()).is_err());
     }
 
@@ -1386,7 +1389,7 @@ mod tests {
         file.wallet_settings.min_confirmations = NonZeroU32::new(7).unwrap();
 
         let read_back = WalletFile::read_any(bytes(&file).as_slice()).unwrap();
-        assert_eq!(keyrings(&read_back), keyrings(&file));
+        assert_eq!(wallets(&read_back), wallets(&file));
         assert_eq!(read_back.wallet_settings, file.wallet_settings);
     }
 }

@@ -23,10 +23,10 @@ use super::proposal::{ProportionalFeeProposal, ProportionalFeeShieldProposal, St
 use super::receivers::{Receiver, transaction_request_from_receivers};
 use crate::config::ChainType;
 use crate::lightclient::LightClient;
-use crate::wallet::LightWallet;
+use crate::wallet::WalletDb;
 use crate::wallet::error::WalletError;
 
-impl LightWallet {
+impl WalletDb {
     pub(crate) fn create_send_proposal(
         &mut self,
         request: TransactionRequest,
@@ -43,12 +43,12 @@ impl LightWallet {
         let chain_type = self.chain_type();
 
         zcash_client_backend::data_api::wallet::propose_transfer::<
-            LightWallet,
+            WalletDb,
             ChainType,
-            GreedyInputSelector<LightWallet>,
+            GreedyInputSelector<WalletDb>,
             zcash_client_backend::fees::zip317::SingleOutputChangeStrategy<
                 zcash_primitives::transaction::fees::zip317::FeeRule,
-                LightWallet,
+                WalletDb,
             >,
             WalletError,
         >(
@@ -102,12 +102,12 @@ impl LightWallet {
             .collect::<Result<Vec<_>, zcash_address::ParseError>>()?;
 
         let proposed_shield = zcash_client_backend::data_api::wallet::propose_shielding::<
-            LightWallet,
+            WalletDb,
             ChainType,
-            GreedyInputSelector<LightWallet>,
+            GreedyInputSelector<WalletDb>,
             zcash_client_backend::fees::zip317::SingleOutputChangeStrategy<
                 zcash_primitives::transaction::fees::zip317::FeeRule,
-                LightWallet,
+                WalletDb,
             >,
             WalletError,
         >(

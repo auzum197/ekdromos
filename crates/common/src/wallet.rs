@@ -23,7 +23,7 @@ use zcash_transparent::address::Script;
 use zcash_transparent::bundle::OutPoint;
 
 use crate::{
-    keys::{KeyId, KeyringAccountId, TransparentAddressId, default_encoding},
+    keys::{KeyId, TransparentAddressId, WalletAccountId, default_encoding},
     status::ConfirmationStatus,
     transaction::UnrecognizedParts,
 };
@@ -259,7 +259,7 @@ impl WalletTransaction {
 
     /// The transaction with only the coins and notes of the accounts that `is_kept` selects.
     #[must_use]
-    pub fn with_outputs_of(&self, is_kept: impl Fn(KeyringAccountId) -> bool) -> Self {
+    pub fn with_outputs_of(&self, is_kept: impl Fn(WalletAccountId) -> bool) -> Self {
         fn kept<O: Clone>(outputs: &[O], is_kept: impl Fn(&O) -> bool) -> Vec<O> {
             outputs.iter().filter(|o| is_kept(o)).cloned().collect()
         }
@@ -288,7 +288,7 @@ impl WalletTransaction {
     /// Whether the transaction has a coin or a note, also an outgoing one, of an account that
     /// `is_selected` selects.
     #[must_use]
-    pub fn has_outputs_of(&self, is_selected: impl Fn(KeyringAccountId) -> bool) -> bool {
+    pub fn has_outputs_of(&self, is_selected: impl Fn(WalletAccountId) -> bool) -> bool {
         let coins = self.transparent_coins.iter().map(|o| o.key_id.account_id());
         let sapling = self.sapling_notes.iter().map(|o| o.key_id.account_id);
         let orchard = self.orchard_notes.iter().map(|o| o.key_id.account_id);
@@ -619,7 +619,7 @@ impl<N, Nf: Copy, P> WalletNote<N, Nf, P> {
     /// Creates a minimal received note for testing purposes.
     pub fn new_for_test(
         output_id: OutputId,
-        account_id: KeyringAccountId,
+        account_id: WalletAccountId,
         scope: zip32::Scope,
         note: N,
         memo: Memo,
@@ -754,7 +754,7 @@ impl std::fmt::Debug for WalletTransaction {
 /// Provides a common API for all key identifiers.
 pub trait KeyIdInterface {
     /// Account ID.
-    fn account_id(&self) -> KeyringAccountId;
+    fn account_id(&self) -> WalletAccountId;
 }
 
 /// Provides a common API for all output types.

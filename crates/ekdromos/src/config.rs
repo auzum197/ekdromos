@@ -1,4 +1,4 @@
-//! Module for configuration and construction of [`crate::wallet::LightWallet`].
+//! Module for configuration and construction of [`crate::wallet::WalletDb`].
 
 use std::{collections::BTreeMap, num::NonZeroU32};
 
@@ -29,7 +29,7 @@ pub enum Birthday {
     SaplingActivation,
 }
 
-/// Configuration data for the construction of a [`crate::wallet::LightWallet`].
+/// Configuration data for the construction of a [`crate::wallet::WalletDb`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WalletConfig {
     /// Generate a wallet with a new seed for a number of accounts.

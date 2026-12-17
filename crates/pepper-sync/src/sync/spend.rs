@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use crate::keys::KeyringAccountId;
+use crate::keys::WalletAccountId;
 use incrementalmerkletree::{Hashable, Position};
 use shardtree::{ShardTree, store::ShardStore};
 use zcash_keys::keys::UnifiedFullViewingKey;
@@ -53,7 +53,7 @@ pub(super) async fn update_shielded_spends<P, W>(
     consensus_parameters: &P,
     wallet: &mut W,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     additional_nullifier_map: Option<&mut NullifierMap>,
 ) -> Result<SpendTiming, SyncError<W::Error>>
@@ -162,7 +162,7 @@ pub(super) async fn scan_spending_transactions<L, P, W>(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &P,
     wallet: &mut W,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     scan_targets: L,
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
 ) -> Result<(), SyncError<W::Error>>
@@ -236,11 +236,11 @@ where
         .map_err(SyncError::WalletError)
 }
 
-/// The nullifiers of the notes of `ufvks`. The notes of a keyring that is behind must not change until
+/// The nullifiers of the notes of `ufvks`. The notes of a wallet that is behind must not change until
 /// its blocks are scanned, because the change of a spend is not known.
 pub(super) fn collect_derived_nullifiers(
     wallet_transactions: &HashMap<TxId, WalletTransaction>,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
 ) -> (
     Vec<sapling_crypto::Nullifier>,
     Vec<orchard::note::Nullifier>,
@@ -403,7 +403,7 @@ fn update_spent_notes_by_protocol<D, const DEPTH: u8, const SHARD_HEIGHT: u8>(
 /// Finally, all coins that were detected as spent are updated with the located spending transaction.
 pub(super) fn update_transparent_spends<W>(
     wallet: &mut W,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     additional_outpoint_map: Option<&mut BTreeMap<OutputId, ScanTarget>>,
 ) -> Result<(), W::Error>
 where
@@ -431,7 +431,7 @@ where
 /// The IDs of the coins of `ufvks`.
 pub(super) fn collect_transparent_output_ids(
     wallet_transactions: &HashMap<TxId, WalletTransaction>,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
 ) -> Vec<OutputId> {
     wallet_transactions
         .values()

@@ -13,7 +13,7 @@ use std::io::Cursor;
 use std::num::NonZeroU32;
 
 use ekdromos::config::{Birthday, ChainType, WalletConfig};
-use ekdromos::wallet::LightWallet;
+use ekdromos::wallet::WalletDb;
 use ekdromos::wallet::WalletSettings;
 use ekdromos::wallet::disk::WalletEncoder;
 use ekdromos::wallet::encryption::{self, EncryptionConfig};
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // fast symmetric step. To use less memory on a constrained device, swap `EncryptionConfig::new`
     // for `EncryptionConfig::with_params(passphrase, Argon2Params::with_memory_mib(32))`.
     let mut encoder = WalletEncoder::new(Some(EncryptionConfig::new(passphrase.clone())))?;
-    let wallet = LightWallet::new(
+    let wallet = WalletDb::new(
         network,
         WalletConfig::NewSeed {
             no_of_accounts: NonZeroU32::MIN,
@@ -64,12 +64,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Reload from those bytes with the same passphrase and confirm the seed round-trips.
     let (reloaded, _) =
-        LightWallet::read_encrypted(Cursor::new(&encrypted), network, Some(passphrase))?;
+        WalletDb::read_encrypted(Cursor::new(&encrypted), network, Some(passphrase))?;
     assert_eq!(reloaded.mnemonic_phrase(), Some(seed_phrase));
 
     // A wrong passphrase is rejected rather than returning a corrupt wallet.
     assert!(
-        LightWallet::read_encrypted(
+        WalletDb::read_encrypted(
             Cursor::new(&encrypted),
             network,
             Some("not the passphrase".to_string()),

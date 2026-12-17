@@ -25,7 +25,7 @@ use zcash_protocol::{
     memo::Memo,
 };
 
-use crate::keys::KeyringAccountId;
+use crate::keys::WalletAccountId;
 use ekdromos_common::memo::ParsedMemo;
 use ekdromos_common::status::ConfirmationStatus;
 use zcash_transparent::bundle::{
@@ -91,7 +91,7 @@ impl<Proof> ShieldedOutputExt<SaplingDomain> for OutputDescription<Proof> {
 pub(crate) async fn scan_transactions(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &impl consensus::Parameters,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     scan_targets: BTreeSet<ScanTarget>,
     decrypted_note_data: DecryptedNoteData,
     wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
@@ -240,7 +240,7 @@ pub(crate) async fn scan_transactions(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_transaction(
     consensus_parameters: &impl consensus::Parameters,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     txid: TxId,
     transaction: Transaction,
     status: ConfirmationStatus,

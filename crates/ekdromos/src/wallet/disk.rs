@@ -1,4 +1,4 @@
-//! Reading and writing a [`LightWallet`] through the wallet file layout in
+//! Reading and writing a [`WalletDb`] through the wallet file layout in
 //! `ekdromos_persistence`.
 //!
 //! ## Encrypted wallets
@@ -10,13 +10,13 @@
 //! use std::io::Cursor;
 //!
 //! use ekdromos::config::{ChainType, WalletConfig};
-//! use ekdromos::wallet::{LightWallet, disk::WalletEncoder};
+//! use ekdromos::wallet::{WalletDb, disk::WalletEncoder};
 //! use ekdromos::wallet::encryption::{self, EncryptionConfig};
 //!
 //! # fn demo(chain_type: ChainType, wallet_config: WalletConfig) -> Result<(), Box<dyn std::error::Error>> {
 //! let passphrase = "a strong passphrase".to_string();
 //!
-//! let wallet = LightWallet::new(chain_type, wallet_config)?;
+//! let wallet = WalletDb::new(chain_type, wallet_config)?;
 //!
 //! // Argon2id runs once here, and the derived key is cached so each later save only pays for the
 //! // fast symmetric step. For a constrained device, use `EncryptionConfig::with_params(passphrase,
@@ -31,7 +31,7 @@
 //! // Later, reload from those bytes with the same passphrase. A wrong or missing passphrase
 //! // returns an error rather than a corrupt wallet.
 //! let (reloaded, encoder) =
-//!     LightWallet::read_encrypted(Cursor::new(&encrypted), chain_type, Some(passphrase))?;
+//!     WalletDb::read_encrypted(Cursor::new(&encrypted), chain_type, Some(passphrase))?;
 //! assert!(encoder.is_encrypted());
 //! # Ok(())
 //! # }
@@ -52,12 +52,12 @@ pub use ekdromos_persistence::{WalletFile, WalletFileRef};
 pub use encoder::WalletEncoder;
 
 use super::{
-    LightWallet,
+    WalletDb,
     error::{ViewOnlyExportError, WalletError},
-    keyring::Keyring,
+    light_wallet::LightWallet,
 };
 
-impl LightWallet {
+impl WalletDb {
     #[must_use]
     pub const fn serialized_version() -> u64 {
         WalletFile::VERSION
@@ -70,10 +70,10 @@ impl LightWallet {
     ) -> io::Result<()> {
         WalletFileRef {
             chain_type: self.chain_type,
-            keyrings: self
-                .keyrings
+            wallets: self
+                .wallets
                 .iter()
-                .map(|(keyring_id, keyring)| (*keyring_id, keyring.to_record()))
+                .map(|(wallet_id, light_wallet)| (*wallet_id, light_wallet.to_record()))
                 .collect(),
             chain: &self.chain,
             wallet_settings: &self.wallet_settings,
@@ -82,22 +82,22 @@ impl LightWallet {
         .write(writer, consensus_parameters)
     }
 
-    /// Writes the wallet without the seed and the spending keys. The copy has all keyrings and all
+    /// Writes the database without the seeds and the spending keys. The copy has all wallets and all
     /// scanned data, so it needs no rescan.
     ///
     /// A wallet with a seed first derives its post-quantum receivers, which the copy cannot derive.
     pub fn write_view_only<W: Write>(&mut self, writer: W) -> Result<(), ViewOnlyExportError> {
         self.derive_pq_receivers()?;
-        let keyrings = self
-            .keyrings
+        let wallets = self
+            .wallets
             .iter()
-            .map(|(keyring_id, keyring)| Ok((*keyring_id, keyring.to_view_only()?)))
+            .map(|(wallet_id, light_wallet)| Ok((*wallet_id, light_wallet.to_view_only()?)))
             .collect::<Result<BTreeMap<_, _>, KeyError>>()?;
         WalletFileRef {
             chain_type: self.chain_type,
-            keyrings: keyrings
+            wallets: wallets
                 .iter()
-                .map(|(keyring_id, keyring)| (*keyring_id, keyring.to_record()))
+                .map(|(wallet_id, light_wallet)| (*wallet_id, light_wallet.to_record()))
                 .collect(),
             chain: &self.chain,
             wallet_settings: &self.wallet_settings,
@@ -110,17 +110,17 @@ impl LightWallet {
     /// Derives the wallet's addresses from the keys and address indices held in `file`.
     pub(crate) fn from_file(file: WalletFile) -> Result<Self, KeyError> {
         let chain_type = file.chain_type;
-        let keyrings = file
-            .keyrings
+        let wallets = file
+            .wallets
             .into_iter()
-            .map(|(keyring_id, record)| {
-                let keyring = Keyring::from_record(chain_type, keyring_id, record)?;
-                Ok((keyring_id, keyring))
+            .map(|(wallet_id, record)| {
+                let light_wallet = LightWallet::from_record(chain_type, wallet_id, record)?;
+                Ok((wallet_id, light_wallet))
             })
             .collect::<Result<_, KeyError>>()?;
         Ok(Self::from_parts(
             chain_type,
-            keyrings,
+            wallets,
             file.chain,
             file.wallet_settings,
             file.price_list,

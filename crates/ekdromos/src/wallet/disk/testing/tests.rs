@@ -219,6 +219,7 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
 
     use crate::wallet::{
         disk::WalletFile,
+        keys::KeyringId,
         keys::unified::{ReceiverSelection, Revision, UnifiedAddressId, UnifiedAddressSpec},
     };
 
@@ -237,7 +238,12 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
     wallet.write(&mut bytes, &chain_type).unwrap();
     let mut file = WalletFile::read(bytes.as_slice(), chain_type).unwrap();
 
-    let keys = &file.unified_key_store[&zip32::AccountId::ZERO];
+    let account = file
+        .keyrings
+        .get_mut(&KeyringId::FIRST)
+        .and_then(|keyring| keyring.accounts.get_mut(&zip32::AccountId::ZERO))
+        .unwrap();
+    let keys = &account.keys;
     let next_sapling = |from| {
         keys.find_unified_address(from, ReceiverSelection::sapling_only())
             .unwrap()
@@ -253,9 +259,9 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
         receivers,
         revision: Revision::R0,
     };
-    file.unified_addresses = BTreeMap::from([
-        (id(without_sapling), spec(ReceiverSelection::sapling_only())),
-        (id(with_sapling), spec(ReceiverSelection::orchard_only())),
+    account.unified_addresses = BTreeMap::from([
+        (without_sapling, spec(ReceiverSelection::sapling_only())),
+        (with_sapling, spec(ReceiverSelection::orchard_only())),
     ]);
 
     let wallet = LightWallet::from_file(file).unwrap();

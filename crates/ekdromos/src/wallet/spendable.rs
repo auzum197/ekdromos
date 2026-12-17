@@ -55,7 +55,7 @@ impl LightWallet {
     /// Requires that `note_height >= spend_horizon` (all ranges above the note are scanned) and that every
     /// `refetch_nullifier_range` recorded on the note is fully contained within a `Scanned` scan range
     /// (nullifiers that were discarded due to memory constraints have since been re-fetched). The old blocks must
-    /// also be scanned for the keyring of the note, see [`super::chain::ChainState::pending_keyrings`].
+    /// also be scanned for the keyring of the note, see [`ekdromos_persistence::ChainState::next_blocks`].
     pub(crate) fn note_spends_confirmed(
         &self,
         keyring_id: KeyringId,
@@ -63,7 +63,7 @@ impl LightWallet {
         spend_horizon: BlockHeight,
         refetch_nullifier_ranges: &[std::ops::Range<BlockHeight>],
     ) -> bool {
-        !self.chain.pending_keyrings.contains_key(&keyring_id)
+        !self.chain.next_blocks.contains_key(&keyring_id)
             && note_height >= spend_horizon
             && refetch_nullifier_ranges.iter().all(|refetch_range| {
                 self.chain

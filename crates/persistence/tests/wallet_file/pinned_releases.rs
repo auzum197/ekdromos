@@ -13,7 +13,7 @@
 //!
 //! Each test builds the same wallets here and asserts that reading a vector and writing it back
 //! gives the bytes this build writes for the fresh wallet. v0.0.2 already writes the current
-//! struct versions, so its raw bytes in the current layout must equal its rewrite. v0.0.1 writes older struct
+//! struct versions, so its raw bytes must equal a rewrite in layout 41. v0.0.1 writes older struct
 //! versions, so its raw bytes must not.
 
 use std::{
@@ -42,7 +42,7 @@ use zcash_protocol::{consensus::BlockHeight, memo::Memo, value::Zatoshis};
 use zcash_transparent::{address::TransparentAddress, keys::NonHardenedChildIndex};
 use zip32::{AccountId, Scope};
 
-use ekdromos_common::pq::PqLedger;
+use super::support::{account as first_account, account_mut};
 use ekdromos_common::price::PriceList;
 use ekdromos_common::{
     chain::ChainType,
@@ -51,19 +51,22 @@ use ekdromos_common::{
         TransparentAddressDiscoveryScopes, UnrecognizedBundlePolicy,
     },
     keys::{
-        KeyId, ReceiverSelection, Revision, TransparentAddressId, TransparentScope,
-        UnifiedAddressId, UnifiedAddressSpec, UnifiedKeyStore,
+        KeyId, KeyringId, ReceiverSelection, Revision, TransparentAddressId, TransparentScope,
+        UnifiedAddressSpec, UnifiedKeyStore,
     },
     serialization::ReadableWriteable,
     status::ConfirmationStatus,
     sync::{ScanPriority, ScanRange, SyncState},
     wallet::{
-        IronwoodNote, IronwoodShardStore, NullifierMap, OrchardNote, OutgoingIronwoodNote,
-        OutgoingOrchardNote, OutputId, OutputInterface, SaplingNote, ScanTarget, ShardTrees,
-        TransparentCoin, WalletTransaction,
+        IronwoodNote, IronwoodShardStore, OrchardNote, OutgoingIronwoodNote, OutgoingOrchardNote,
+        OutputId, OutputInterface, SaplingNote, ScanTarget, ShardTrees, TransparentCoin,
+        WalletTransaction,
     },
 };
-use ekdromos_persistence::{WalletFile, WalletFileRef, WalletSettings, encryption};
+use ekdromos_persistence::{
+    AccountRecord, ChainState, KeyringRecord, TransparentPath, WalletFile, WalletFileRef,
+    WalletSettings, encryption, write_flat,
+};
 use pepper_sync::{add_scan_targets, keys::transparent::encode_address};
 
 const PASSPHRASE: &str = "conformance";
@@ -150,19 +153,8 @@ fn account(index: u32) -> AccountId {
     AccountId::try_from(index).unwrap()
 }
 
-fn unified_id(account_index: u32, address_index: u32) -> UnifiedAddressId {
-    UnifiedAddressId {
-        account_id: account(account_index).into(),
-        address_index,
-    }
-}
-
-fn transparent_id(account_index: u32, scope: TransparentScope, index: u32) -> TransparentAddressId {
-    TransparentAddressId::new(
-        account(account_index).into(),
-        scope,
-        NonHardenedChildIndex::from_index(index).unwrap(),
-    )
+fn path(scope: TransparentScope, index: u32) -> TransparentPath {
+    (scope, NonHardenedChildIndex::from_index(index).unwrap())
 }
 
 /// A small field element, valid as an Orchard rho, nullifier or tree leaf and as a Sapling leaf.
@@ -173,12 +165,10 @@ fn field_bytes(value: u32) -> [u8; 32] {
 }
 
 fn write(file: &WalletFile) -> Vec<u8> {
-    write_ref(WalletFileRef::from(file), &file.chain_type)
-}
-
-fn write_ref(file: WalletFileRef, chain_type: &ChainType) -> Vec<u8> {
     let mut out = Vec::new();
-    file.write(&mut out, chain_type).unwrap();
+    WalletFileRef::from(file)
+        .write(&mut out, &file.chain_type)
+        .unwrap();
     out
 }
 
@@ -223,9 +213,9 @@ fn cache_roots<S, const DEPTH: u8, const SHARD_HEIGHT: u8>(
 
 fn content(file: &WalletFile) -> Vec<u8> {
     let mut copy = WalletFile::read(write(file).as_slice(), file.chain_type).unwrap();
-    cache_roots(&mut copy.shard_trees.sapling);
-    cache_roots(&mut copy.shard_trees.orchard);
-    cache_roots(&mut copy.shard_trees.ironwood);
+    cache_roots(&mut copy.chain.shard_trees.sapling);
+    cache_roots(&mut copy.chain.shard_trees.orchard);
+    cache_roots(&mut copy.chain.shard_trees.ironwood);
     write(&copy)
 }
 
@@ -245,20 +235,19 @@ fn mismatch(a: &[u8], b: &[u8]) -> usize {
 /// Offset of the transaction count in `wallet`'s file: writing it with no transactions and
 /// with one gives a count byte of 0 and 1 there, after an identical prefix.
 fn transactions_offset(wallet: &WalletFile) -> usize {
-    let (txid, transaction) = wallet.wallet_transactions.iter().next().unwrap();
+    let (txid, transaction) = wallet.chain.wallet_transactions.iter().next().unwrap();
     let copy = WalletTransaction::read(
         record(transaction, &wallet.chain_type).as_slice(),
         &wallet.chain_type,
     )
     .unwrap();
     let one = HashMap::from([(*txid, copy)]);
-    let none = HashMap::new();
     let with = |transactions| {
-        let mut file = WalletFileRef::from(wallet);
-        file.wallet_transactions = transactions;
-        write_ref(file, &wallet.chain_type)
+        let mut file = WalletFile::read(write(wallet).as_slice(), wallet.chain_type).unwrap();
+        file.chain.wallet_transactions = transactions;
+        write_flat(&file, PINNED_LAYOUT)
     };
-    mismatch(&with(&none), &with(&one))
+    mismatch(&with(HashMap::new()), &with(one))
 }
 
 /// The released writers walked transactions out of a `HashMap`, so a vector lists them in
@@ -268,6 +257,7 @@ fn transactions_offset(wallet: &WalletFile) -> usize {
 /// they still fail the comparison.
 fn canonical(written: &[u8], wallet: &WalletFile) -> Vec<u8> {
     let records = wallet
+        .chain
         .wallet_transactions
         .iter()
         .collect::<BTreeMap<_, _>>()
@@ -382,8 +372,8 @@ fn check(
                 );
             }
 
-            let raw = canonical(&in_current_layout(plaintext, &fresh), &fresh);
-            let rewrite = write(&file);
+            let raw = canonical(&plaintext, &fresh);
+            let rewrite = write_flat(&file, PINNED_LAYOUT);
             match release {
                 Release::V001 => assert!(
                     raw != rewrite,
@@ -398,35 +388,6 @@ fn check(
             (name, file)
         })
         .collect()
-}
-
-/// The bytes of a pinned file with the current layout version, the revision of each unified address
-/// of `fresh`, and the post-quantum data and the imported keyrings that the current layout appends.
-fn in_current_layout(mut bytes: Vec<u8>, fresh: &WalletFile) -> Vec<u8> {
-    let addresses: Vec<_> = fresh.unified_addresses.iter().collect();
-    let mut pinned = Vec::new();
-    Vector::write(&mut pinned, &addresses, |w, (address_id, spec)| {
-        address_id.write(&mut *w)?;
-        spec.receivers.write(w, ())
-    })
-    .unwrap();
-    let mut current = Vec::new();
-    Vector::write(&mut current, &addresses, |w, (address_id, spec)| {
-        address_id.write(&mut *w)?;
-        spec.write(w)
-    })
-    .unwrap();
-    let start = bytes
-        .windows(pinned.len())
-        .position(|window| window == pinned)
-        .unwrap();
-    bytes.splice(start..start + pinned.len(), current);
-
-    bytes[..8].copy_from_slice(&WalletFile::VERSION.to_le_bytes());
-    PqLedger::default().write(&mut bytes, ()).unwrap();
-    // no receivers, no imported keyrings and no pending keyrings
-    bytes.extend([0; 3]);
-    bytes
 }
 
 /// The releases did not store a revision. They encoded each address at Revision 0.
@@ -444,29 +405,42 @@ fn wallet(
     mnemonic: Option<Mnemonic>,
     unified_key_store: BTreeMap<AccountId, UnifiedKeyStore>,
 ) -> WalletFile {
-    let receivers = unified_key_store[&AccountId::ZERO]
-        .default_receivers()
-        .unwrap();
+    let accounts = unified_key_store
+        .into_iter()
+        .map(|(account_id, keys)| {
+            let mut account = AccountRecord {
+                unified_addresses: BTreeMap::new(),
+                transparent_addresses: BTreeSet::new(),
+                pq_receivers: Vec::new(),
+                keys,
+            };
+            if account_id == AccountId::ZERO {
+                let receivers = account.keys.default_receivers().unwrap();
+                account.unified_addresses.insert(0, revision_0(receivers));
+                account
+                    .transparent_addresses
+                    .insert(path(TransparentScope::External, 0));
+            }
+            (account_id, account)
+        })
+        .collect();
+    let keyring = KeyringRecord {
+        name: String::new(),
+        mnemonic,
+        birthday: height(0),
+        is_paused: false,
+        accounts,
+    };
     WalletFile {
         read_version: WalletFile::VERSION,
         chain_type,
-        mnemonic,
-        birthday: height(0),
-        unified_key_store,
-        unified_addresses: BTreeMap::from([(unified_id(0, 0), revision_0(receivers))]),
-        transparent_addresses: BTreeSet::from([transparent_id(0, TransparentScope::External, 0)]),
-        wallet_blocks: BTreeMap::new(),
-        wallet_transactions: HashMap::new(),
-        nullifier_map: NullifierMap::new(),
-        outpoint_map: BTreeMap::new(),
-        shard_trees: pinned_shard_trees(),
-        sync_state: SyncState::new(),
+        keyrings: BTreeMap::from([(KeyringId::FIRST, keyring)]),
+        chain: ChainState {
+            shard_trees: pinned_shard_trees(),
+            ..ChainState::new()
+        },
         wallet_settings: WalletSettings::default(),
         price_list: PriceList::new(),
-        pq_ledger: PqLedger::default(),
-        pq_receivers: BTreeMap::new(),
-        imported_keyrings: BTreeMap::new(),
-        pending_keyrings: BTreeMap::new(),
     }
 }
 
@@ -543,33 +517,25 @@ fn addresses_settings(chain_type: ChainType) -> WalletFile {
         [0, 1].map(|index| (account(index), spend_keys(chain_type, &phrase, index))),
     );
     let mut file = wallet(chain_type, Some(phrase), keys);
-    file.unified_addresses.extend([
-        (
-            unified_id(0, 1),
-            revision_0(ReceiverSelection::sapling_only()),
-        ),
-        (
-            unified_id(0, 2),
-            revision_0(ReceiverSelection::all_shielded()),
-        ),
-        (
-            unified_id(1, 0),
-            revision_0(ReceiverSelection::all_shielded()),
-        ),
-        (
-            unified_id(1, 1),
-            revision_0(ReceiverSelection::orchard_only()),
-        ),
+    account_mut(&mut file, 0).unified_addresses.extend([
+        (1, revision_0(ReceiverSelection::sapling_only())),
+        (2, revision_0(ReceiverSelection::all_shielded())),
     ]);
-    file.transparent_addresses.extend([
-        transparent_id(0, TransparentScope::External, 1),
-        transparent_id(0, TransparentScope::Internal, 0),
-        transparent_id(0, TransparentScope::Internal, 1),
-        transparent_id(0, TransparentScope::Refund, 0),
-        transparent_id(0, TransparentScope::Refund, 1),
-        transparent_id(1, TransparentScope::External, 0),
-        transparent_id(1, TransparentScope::Internal, 0),
-        transparent_id(1, TransparentScope::Refund, 0),
+    account_mut(&mut file, 1).unified_addresses.extend([
+        (0, revision_0(ReceiverSelection::all_shielded())),
+        (1, revision_0(ReceiverSelection::orchard_only())),
+    ]);
+    account_mut(&mut file, 0).transparent_addresses.extend([
+        path(TransparentScope::External, 1),
+        path(TransparentScope::Internal, 0),
+        path(TransparentScope::Internal, 1),
+        path(TransparentScope::Refund, 0),
+        path(TransparentScope::Refund, 1),
+    ]);
+    account_mut(&mut file, 1).transparent_addresses.extend([
+        path(TransparentScope::External, 0),
+        path(TransparentScope::Internal, 0),
+        path(TransparentScope::Refund, 0),
     ]);
     file.wallet_settings = settings();
     file.price_list = prices();
@@ -647,7 +613,11 @@ fn notes(chain_type: ChainType, ironwood: bool) -> WalletFile {
         .unwrap();
     let orchard_to = *own.orchard().unwrap();
     let sapling_to = *own.sapling().unwrap();
-    let coin_key = transparent_id(0, TransparentScope::External, 0);
+    let coin_key = TransparentAddressId::new(
+        account(0).into(),
+        TransparentScope::External,
+        NonHardenedChildIndex::ZERO,
+    );
     let coin_address = keys
         .generate_transparent_address(coin_key.address_index(), coin_key.scope())
         .unwrap();
@@ -819,7 +789,7 @@ fn notes(chain_type: ChainType, ironwood: bool) -> WalletFile {
         Some(mnemonic(0x44)),
         BTreeMap::from([(AccountId::ZERO, keys)]),
     );
-    file.wallet_transactions = transactions
+    file.chain.wallet_transactions = transactions
         .into_iter()
         .map(|transaction| (transaction.txid(), transaction))
         .collect();
@@ -829,22 +799,25 @@ fn notes(chain_type: ChainType, ironwood: bool) -> WalletFile {
         txid,
         narrow_scan_area,
     };
-    file.nullifier_map.sapling.insert(
+    file.chain.nullifier_map.sapling.insert(
         sapling_crypto::Nullifier([4; 32]),
         target(22, transmitted, false),
     );
-    file.nullifier_map
+    file.chain
+        .nullifier_map
         .orchard
         .insert(orchard_nullifier(1), target(21, mempool, false));
     if ironwood {
-        file.nullifier_map
+        file.chain
+            .nullifier_map
             .ironwood
             .insert(orchard_nullifier(11), target(6, ironwood_txid, false));
     }
-    file.outpoint_map
+    file.chain
+        .outpoint_map
         .insert(OutputId::new(confirmed, 0), target(23, calculated, true));
 
-    file.sync_state = SyncState::new_for_test(
+    file.chain.sync_state = SyncState::new_for_test(
         [
             ScanPriority::Scanned,
             ScanPriority::ScannedWithoutMapping,
@@ -864,7 +837,7 @@ fn notes(chain_type: ChainType, ironwood: bool) -> WalletFile {
         .collect(),
     );
     add_scan_targets(
-        &mut file.sync_state,
+        &mut file.chain.sync_state,
         &[
             target(45, txid(7), true),
             target(65, TxId::from_bytes([0; 32]), false),
@@ -881,16 +854,19 @@ fn notes(chain_type: ChainType, ironwood: bool) -> WalletFile {
             },
         };
         let bytes = field_bytes(leaf + 1);
-        file.shard_trees
+        file.chain
+            .shard_trees
             .sapling
             .append(sapling_crypto::Node::from_bytes(bytes).unwrap(), retention)
             .unwrap();
-        file.shard_trees
+        file.chain
+            .shard_trees
             .orchard
             .append(MerkleHashOrchard::from_bytes(&bytes).unwrap(), retention)
             .unwrap();
         if ironwood {
-            file.shard_trees
+            file.chain
+                .shard_trees
                 .ironwood
                 .append(MerkleHashOrchard::from_bytes(&bytes).unwrap(), retention)
                 .unwrap();
@@ -899,86 +875,96 @@ fn notes(chain_type: ChainType, ironwood: bool) -> WalletFile {
     file
 }
 
+fn first_keyring(file: &WalletFile) -> &KeyringRecord {
+    let [keyring] = file.keyrings.values().collect::<Vec<_>>()[..] else {
+        panic!("a pinned file has one keyring");
+    };
+    assert_eq!((keyring.name.as_str(), keyring.is_paused), ("", false));
+    keyring
+}
+
 fn assert_first_addresses(name: &str, file: &WalletFile) {
-    assert_eq!(file.birthday, height(0), "{name}");
+    let keyring = first_keyring(file);
+    assert_eq!(keyring.birthday, height(0), "{name}");
+    assert_eq!(keyring.accounts.len(), 1, "{name}");
+    let first = first_account(file, 0);
     assert_eq!(
-        file.unified_addresses,
-        BTreeMap::from([(
-            unified_id(0, 0),
-            revision_0(ReceiverSelection::orchard_only())
-        )]),
+        first.unified_addresses,
+        BTreeMap::from([(0, revision_0(ReceiverSelection::orchard_only()))]),
         "{name}"
     );
     assert_eq!(
-        file.transparent_addresses,
-        BTreeSet::from([transparent_id(0, TransparentScope::External, 0)]),
+        first.transparent_addresses,
+        BTreeSet::from([path(TransparentScope::External, 0)]),
         "{name}"
     );
-    assert!(file.wallet_transactions.is_empty(), "{name}");
+    assert!(file.chain.wallet_transactions.is_empty(), "{name}");
     assert_eq!(file.wallet_settings, WalletSettings::default(), "{name}");
     assert!(file.price_list.current_price().is_none(), "{name}");
 }
 
 fn assert_empty(decoded: Vec<(&str, WalletFile)>) {
     for (name, file) in decoded {
+        let phrase = first_keyring(&file).mnemonic.as_ref();
         assert_eq!(
-            file.mnemonic.as_ref().map(Mnemonic::phrase),
+            phrase.map(Mnemonic::phrase),
             Some(mnemonic(0x11).phrase()),
             "{name}"
         );
-        assert_eq!(file.unified_key_store.len(), 1, "{name}");
-        assert!(
-            file.unified_key_store[&AccountId::ZERO].is_spending_key(),
-            "{name}"
-        );
+        assert!(first_account(&file, 0).keys.is_spending_key(), "{name}");
         assert_first_addresses(name, &file);
     }
 }
 
 fn assert_view(decoded: Vec<(&str, WalletFile)>) {
     for (name, file) in decoded {
-        assert!(file.mnemonic.is_none(), "{name}");
-        assert_eq!(file.unified_key_store.len(), 1, "{name}");
-        assert!(
-            matches!(
-                file.unified_key_store[&AccountId::ZERO],
-                UnifiedKeyStore::View(_)
-            ),
-            "{name}"
-        );
+        assert!(first_keyring(&file).mnemonic.is_none(), "{name}");
+        let keys = &first_account(&file, 0).keys;
+        assert!(matches!(keys, UnifiedKeyStore::View(_)), "{name}");
         assert_first_addresses(name, &file);
     }
 }
 
 fn assert_addresses_settings(decoded: Vec<(&str, WalletFile)>) {
     for (name, file) in decoded {
-        assert_eq!(file.birthday, height(0), "{name}");
+        let keyring = first_keyring(&file);
+        assert_eq!(keyring.birthday, height(0), "{name}");
         assert_eq!(
-            file.unified_key_store.keys().copied().collect::<Vec<_>>(),
+            keyring.accounts.keys().copied().collect::<Vec<_>>(),
             [account(0), account(1)],
             "{name}"
         );
-        assert_eq!(file.unified_addresses.len(), 5, "{name}");
+        let accounts = [0, 1].map(|index| first_account(&file, index));
         assert_eq!(
-            file.unified_addresses[&unified_id(0, 1)],
+            accounts.map(|account| account.unified_addresses.len()),
+            [3, 2],
+            "{name}"
+        );
+        assert_eq!(
+            accounts[0].unified_addresses[&1],
             revision_0(ReceiverSelection::sapling_only()),
             "{name}"
         );
         assert_eq!(
-            file.unified_addresses[&unified_id(1, 0)],
+            accounts[1].unified_addresses[&0],
             revision_0(ReceiverSelection::all_shielded()),
             "{name}"
         );
-        assert_eq!(file.transparent_addresses.len(), 9, "{name}");
+        assert_eq!(
+            accounts.map(|account| account.transparent_addresses.len()),
+            [6, 3],
+            "{name}"
+        );
         for scope in [
             TransparentScope::External,
             TransparentScope::Internal,
             TransparentScope::Refund,
         ] {
             assert_eq!(
-                file.transparent_addresses
+                accounts
                     .iter()
-                    .filter(|id| id.scope() == scope)
+                    .flat_map(|account| &account.transparent_addresses)
+                    .filter(|(path_scope, _)| *path_scope == scope)
                     .count(),
                 3,
                 "{name}: {scope} addresses"
@@ -1017,7 +1003,8 @@ fn assert_notes(decoded: Vec<(&str, WalletFile)>, ironwood: bool) {
             statuses.insert(txid(6), ConfirmationStatus::Confirmed(height(6)));
         }
         assert_eq!(
-            file.wallet_transactions
+            file.chain
+                .wallet_transactions
                 .iter()
                 .map(|(txid, transaction)| (*txid, transaction.status()))
                 .collect::<BTreeMap<_, _>>(),
@@ -1025,7 +1012,7 @@ fn assert_notes(decoded: Vec<(&str, WalletFile)>, ironwood: bool) {
             "{name}"
         );
 
-        let confirmed = &file.wallet_transactions[&txid(1)];
+        let confirmed = &file.chain.wallet_transactions[&txid(1)];
         assert_eq!(confirmed.orchard_notes().len(), 2, "{name}");
         assert_eq!(
             confirmed.orchard_notes()[0].spending_transaction(),
@@ -1050,7 +1037,8 @@ fn assert_notes(decoded: Vec<(&str, WalletFile)>, ironwood: bool) {
         );
         assert_eq!(confirmed.total_value_received(), 450_000, "{name}");
         assert_eq!(
-            file.wallet_transactions
+            file.chain
+                .wallet_transactions
                 .values()
                 .map(|transaction| transaction.ironwood_notes().len())
                 .sum::<usize>(),
@@ -1058,16 +1046,16 @@ fn assert_notes(decoded: Vec<(&str, WalletFile)>, ironwood: bool) {
             "{name}"
         );
 
-        assert_eq!(file.nullifier_map.sapling.len(), 1, "{name}");
-        assert_eq!(file.nullifier_map.orchard.len(), 1, "{name}");
+        assert_eq!(file.chain.nullifier_map.sapling.len(), 1, "{name}");
+        assert_eq!(file.chain.nullifier_map.orchard.len(), 1, "{name}");
         assert_eq!(
-            file.nullifier_map.ironwood.len(),
+            file.chain.nullifier_map.ironwood.len(),
             usize::from(ironwood),
             "{name}"
         );
-        assert_eq!(file.outpoint_map.len(), 1, "{name}");
+        assert_eq!(file.chain.outpoint_map.len(), 1, "{name}");
 
-        let scan_ranges = file.sync_state.scan_ranges();
+        let scan_ranges = file.chain.sync_state.scan_ranges();
         assert_eq!(scan_ranges.len(), 9, "{name}");
         assert_eq!(
             scan_ranges
@@ -1078,20 +1066,31 @@ fn assert_notes(decoded: Vec<(&str, WalletFile)>, ironwood: bool) {
             9,
             "{name}: one range per scan priority"
         );
-        assert_eq!(file.sync_state.scan_targets().len(), 2, "{name}");
+        assert_eq!(file.chain.sync_state.scan_targets().len(), 2, "{name}");
 
         assert_eq!(
-            file.shard_trees.sapling.store().checkpoint_count().unwrap(),
+            file.chain
+                .shard_trees
+                .sapling
+                .store()
+                .checkpoint_count()
+                .unwrap(),
             100,
             "{name}"
         );
         assert_eq!(
-            file.shard_trees.orchard.store().checkpoint_count().unwrap(),
+            file.chain
+                .shard_trees
+                .orchard
+                .store()
+                .checkpoint_count()
+                .unwrap(),
             100,
             "{name}"
         );
         assert_eq!(
-            file.shard_trees
+            file.chain
+                .shard_trees
                 .ironwood
                 .store()
                 .checkpoint_count()

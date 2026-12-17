@@ -14,7 +14,7 @@ use zcash_transparent::pq::ParameterSet;
 use super::PqReceiver;
 use crate::{
     keys::{KeyringAccountId, KeyringId},
-    serialization::{ReadableWriteable, check_oldest_version, collect_unique, invalid_data},
+    serialization::{collect_unique, invalid_data},
     wallet::OutputId,
 };
 
@@ -68,6 +68,15 @@ pub struct PqLedger {
 }
 
 impl PqLedger {
+    /// A ledger with data that was stored before.
+    #[must_use]
+    pub fn from_parts(
+        coins: BTreeMap<OutputId, PqCoin>,
+        scanned: BTreeMap<KeyringId, PqScannedBlock>,
+    ) -> Self {
+        Self { coins, scanned }
+    }
+
     /// The coins of the wallet, with the spent ones.
     #[must_use]
     pub fn coins(&self) -> &BTreeMap<OutputId, PqCoin> {
@@ -78,6 +87,12 @@ impl PqLedger {
     #[must_use]
     pub fn scanned(&self, keyring_id: KeyringId) -> Option<PqScannedBlock> {
         self.scanned.get(&keyring_id).copied()
+    }
+
+    /// The last scanned block of each keyring.
+    #[must_use]
+    pub fn scanned_blocks(&self) -> &BTreeMap<KeyringId, PqScannedBlock> {
+        &self.scanned
     }
 
     /// Records an output that pays `key_id`.
@@ -156,7 +171,8 @@ impl PqLedger {
 }
 
 impl PqReceiver {
-    fn read<R: Read>(mut reader: R) -> io::Result<Self> {
+    /// Unversioned: the scheme, then the commitment.
+    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let scheme = reader.read_u8()?;
         let parameters = ParameterSet::from_scheme(scheme)
             .ok_or_else(|| invalid_data(format!("unknown post-quantum scheme {scheme}")))?;
@@ -168,7 +184,8 @@ impl PqReceiver {
         })
     }
 
-    fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
+    /// Serialize into `writer`
+    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         writer.write_u8(self.parameters.scheme())?;
         writer.write_all(&self.commitment)
     }
@@ -185,34 +202,9 @@ fn write_height<W: Write>(mut writer: W, height: BlockHeight) -> io::Result<()> 
 /// The receivers of each account. The position of a receiver is its key index.
 pub type PqReceivers = BTreeMap<KeyringAccountId, Vec<PqReceiver>>;
 
-/// Reads the receivers that [`write_receivers`] wrote.
-pub fn read_receivers<R: Read>(mut reader: R) -> io::Result<PqReceivers> {
-    collect_unique(
-        Vector::read(&mut reader, |r| {
-            Ok((
-                KeyringAccountId::read(&mut *r)?,
-                Vector::read(&mut *r, |r| PqReceiver::read(r))?,
-            ))
-        })?,
-        BTreeMap::len,
-        "post-quantum account",
-    )
-}
-
-/// Writes the receivers of each account.
-pub fn write_receivers<W: Write>(mut writer: W, receivers: &PqReceivers) -> io::Result<()> {
-    Vector::write(
-        &mut writer,
-        &receivers.iter().collect::<Vec<_>>(),
-        |mut w, (account_id, receivers)| {
-            account_id.write(&mut w)?;
-            Vector::write(&mut w, receivers, |w, receiver| receiver.write(w))
-        },
-    )
-}
-
 impl PqScannedBlock {
-    fn read<R: Read>(mut reader: R) -> io::Result<Self> {
+    /// Unversioned: the height, then the optional hash.
+    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let height = read_height(&mut reader)?;
         let hash = Optional::read(reader, |mut r| {
             let mut hash = [0; 32];
@@ -222,7 +214,8 @@ impl PqScannedBlock {
         Ok(Self { height, hash })
     }
 
-    fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
+    /// Serialize into `writer`
+    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         write_height(&mut writer, self.height)?;
         Optional::write(writer, self.hash, |mut w, hash| w.write_all(&hash.0))
     }
@@ -259,8 +252,8 @@ impl PqCoin {
 }
 
 impl PqLedger {
-    /// Reads struct version 0, which has the receivers before the coins and one scanned block for
-    /// the only keyring.
+    /// Reads the ledger of the wallet file layouts 42 and 43, which has the receivers before the
+    /// coins and one scanned block for the only keyring.
     pub fn read_with_receivers<R: Read>(mut reader: R) -> io::Result<(PqReceivers, Self)> {
         match reader.read_u8()? {
             0 => (),
@@ -270,7 +263,16 @@ impl PqLedger {
                 )));
             }
         }
-        let receivers = read_receivers(&mut reader)?;
+        let receivers = collect_unique(
+            Vector::read(&mut reader, |r| {
+                Ok((
+                    KeyringAccountId::read(&mut *r)?,
+                    Vector::read(&mut *r, |r| PqReceiver::read(r))?,
+                ))
+            })?,
+            BTreeMap::len,
+            "post-quantum account",
+        )?;
         let coins = Self::read_coins(&mut reader)?;
         let scanned = Optional::read(reader, |r| PqScannedBlock::read(r))?
             .map(|scanned| (KeyringId::FIRST, scanned))
@@ -279,7 +281,8 @@ impl PqLedger {
         Ok((receivers, Self { coins, scanned }))
     }
 
-    fn read_coins<R: Read>(mut reader: R) -> io::Result<BTreeMap<OutputId, PqCoin>> {
+    /// Reads the coins that [`Self::write_coins`] wrote.
+    pub fn read_coins<R: Read>(mut reader: R) -> io::Result<BTreeMap<OutputId, PqCoin>> {
         collect_unique(
             Vector::read(&mut reader, |r| {
                 Ok((OutputId::read(&mut *r)?, PqCoin::read(r)?))
@@ -288,43 +291,15 @@ impl PqLedger {
             "post-quantum coin",
         )
     }
-}
 
-impl ReadableWriteable for PqLedger {
-    const VERSION: u8 = 1;
-
-    fn read<R: Read>(mut reader: R, (): ()) -> io::Result<Self> {
-        let version = Self::get_version(&mut reader)?;
-        check_oldest_version(version, 1, "PqLedger")?;
-        Ok(Self {
-            coins: Self::read_coins(&mut reader)?,
-            scanned: collect_unique(
-                Vector::read(&mut reader, |r| {
-                    let keyring_id = KeyringId::from(r.read_u32::<LittleEndian>()?);
-                    Ok((keyring_id, PqScannedBlock::read(r)?))
-                })?,
-                BTreeMap::len,
-                "post-quantum keyring",
-            )?,
-        })
-    }
-
-    fn write<W: Write>(&self, mut writer: W, (): ()) -> io::Result<()> {
-        writer.write_u8(Self::VERSION)?;
+    /// Writes the coins. The scan progress is not part of it.
+    pub fn write_coins<W: Write>(&self, mut writer: W) -> io::Result<()> {
         Vector::write(
             &mut writer,
             &self.coins.iter().collect::<Vec<_>>(),
             |mut w, (output_id, coin)| {
                 output_id.write(&mut w)?;
                 coin.write(w)
-            },
-        )?;
-        Vector::write(
-            &mut writer,
-            &self.scanned.iter().collect::<Vec<_>>(),
-            |mut w, (keyring_id, scanned)| {
-                w.write_u32::<LittleEndian>((**keyring_id).into())?;
-                scanned.write(&mut w)
             },
         )
     }
@@ -365,19 +340,6 @@ mod tests {
         ledger
     }
 
-    #[test]
-    fn written_ledger_is_read_back() {
-        for ledger in [
-            PqLedger::default(),
-            ledger(&[KeyringId::FIRST], 70),
-            ledger(&[KeyringId::FIRST, second()], 70),
-        ] {
-            let mut bytes = vec![];
-            ledger.write(&mut bytes, ()).unwrap();
-            assert_eq!(PqLedger::read(&bytes[..], ()).unwrap(), ledger);
-        }
-    }
-
     fn coin_bytes(account: &str) -> String {
         [
             "01",
@@ -400,14 +362,21 @@ mod tests {
 
     #[test]
     fn layout_is_pinned() {
-        for (keyring_id, account, keyring) in [
-            (KeyringId::FIRST, "00000000", "00000000"),
-            (second(), "0000008001000000", "01000000"),
+        for (keyring_id, account) in [
+            (KeyringId::FIRST, "00000000"),
+            (second(), "0000008001000000"),
         ] {
-            let mut bytes = vec![];
-            ledger(&[keyring_id], 70).write(&mut bytes, ()).unwrap();
-            let expected = ["01", &coin_bytes(account), "01", keyring, &scanned_bytes()].concat();
-            assert_eq!(hex::encode(bytes), expected);
+            let ledger = ledger(&[keyring_id], 70);
+            let mut coins = vec![];
+            ledger.write_coins(&mut coins).unwrap();
+            assert_eq!(hex::encode(&coins), coin_bytes(account));
+            assert_eq!(PqLedger::read_coins(&coins[..]).unwrap(), ledger.coins);
+
+            let scanned = ledger.scanned(keyring_id).unwrap();
+            let mut block = vec![];
+            scanned.write(&mut block).unwrap();
+            assert_eq!(hex::encode(&block), scanned_bytes());
+            assert_eq!(PqScannedBlock::read(&block[..]).unwrap(), scanned);
         }
     }
 

@@ -1,9 +1,10 @@
 //! The keys of a wallet and the addresses that they derive.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bip0039::Mnemonic;
 use ekdromos_common::pq::{PqKeyId, PqReceiver};
+use ekdromos_persistence::{AccountRecord, AccountRecordRef, KeyringRecord, KeyringRecordRef};
 use pepper_sync::{
     keys::{
         KeyringAccountId, KeyringId,
@@ -16,11 +17,14 @@ use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
 use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::AccountId;
 
+use crate::config::ChainType;
+
 use super::{
     LightWallet,
     error::{KeyError, KeyringImportError},
     keys::unified::{
-        DEFAULT_ADDRESS_REVISION, UnifiedAddressId, UnifiedKeyStore, WalletUnifiedAddress,
+        DEFAULT_ADDRESS_REVISION, ReceiverSelection, UnifiedAddressId, UnifiedAddressSpec,
+        UnifiedKeyStore, WalletUnifiedAddress,
     },
 };
 
@@ -29,10 +33,14 @@ use super::{
 /// A rescan does not change it. The data that the keys find is in [`super::chain::ChainState`].
 #[derive(Debug)]
 pub(super) struct Keyring {
+    /// The name that the user gave. It can be empty.
+    pub(super) name: String,
     /// The seed, stored as a zip339 mnemonic. `None` if the keys were imported without it.
     pub(super) mnemonic: Option<Mnemonic>,
     /// The first block that can have a transaction of the keys.
     pub(super) birthday: BlockHeight,
+    /// Whether the user excluded the keyring from sync.
+    pub(super) is_paused: bool,
     /// Empty if the keyring has only post-quantum receivers.
     pub(super) unified_key_store: BTreeMap<AccountId, UnifiedKeyStore>,
     pub(super) unified_addresses: BTreeMap<UnifiedAddressId, WalletUnifiedAddress>,
@@ -49,12 +57,108 @@ impl Keyring {
         unified_key_store: BTreeMap<AccountId, UnifiedKeyStore>,
     ) -> Self {
         Self {
+            name: String::new(),
             mnemonic,
             birthday,
+            is_paused: false,
             unified_key_store,
             unified_addresses: BTreeMap::new(),
             transparent_addresses: BTreeMap::new(),
             pq_receivers: BTreeMap::new(),
+        }
+    }
+
+    /// Derives the addresses of `record`.
+    pub(super) fn from_record(
+        chain_type: ChainType,
+        keyring_id: KeyringId,
+        record: KeyringRecord,
+    ) -> Result<Self, KeyError> {
+        let mut keyring = Self {
+            name: record.name,
+            is_paused: record.is_paused,
+            ..Self::new(record.mnemonic, record.birthday, BTreeMap::new())
+        };
+        for (account, record) in record.accounts {
+            let account_id = keyring_id.account(account);
+            keyring
+                .unified_addresses
+                .extend(derive_unified_addresses(account_id, &record)?);
+            for (scope, address_index) in record.transparent_addresses {
+                match record
+                    .keys
+                    .generate_transparent_address(address_index, scope)
+                {
+                    Ok(address) => {
+                        keyring.transparent_addresses.insert(
+                            TransparentAddressId::new(account_id, scope, address_index),
+                            encode_address(&chain_type, address),
+                        );
+                    }
+                    Err(KeyError::NoViewCapability) => (),
+                    Err(e) => return Err(e),
+                }
+            }
+            let has_receivers = !record.pq_receivers.is_empty();
+            if has_receivers {
+                keyring.pq_receivers.insert(account, record.pq_receivers);
+            }
+            if !(has_receivers && matches!(record.keys, UnifiedKeyStore::Empty)) {
+                keyring.unified_key_store.insert(account, record.keys);
+            }
+        }
+        Ok(keyring)
+    }
+
+    /// The stored form. Only the index and the receivers of an address are stored.
+    pub(super) fn to_record(&self) -> KeyringRecordRef<'_> {
+        let accounts: BTreeSet<_> = self
+            .unified_key_store
+            .keys()
+            .chain(self.pq_receivers.keys())
+            .copied()
+            .collect();
+        KeyringRecordRef {
+            name: &self.name,
+            mnemonic: self.mnemonic.as_ref(),
+            birthday: self.birthday,
+            is_paused: self.is_paused,
+            accounts: accounts
+                .into_iter()
+                .map(|account| (account, self.to_account_record(account)))
+                .collect(),
+        }
+    }
+
+    fn to_account_record(&self, account: AccountId) -> AccountRecordRef<'_> {
+        AccountRecordRef {
+            keys: self
+                .unified_key_store
+                .get(&account)
+                .unwrap_or(&UnifiedKeyStore::Empty),
+            unified_addresses: self
+                .unified_addresses
+                .iter()
+                .filter(|(id, _)| id.account_id.account_id == account)
+                .map(|(id, stored)| {
+                    let address = stored.address();
+                    let spec = UnifiedAddressSpec {
+                        receivers: ReceiverSelection {
+                            orchard: address.orchard().is_some(),
+                            sapling: address.sapling().is_some(),
+                        },
+                        revision: stored.revision(),
+                    };
+                    (id.address_index, spec)
+                })
+                .collect(),
+            transparent_addresses: self
+                .transparent_addresses
+                .keys()
+                .filter(|id| id.account_id().account_id == account)
+                .map(|id| (id.scope(), id.address_index()))
+                .collect(),
+            pq_receivers: self.pq_receivers.get(&account).map_or(&[], Vec::as_slice),
         }
     }
 
@@ -128,13 +232,16 @@ impl LightWallet {
             birthday,
             BTreeMap::from([(AccountId::ZERO, keys)]),
         ))?;
-        self.chain.pending_keyrings.insert(keyring_id, birthday);
+        self.chain.next_blocks.insert(keyring_id, birthday);
         self.add_first_addresses(keyring_id.first_account())?;
         Ok(keyring_id)
     }
 
     /// Derives the addresses that every account starts with.
-    fn add_first_addresses(&mut self, account_id: KeyringAccountId) -> Result<(), KeyError> {
+    pub(super) fn add_first_addresses(
+        &mut self,
+        account_id: KeyringAccountId,
+    ) -> Result<(), KeyError> {
         let keys = self
             .account_keys(account_id)
             .ok_or(KeyError::NoAccountKeys)?;
@@ -252,6 +359,44 @@ impl LightWallet {
             keyring.transparent_addresses.insert(address_id, address);
         }
     }
+}
+
+/// Files written before unified addresses shared one diversifier index across receivers can hold a
+/// sapling receiver at an index with no sapling address. Those entries move up to the next index that
+/// has one, which keeps a sapling-only first address unchanged.
+fn derive_unified_addresses(
+    account_id: KeyringAccountId,
+    record: &AccountRecord,
+) -> Result<BTreeMap<UnifiedAddressId, WalletUnifiedAddress>, KeyError> {
+    let mut specs = BTreeMap::<u32, UnifiedAddressSpec>::new();
+    for (stored_index, spec) in &record.unified_addresses {
+        let (address_index, _) = record
+            .keys
+            .find_unified_address(*stored_index, spec.receivers)?;
+        specs
+            .entry(address_index)
+            .and_modify(|merged| {
+                merged.receivers.orchard |= spec.receivers.orchard;
+                merged.receivers.sapling |= spec.receivers.sapling;
+            })
+            .or_insert(*spec);
+    }
+    specs
+        .into_iter()
+        .map(|(address_index, spec)| {
+            let address_id = UnifiedAddressId {
+                account_id,
+                address_index,
+            };
+            let address = record
+                .keys
+                .generate_unified_address(address_index, spec.receivers)?;
+            Ok((
+                address_id,
+                WalletUnifiedAddress::new(address, spec.revision),
+            ))
+        })
+        .collect()
 }
 
 /// Whether both keys find the outputs of one pool.

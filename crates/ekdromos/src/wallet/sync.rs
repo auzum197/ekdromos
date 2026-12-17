@@ -55,7 +55,7 @@ impl SyncWallet for LightWallet {
     fn get_pending_keyrings_mut(
         &mut self,
     ) -> Result<&mut BTreeMap<KeyringId, BlockHeight>, Self::Error> {
-        Ok(&mut self.chain.pending_keyrings)
+        Ok(&mut self.chain.next_blocks)
     }
 
     fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error> {

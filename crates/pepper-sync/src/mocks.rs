@@ -31,7 +31,7 @@ pub(super) struct MockWallet {
     outpoint_map: BTreeMap<OutputId, ScanTarget>,
     shard_trees: ShardTrees,
     pq_ledger: PqLedger,
-    pending_keyrings: BTreeMap<crate::keys::KeyringId, BlockHeight>,
+    pub(crate) keyrings: Vec<crate::wallet::traits::KeyringScanState>,
 }
 impl MockWalletError {}
 
@@ -111,7 +111,7 @@ impl MockWalletBuilder {
             outpoint_map: self.outpoint_map,
             shard_trees: self.shard_trees,
             pq_ledger: PqLedger::default(),
-            pending_keyrings: BTreeMap::new(),
+            keyrings: Vec::new(),
         }
     }
 }
@@ -152,10 +152,23 @@ impl SyncWallet for MockWallet {
         Ok(&mut self.sync_state)
     }
 
-    fn get_pending_keyrings_mut(
+    fn get_keyring_scan_states(
+        &self,
+    ) -> Result<Vec<crate::wallet::traits::KeyringScanState>, Self::Error> {
+        Ok(self.keyrings.clone())
+    }
+
+    fn set_next_block(
         &mut self,
-    ) -> Result<&mut BTreeMap<crate::keys::KeyringId, BlockHeight>, Self::Error> {
-        Ok(&mut self.pending_keyrings)
+        keyring_id: crate::keys::KeyringId,
+        next_block: Option<BlockHeight>,
+    ) -> Result<(), Self::Error> {
+        for keyring in &mut self.keyrings {
+            if keyring.keyring_id == keyring_id {
+                keyring.next_block = next_block;
+            }
+        }
+        Ok(())
     }
 
     fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error> {

@@ -2779,6 +2779,32 @@ mod nu8 {
         }
 
         #[tokio::test]
+        async fn paused_address_finds_its_payments_after_a_resume() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let address = encoded(other_receiver());
+            let imported = client.import_pq_address(&address, ACTIVATION.into()).await;
+            let imported = imported.unwrap();
+            mine(&net, vec![]).await;
+            client.sync_and_await().await.unwrap();
+
+            client.set_keyring_paused(imported, true).await.unwrap();
+            let (_, payment) =
+                pq_transaction(&[], &[(other_receiver(), VALUE), (derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            client.sync_and_await().await.unwrap();
+            let tip = net.chain_height().await;
+            assert_eq!(balance(&client).await, (VALUE, Some(tip)));
+            let paused = keyring_balance(&client, imported).await;
+            assert_eq!(paused, (0, Some(tip - 1)));
+
+            client.set_keyring_paused(imported, false).await.unwrap();
+            client.sync_and_await().await.unwrap();
+            let resumed = keyring_balance(&client, imported).await;
+            assert_eq!(resumed, (VALUE, Some(tip)));
+        }
+
+        #[tokio::test]
         async fn imported_address_is_stored() {
             let net = net_at_activation().await;
             let mut client = seed_client(&net).await;
@@ -2800,8 +2826,8 @@ mod nu8 {
             );
             assert_eq!(reloaded.unified_addresses(), wallet.unified_addresses());
             assert_eq!(
-                reloaded.keyring_birthdays().collect::<Vec<_>>(),
-                wallet.keyring_birthdays().collect::<Vec<_>>()
+                reloaded.keyrings().collect::<Vec<_>>(),
+                wallet.keyrings().collect::<Vec<_>>()
             );
         }
 

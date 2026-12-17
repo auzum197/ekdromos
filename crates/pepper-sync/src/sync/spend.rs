@@ -22,8 +22,8 @@ use crate::{
     error::SyncError,
     scan::{DecryptedNoteData, transactions::scan_transactions},
     wallet::{
-        NoteInterface, NullifierMap, OutputId, OutputInterface, ScanTarget, WalletBlock,
-        WalletTransaction,
+        KeyIdInterface as _, NoteInterface, NullifierMap, OutputId, OutputInterface, ScanTarget,
+        WalletBlock, WalletTransaction,
         traits::{SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees, SyncTransactions},
         wallet_block_from_compact_block,
     },
@@ -67,6 +67,7 @@ where
             wallet
                 .get_wallet_transactions()
                 .map_err(SyncError::WalletError)?,
+            ufvks,
         );
 
     let (
@@ -235,8 +236,11 @@ where
         .map_err(SyncError::WalletError)
 }
 
+/// The nullifiers of the notes of `ufvks`. The notes of a keyring that is behind must not change until
+/// its blocks are scanned, because the change of a spend is not known.
 pub(super) fn collect_derived_nullifiers(
     wallet_transactions: &HashMap<TxId, WalletTransaction>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
 ) -> (
     Vec<sapling_crypto::Nullifier>,
     Vec<orchard::note::Nullifier>,
@@ -245,16 +249,19 @@ pub(super) fn collect_derived_nullifiers(
     let sapling_nullifiers = wallet_transactions
         .values()
         .flat_map(super::super::wallet::WalletTransaction::sapling_notes)
+        .filter(|note| ufvks.contains_key(&note.key_id().account_id))
         .filter_map(|note| note.nullifier())
         .collect::<Vec<_>>();
     let orchard_nullifiers = wallet_transactions
         .values()
         .flat_map(super::super::wallet::WalletTransaction::orchard_notes)
+        .filter(|note| ufvks.contains_key(&note.key_id().account_id))
         .filter_map(|note| note.nullifier())
         .collect::<Vec<_>>();
     let ironwood_nullifiers = wallet_transactions
         .values()
         .flat_map(super::super::wallet::WalletTransaction::ironwood_notes)
+        .filter(|note| ufvks.contains_key(&note.key_id().account_id))
         .filter_map(|note| note.nullifier())
         .collect::<Vec<_>>();
 
@@ -396,12 +403,14 @@ fn update_spent_notes_by_protocol<D, const DEPTH: u8, const SHARD_HEIGHT: u8>(
 /// Finally, all coins that were detected as spent are updated with the located spending transaction.
 pub(super) fn update_transparent_spends<W>(
     wallet: &mut W,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     additional_outpoint_map: Option<&mut BTreeMap<OutputId, ScanTarget>>,
 ) -> Result<(), W::Error>
 where
     W: SyncBlocks + SyncTransactions + SyncOutPoints,
 {
-    let transparent_output_ids = collect_transparent_output_ids(wallet.get_wallet_transactions()?);
+    let transparent_output_ids =
+        collect_transparent_output_ids(wallet.get_wallet_transactions()?, ufvks);
 
     let mut transparent_spend_scan_targets =
         detect_transparent_spends(wallet.get_outpoints_mut()?, transparent_output_ids.clone());
@@ -419,12 +428,15 @@ where
     Ok(())
 }
 
+/// The IDs of the coins of `ufvks`.
 pub(super) fn collect_transparent_output_ids(
     wallet_transactions: &HashMap<TxId, WalletTransaction>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
 ) -> Vec<OutputId> {
     wallet_transactions
         .values()
         .flat_map(super::super::wallet::WalletTransaction::transparent_coins)
+        .filter(|coin| ufvks.contains_key(&coin.key_id().account_id()))
         .map(|coin| coin.output_id())
         .collect()
 }

@@ -30,7 +30,7 @@ pub(crate) async fn update_addresses_and_scan_targets<W: SyncWallet>(
     ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     last_known_chain_height: BlockHeight,
     chain_height: BlockHeight,
-    config: TransparentAddressDiscovery,
+    config: &TransparentAddressDiscovery,
 ) -> Result<(), SyncError<W::Error>> {
     let sapling_activation_height = consensus_parameters
         .activation_height(consensus::NetworkUpgrade::Sapling)
@@ -50,7 +50,7 @@ pub(crate) async fn update_addresses_and_scan_targets<W: SyncWallet>(
         fetch_request_sender,
         ufvks,
         block_range,
-        &config,
+        config,
     )
     .await?;
 

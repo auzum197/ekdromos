@@ -10,16 +10,17 @@ use std::{
 use chain_router::chain::BlockId;
 use tokio::sync::mpsc;
 
+use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade};
 
 use crate::{
     client::{self, FetchRequest},
     engine::SyncStateOps as _,
     error::{ScanError, ServerError, SyncError},
-    keys::transparent::TransparentAddressId,
+    keys::{KeyringAccountId, transparent::TransparentAddressId},
     scan::task::ScanTask,
     wallet::{
-        TreeBounds,
+        KeyIdInterface as _, TreeBounds,
         traits::{
             SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees, SyncTransactions, SyncWallet,
         },
@@ -66,6 +67,7 @@ where
 pub(crate) fn create_scan_task<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     nullifier_map_limit_exceeded: bool,
 ) -> Result<Option<ScanTask>, SyncError<W::Error>>
 where
@@ -113,6 +115,7 @@ where
         .get_transparent_addresses()
         .map_err(SyncError::WalletError)?
         .into_iter()
+        .filter(|(id, _)| ufvks.contains_key(&id.account_id()))
         .map(|(id, address)| (address, id))
         .collect();
 

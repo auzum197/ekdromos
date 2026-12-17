@@ -38,6 +38,7 @@ use crate::{
         disk::WalletEncoder,
         encryption::{self, EncryptionConfig, WalletEncryptionError},
         error::{BalanceError, KeyError, KeyringImportError, SummaryError, WalletError},
+        keyring::UnknownKeyring,
         keys::unified::{
             ReceiverSelection, Revision, UnifiedAddressId, WalletUnifiedAddress,
             WalletUnifiedAddressId,
@@ -513,6 +514,27 @@ impl LightClient {
         birthday: BlockHeight,
     ) -> Result<KeyringId, KeyringImportError> {
         self.wallet().write().await.import_ufvk(ufvk, birthday)
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::rename_keyring`].
+    pub async fn rename_keyring(
+        &mut self,
+        keyring_id: KeyringId,
+        name: String,
+    ) -> Result<(), UnknownKeyring> {
+        self.wallet().write().await.rename_keyring(keyring_id, name)
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::set_keyring_paused`].
+    pub async fn set_keyring_paused(
+        &mut self,
+        keyring_id: KeyringId,
+        is_paused: bool,
+    ) -> Result<(), UnknownKeyring> {
+        self.wallet()
+            .write()
+            .await
+            .set_keyring_paused(keyring_id, is_paused)
     }
 
     /// Wrapper for [`crate::wallet::LightWallet::import_pq_address`].

@@ -8,7 +8,8 @@ use pepper_sync::{
     wallet::{
         NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, WalletBlock,
         traits::{
-            SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees, SyncTransactions, SyncWallet,
+            KeyringScanState, SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees,
+            SyncTransactions, SyncWallet,
         },
     },
 };
@@ -37,9 +38,11 @@ impl SyncWallet for LightWallet {
     type Error = WalletError;
 
     fn get_birthday(&self) -> Result<BlockHeight, Self::Error> {
-        let with_accounts = self.accounts().map(|(account_id, _)| account_id.keyring_id);
-        Ok(with_accounts
-            .map(|keyring_id| self.keyrings[&keyring_id].birthday)
+        Ok(self
+            .get_keyring_scan_states()?
+            .into_iter()
+            .filter(|keyring| keyring.next_block.is_none())
+            .map(|keyring| keyring.birthday)
             .min()
             .unwrap_or_else(|| self.birthday()))
     }
@@ -52,10 +55,30 @@ impl SyncWallet for LightWallet {
         Ok(&mut self.chain.sync_state)
     }
 
-    fn get_pending_keyrings_mut(
+    fn get_keyring_scan_states(&self) -> Result<Vec<KeyringScanState>, Self::Error> {
+        Ok(self
+            .keyrings
+            .iter()
+            .filter(|(_, keyring)| !keyring.unified_key_store.is_empty())
+            .map(|(keyring_id, keyring)| KeyringScanState {
+                keyring_id: *keyring_id,
+                birthday: keyring.birthday,
+                is_paused: keyring.is_paused,
+                next_block: self.chain.next_blocks.get(keyring_id).copied(),
+            })
+            .collect())
+    }
+
+    fn set_next_block(
         &mut self,
-    ) -> Result<&mut BTreeMap<KeyringId, BlockHeight>, Self::Error> {
-        Ok(&mut self.chain.next_blocks)
+        keyring_id: KeyringId,
+        next_block: Option<BlockHeight>,
+    ) -> Result<(), Self::Error> {
+        match next_block {
+            Some(next_block) => self.chain.next_blocks.insert(keyring_id, next_block),
+            None => self.chain.next_blocks.remove(&keyring_id),
+        };
+        Ok(())
     }
 
     fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error> {

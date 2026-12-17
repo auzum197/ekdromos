@@ -430,6 +430,281 @@ async fn key_before_the_first_sync_needs_no_second_scan() {
     }
 }
 
+async fn scanned_heights(client: &LightClient) -> Vec<Option<u32>> {
+    let wallet = client.wallet().read().await;
+    let heights = wallet.keyrings().map(|keyring| keyring.scanned_height);
+    heights.map(|height| height.map(u32::from)).collect()
+}
+
+/// The blocks are requested once for all keyrings that are behind, from the lowest birthday.
+#[tokio::test]
+async fn keyrings_that_are_behind_share_one_download() {
+    let mut net = MockNet::launch().await;
+    let (mut payee, mut payer) = host_and_guest(&mut net).await;
+    net.chain.write().await.mine_empty_blocks(3_000);
+    let unused = net.client(DARKSIDE_SEED).await;
+    let mut host = late_host(&net, ufvk(&unused).await, 2_500).await;
+    host.sync_and_await().await.unwrap();
+
+    let mut account_ids = vec![];
+    for (guest, birthday) in [(&payee, 1), (&payer, 1)] {
+        let imported = host.import_ufvk(ufvk(guest).await, birthday.into()).await;
+        account_ids.push(imported.unwrap().first_account());
+    }
+    let mut events = host.subscribe_sync_events();
+    assert_same_data(&mut host, account_ids[0], &mut payee).await;
+    assert_same_data(&mut host, account_ids[1], &mut payer).await;
+
+    let mut scans = std::collections::BTreeMap::<KeyringId, Vec<BlockHeight>>::new();
+    while let Ok(event) = events.try_recv() {
+        if let SyncEvent::KeyringScanned {
+            keyring_id,
+            scanned_height,
+            ..
+        } = event.event
+        {
+            scans.entry(keyring_id).or_default().push(scanned_height);
+        }
+    }
+    let [first, second] = scans.values().collect::<Vec<_>>()[..] else {
+        panic!("two keyrings were behind");
+    };
+    assert_eq!(first, second);
+    let tip = net.chain.read().await.tip();
+    assert_eq!(scanned_heights(&host).await, [Some(tip); 3]);
+}
+
+/// A keyring with a later birthday joins the scan of an older one at its birthday.
+#[tokio::test]
+async fn later_keyring_joins_the_scan_at_its_birthday() {
+    let mut net = MockNet::launch().await;
+    let (mut payee, mut payer) = host_and_guest(&mut net).await;
+    let payee_address = get_base_address(&payee, PoolType::ORCHARD).await;
+    let mut late = net.client(ABANDON_ART_SEED).await;
+    let late_address = get_base_address(&late, PoolType::ORCHARD).await;
+    net.chain.write().await.mine_empty_blocks(700);
+    send(&net, &mut payer, &late_address, 60_000).await;
+    let birthday = net.chain.read().await.tip();
+    send(&net, &mut late, &payee_address, 15_000).await;
+    net.chain.write().await.mine_empty_blocks(900);
+
+    let unused = net.client(DARKSIDE_SEED).await;
+    let mut host = late_host(&net, ufvk(&unused).await, 1).await;
+    host.sync_and_await().await.unwrap();
+    let payee_key = ufvk(&payee).await;
+    let payee_id = host.import_ufvk(payee_key, 1.into()).await.unwrap();
+    let late_key = ufvk(&late).await;
+    let late_id = host.import_ufvk(late_key, birthday.into()).await.unwrap();
+    assert_same_data(&mut host, payee_id.first_account(), &mut payee).await;
+    assert_same_data(&mut host, late_id.first_account(), &mut late).await;
+}
+
+/// New blocks are scanned for the active keyrings before the old blocks of an imported one.
+#[tokio::test]
+async fn new_blocks_do_not_wait_for_an_imported_key() {
+    let mut net = MockNet::launch().await;
+    let (mut host, mut guest) = host_and_guest(&mut net).await;
+    let host_address = get_base_address(&host, PoolType::ORCHARD).await;
+    net.chain.write().await.mine_empty_blocks(5_000);
+    host.sync_and_await().await.unwrap();
+    let imported = host.import_ufvk(ufvk(&guest).await, 1.into()).await;
+    let account_id = imported.unwrap().first_account();
+
+    // sent after the sync of the host, so its first round must find it
+    send(&net, &mut guest, &host_address, 40_000).await;
+    let payment = net.chain.read().await.tip();
+    let mut events = host.subscribe_sync_events();
+    host.sync().await.unwrap();
+    let mut is_behind = false;
+    while !is_behind {
+        let event = events.recv().await.unwrap().event;
+        is_behind = matches!(event, SyncEvent::KeyringScanned { .. });
+    }
+    let heights = scanned_heights(&host).await;
+    assert!(heights[0] >= Some(payment) && heights[1] < Some(payment));
+
+    // a block during the scan is also read first
+    net.chain.write().await.mine_empty_blocks(1);
+    host.await_sync().await.unwrap();
+    assert_eq!(scanned_heights(&host).await, [Some(payment + 1); 2]);
+    assert_same_data(&mut host, account_id, &mut guest).await;
+}
+
+/// The data of a paused keyring stays as of one block, also if others spend or receive with it.
+#[tokio::test]
+async fn paused_keyring_does_not_change_until_it_is_resumed() {
+    let mut net = MockNet::launch().await;
+    let (mut host, mut guest) = host_and_guest(&mut net).await;
+    let mut reference = net.client(HOSPITAL_MUSEUM_SEED).await;
+    let host_address = get_base_address(&host, PoolType::ORCHARD).await;
+    let guest_address = get_base_address(&guest, PoolType::ORCHARD).await;
+    let imported = host
+        .import_ufvk(ufvk(&guest).await, 1.into())
+        .await
+        .unwrap();
+    let account_id = imported.first_account();
+    assert_same_data(&mut host, account_id, &mut guest).await;
+
+    host.set_keyring_paused(imported, true).await.unwrap();
+    let paused_at = scanned_heights(&host).await[1];
+    let before = outputs_without_witnesses(&host, account_id).await;
+    send(&net, &mut guest, &host_address, 40_000).await;
+    send(&net, &mut host, &guest_address, 30_000).await;
+    net.chain.write().await.mine_empty_blocks(3);
+    for _ in 0..2 {
+        assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
+        assert_eq!(outputs_without_witnesses(&host, account_id).await, before);
+        assert_eq!(scanned_heights(&host).await[1], paused_at);
+        let wallet = host.wallet().read().await;
+        let spendable = wallet.shielded_spendable_balance(account_id, false);
+        assert_eq!(spendable.unwrap().into_u64(), 0);
+    }
+
+    host.set_keyring_paused(imported, false).await.unwrap();
+    assert_same_data(&mut host, account_id, &mut guest).await;
+    assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
+    let tip = net.chain.read().await.tip();
+    assert_eq!(scanned_heights(&host).await, [Some(tip); 2]);
+}
+
+async fn outputs_without_witnesses(
+    client: &LightClient,
+    account_id: KeyringAccountId,
+) -> Vec<(OutputId, Option<TxId>)> {
+    let outputs = outputs(client, account_id).await;
+    let outputs = outputs.into_iter().flatten();
+    outputs
+        .map(|output| (output.output_id, output.spent_by))
+        .collect()
+}
+
+/// The blocks that a re-org replaces are scanned again for a paused keyring.
+#[tokio::test]
+async fn reorg_below_a_paused_keyring_is_scanned_after_a_resume() {
+    let mut net = MockNet::launch().await;
+    let (mut host, mut guest) = host_and_guest(&mut net).await;
+    let host_address = get_base_address(&host, PoolType::ORCHARD).await;
+    let fork = net.chain.read().await.tip();
+    send(&net, &mut guest, &host_address, 40_000).await;
+    net.chain.write().await.mine_empty_blocks(4);
+    let imported = host
+        .import_ufvk(ufvk(&guest).await, 1.into())
+        .await
+        .unwrap();
+    let account_id = imported.first_account();
+    assert_same_data(&mut host, account_id, &mut guest).await;
+    host.set_keyring_paused(imported, true).await.unwrap();
+
+    {
+        let mut chain = net.chain.write().await;
+        let replaced = chain.reorg_to(fork);
+        chain.mine_empty_blocks(2);
+        chain.mine_block(replaced);
+        chain.mine_empty_blocks(6);
+    }
+    host.sync_and_await().await.unwrap();
+    assert!(scanned_heights(&host).await[1] <= Some(fork));
+
+    host.set_keyring_paused(imported, false).await.unwrap();
+    assert_same_data(&mut host, account_id, &mut guest).await;
+}
+
+/// The scan of the old blocks does not mix two chains. The normal scan removes the replaced blocks,
+/// and then it continues.
+#[tokio::test]
+async fn reorg_during_the_scan_of_old_blocks_is_followed() {
+    let mut net = MockNet::launch().await;
+    let (mut host, mut guest) = host_and_guest(&mut net).await;
+    let host_address = get_base_address(&host, PoolType::ORCHARD).await;
+    net.chain.write().await.mine_empty_blocks(4_000);
+    let fork = net.chain.read().await.tip();
+    send(&net, &mut guest, &host_address, 40_000).await;
+    net.chain.write().await.mine_empty_blocks(3);
+    host.sync_and_await().await.unwrap();
+    let imported = host.import_ufvk(ufvk(&guest).await, 1.into()).await;
+    let account_id = imported.unwrap().first_account();
+
+    let mut events = host.subscribe_sync_events();
+    host.sync().await.unwrap();
+    while !matches!(
+        events.recv().await.unwrap().event,
+        SyncEvent::KeyringScanned { .. }
+    ) {}
+    let tip = {
+        let mut chain = net.chain.write().await;
+        let tip = chain.tip();
+        let replaced = chain.reorg_to(fork);
+        chain.mine_empty_blocks(1);
+        chain.mine_block(replaced);
+        let missing = tip - chain.tip();
+        chain.mine_empty_blocks(missing);
+        tip
+    };
+    host.await_sync().await.unwrap();
+    let mut is_reverted = false;
+    while let Ok(event) = events.try_recv() {
+        is_reverted |= matches!(event.event, SyncEvent::Reorg { .. });
+    }
+    assert!(is_reverted, "the scan met the replaced blocks");
+    assert_eq!(scanned_heights(&host).await, [Some(tip); 2]);
+    assert_same_data(&mut host, account_id, &mut guest).await;
+}
+
+/// The first keyring can also be paused, and the rescan of a wallet keeps the pause.
+#[tokio::test]
+async fn first_keyring_can_be_paused() {
+    let mut net = MockNet::launch().await;
+    let (mut host, mut guest) = host_and_guest(&mut net).await;
+    let mut reference = net.client(HOSPITAL_MUSEUM_SEED).await;
+    let imported = host
+        .import_ufvk(ufvk(&guest).await, 1.into())
+        .await
+        .unwrap();
+    let account_id = imported.first_account();
+    host.sync_and_await().await.unwrap();
+    host.set_keyring_paused(KeyringId::FIRST, true)
+        .await
+        .unwrap();
+    host.rescan_and_await().await.unwrap();
+    assert_same_data(&mut host, account_id, &mut guest).await;
+    assert_eq!(scanned_heights(&host).await[0], None);
+    assert!(
+        outputs_without_witnesses(&host, ACCOUNT.into())
+            .await
+            .is_empty()
+    );
+
+    // all keyrings are paused, and the blocks are still followed
+    host.set_keyring_paused(imported, true).await.unwrap();
+    net.chain.write().await.mine_empty_blocks(5);
+    host.sync_and_await().await.unwrap();
+
+    for keyring_id in [KeyringId::FIRST, imported] {
+        host.set_keyring_paused(keyring_id, false).await.unwrap();
+    }
+    assert_same_data(&mut host, account_id, &mut guest).await;
+    assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
+}
+
+#[tokio::test]
+async fn name_and_pause_of_a_keyring_are_stored() {
+    let mut net = MockNet::launch().await;
+    let mut host = net.client(HOSPITAL_MUSEUM_SEED).await;
+    let unknown = KeyringId::FIRST.next().unwrap();
+    assert!(host.rename_keyring(unknown, "a".into()).await.is_err());
+    assert!(host.set_keyring_paused(unknown, true).await.is_err());
+
+    let first = KeyringId::FIRST;
+    host.rename_keyring(first, "Savings".into()).await.unwrap();
+    host.set_keyring_paused(first, true).await.unwrap();
+    let bytes = host.encoded_wallet().await.unwrap();
+    let reloaded = LightWallet::read(&bytes[..], net.chain_type()).unwrap();
+    let [keyring] = reloaded.keyrings().collect::<Vec<_>>()[..] else {
+        panic!("the wallet has one keyring");
+    };
+    assert_eq!((keyring.name, keyring.is_paused), ("Savings", true));
+}
+
 #[tokio::test]
 async fn key_is_refused_where_it_has_no_use() {
     let mut net = MockNet::launch().await;

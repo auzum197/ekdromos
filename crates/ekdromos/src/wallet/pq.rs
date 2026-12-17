@@ -141,6 +141,7 @@ impl LightWallet {
     pub(super) fn watched_pq_receivers(&self) -> Vec<WatchedReceivers> {
         self.keyrings
             .iter()
+            .filter(|(_, keyring)| !keyring.is_paused)
             .map(|(keyring_id, keyring)| WatchedReceivers {
                 keyring_id: *keyring_id,
                 birthday: keyring.birthday,

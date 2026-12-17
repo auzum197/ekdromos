@@ -28,6 +28,27 @@ use super::{
     },
 };
 
+/// What a user needs to know about a keyring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyringSummary<'a> {
+    /// The ID, which the accounts of the keyring have.
+    pub keyring_id: KeyringId,
+    /// The name that the user gave. It can be empty.
+    pub name: &'a str,
+    /// The first block that can have a transaction of the keyring.
+    pub birthday: BlockHeight,
+    /// Whether the user excluded the keyring from sync.
+    pub is_paused: bool,
+    /// The last block that the balance of the keyring includes. `None` before its first scan. The
+    /// post-quantum balance has its own height, see [`super::pq::PqBalance::scanned_height`].
+    pub scanned_height: Option<BlockHeight>,
+}
+
+/// The wallet has no keyring with the ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the wallet has no keyring {0}")]
+pub struct UnknownKeyring(pub KeyringId);
+
 /// Keys that enter a wallet together, with their addresses.
 ///
 /// A rescan does not change it. The data that the keys find is in [`super::chain::ChainState`].
@@ -212,9 +233,10 @@ impl LightWallet {
     /// Adds the keys of `ufvk` in a new keyring, which shares the blocks, transactions and note
     /// commitment trees of the wallet. The key can be unrelated to the other keys.
     ///
-    /// The keyring has one account, [`KeyringId::first_account`]. The next sync first scans the
-    /// blocks from `birthday` that the wallet already has, only for this keyring. Until then, its
-    /// notes are not spendable, because their spends can be unknown.
+    /// The keyring has one account, [`KeyringId::first_account`]. The next sync scans the
+    /// blocks from `birthday` that the wallet already has when the other keyrings are at the chain
+    /// tip. Until then, the notes of this keyring are not spendable, because their spends can be
+    /// unknown.
     pub fn import_ufvk(
         &mut self,
         ufvk: String,
@@ -281,11 +303,61 @@ impl LightWallet {
         &self.keyrings[&KeyringId::FIRST]
     }
 
-    /// The first block that can have a transaction of each keyring.
-    pub fn keyring_birthdays(&self) -> impl Iterator<Item = (KeyringId, BlockHeight)> {
+    /// The keyrings in the sequence of their IDs.
+    pub fn keyrings(&self) -> impl Iterator<Item = KeyringSummary<'_>> {
         self.keyrings
             .iter()
-            .map(|(keyring_id, keyring)| (*keyring_id, keyring.birthday))
+            .map(|(keyring_id, keyring)| KeyringSummary {
+                keyring_id: *keyring_id,
+                name: &keyring.name,
+                birthday: keyring.birthday,
+                is_paused: keyring.is_paused,
+                scanned_height: self.scanned_height(*keyring_id, keyring),
+            })
+    }
+
+    fn scanned_height(&self, keyring_id: KeyringId, keyring: &Keyring) -> Option<BlockHeight> {
+        let scanned_height = if keyring.unified_key_store.is_empty() {
+            let scanned = self.chain.pq_ledger.scanned(keyring_id)?;
+            scanned.height
+        } else if let Some(next_block) = self.chain.next_blocks.get(&keyring_id) {
+            *next_block - 1
+        } else {
+            self.chain.sync_state.fully_scanned_height()?
+        };
+        Some(scanned_height).filter(|height| *height >= keyring.birthday)
+    }
+
+    /// Sets the name that the user sees. The wallet does not use it.
+    pub fn rename_keyring(
+        &mut self,
+        keyring_id: KeyringId,
+        name: String,
+    ) -> Result<(), UnknownKeyring> {
+        self.keyring_mut(keyring_id)?.name = name;
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// Excludes a keyring from sync, or includes it again.
+    ///
+    /// The data of a paused keyring stays as of [`KeyringSummary::scanned_height`], and sources get no
+    /// request for its transparent addresses. After a resume, the next sync scans the missed blocks
+    /// when the other keyrings are at the chain tip.
+    pub fn set_keyring_paused(
+        &mut self,
+        keyring_id: KeyringId,
+        is_paused: bool,
+    ) -> Result<(), UnknownKeyring> {
+        self.keyring_mut(keyring_id)?.is_paused = is_paused;
+        self.mark_dirty();
+        Ok(())
+    }
+
+    fn keyring_mut(&mut self, keyring_id: KeyringId) -> Result<&mut Keyring, UnknownKeyring> {
+        self.keyrings
+            .get_mut(&keyring_id)
+            .ok_or(UnknownKeyring(keyring_id))
     }
 
     /// Each account with its keys. A keyring with only post-quantum receivers has none.

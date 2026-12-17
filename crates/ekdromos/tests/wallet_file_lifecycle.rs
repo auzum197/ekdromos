@@ -213,7 +213,7 @@ fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
 
 fn key_stores(wallet: &LightWallet) -> Vec<u8> {
     let mut bytes = vec![];
-    for (account, keys) in &wallet.unified_key_store {
+    for (account, keys) in wallet.unified_key_store() {
         bytes
             .write_u32::<LittleEndian>(u32::from(*account))
             .expect("in-memory writes succeed");
@@ -290,7 +290,7 @@ async fn assert_twins(scenario: &str, step: &str, original: &LightClient, restor
         .wallet()
         .read()
         .await
-        .unified_key_store
+        .unified_key_store()
         .keys()
         .copied()
         .collect();
@@ -637,7 +637,7 @@ async fn assert_sealed(scenario: &str, client: &LightClient, plaintext: &[u8], e
         .expect("the wallet's phrase parses")
         .entropy()
         .to_vec();
-    let keys = &wallet.unified_key_store[&AccountId::ZERO];
+    let keys = &wallet.unified_key_store()[&AccountId::ZERO];
     let usk = UnifiedSpendingKey::try_from(keys)
         .expect("the wallet holds spending keys")
         .to_bytes(Era::Orchard);

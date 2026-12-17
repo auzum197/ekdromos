@@ -104,12 +104,13 @@ impl LightWallet {
     /// Returns error if transaction is not `Failed` or does not exist in the wallet.
     pub fn remove_failed_transaction(&mut self, txid: TxId) -> Result<(), WalletError> {
         match self
+            .chain
             .wallet_transactions
             .get(&txid)
             .map(|tx| tx.status().is_failed())
         {
             Some(true) => {
-                self.wallet_transactions.remove(&txid);
+                self.chain.wallet_transactions.remove(&txid);
                 self.mark_dirty();
                 Ok(())
             }
@@ -368,13 +369,14 @@ mod tests {
         let txid = TxId::from_bytes([1u8; 32]);
         let status = ConfirmationStatus::Calculated(1.into());
         wallet
+            .chain
             .wallet_transactions
             .insert(txid, WalletTransaction::new_for_test(txid, status));
 
         let result = wallet.remove_failed_transaction(txid);
 
         assert!(matches!(result, Err(WalletError::RemovalError)));
-        assert!(wallet.wallet_transactions.contains_key(&txid));
+        assert!(wallet.chain.wallet_transactions.contains_key(&txid));
     }
 
     #[test]
@@ -383,13 +385,14 @@ mod tests {
         let txid = TxId::from_bytes([2u8; 32]);
         let status = ConfirmationStatus::Failed(1.into());
         wallet
+            .chain
             .wallet_transactions
             .insert(txid, WalletTransaction::new_for_test(txid, status));
 
         let result = wallet.remove_failed_transaction(txid);
 
         assert!(result.is_ok());
-        assert!(!wallet.wallet_transactions.contains_key(&txid));
+        assert!(!wallet.chain.wallet_transactions.contains_key(&txid));
         assert!(wallet.save().unwrap().is_some());
     }
 }

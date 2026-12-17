@@ -135,10 +135,12 @@ impl LightWallet {
             return Err(KeyError::SaplingClosedToDeposits);
         }
         let key_store = self
+            .keyring
             .unified_key_store
             .get(&account_id)
             .ok_or(KeyError::NoAccountKeys)?;
         let unused_index = self
+            .keyring
             .unified_addresses
             .keys()
             .filter(|&address_id| address_id.account_id == account_id)
@@ -152,7 +154,8 @@ impl LightWallet {
             account_id,
             address_index,
         };
-        self.unified_addresses
+        self.keyring
+            .unified_addresses
             .insert(address_id, unified_address.clone());
         self.mark_dirty();
 
@@ -161,9 +164,10 @@ impl LightWallet {
 
     /// The height of the next block. Before the first sync it is the block after the birthday.
     pub(super) fn next_height(&self) -> BlockHeight {
-        self.sync_state
+        self.chain
+            .sync_state
             .last_known_chain_height()
-            .unwrap_or(self.birthday)
+            .unwrap_or(self.keyring.birthday)
             + 1
     }
 
@@ -177,6 +181,7 @@ impl LightWallet {
         enforce_no_gap: bool,
     ) -> Result<(TransparentAddressId, TransparentAddress), KeyError> {
         let latest_address = self
+            .keyring
             .transparent_addresses
             .iter()
             .filter(|(address_id, _)| {
@@ -204,11 +209,12 @@ impl LightWallet {
         let address_id =
             TransparentAddressId::new(account_id, TransparentScope::External, address_index);
         let external_address = self
+            .keyring
             .unified_key_store
             .get(&account_id)
             .ok_or(KeyError::NoAccountKeys)?
             .generate_transparent_address(address_id.address_index(), address_id.scope())?;
-        self.transparent_addresses.insert(
+        self.keyring.transparent_addresses.insert(
             address_id,
             transparent::encode_address(&self.chain_type, external_address),
         );
@@ -225,6 +231,7 @@ impl LightWallet {
         account_id: zip32::AccountId,
     ) -> Result<Vec<(TransparentAddressId, TransparentAddress)>, KeyError> {
         let first_index = self
+            .keyring
             .transparent_addresses
             .keys()
             .filter(|&address_id| {
@@ -249,12 +256,13 @@ impl LightWallet {
                         .ok_or(KeyError::InvalidNonHardenedChildIndex)?,
                 );
                 let refund_address = self
+                    .keyring
                     .unified_key_store
                     .get(&account_id)
                     .ok_or(KeyError::NoAccountKeys)?
                     .generate_transparent_address(address_id.address_index(), address_id.scope())?;
 
-                self.transparent_addresses.insert(
+                self.keyring.transparent_addresses.insert(
                     address_id,
                     transparent::encode_address(&self.chain_type, refund_address),
                 );
@@ -270,7 +278,8 @@ impl LightWallet {
     /// Returns a signer for `address`, with the keys of the account that derives it in the
     /// external or the internal scope.
     pub fn address_signer(&self, address: &orchard::Address) -> Result<AddressSigner, SignError> {
-        self.unified_key_store
+        self.keyring
+            .unified_key_store
             .values()
             .find_map(|keys| AddressSigner::new(self.chain_type, keys, *address).ok())
             .ok_or(SignError::AddressNotFromKeys)
@@ -386,7 +395,8 @@ impl LightWallet {
                         // a unified address index will not be assigned if it does not match the address in the wallet
                         let address_index = u32::try_from(orchard_diversifier_index).ok().and_then(
                             |address_index| {
-                                self.unified_addresses
+                                self.keyring
+                                    .unified_addresses
                                     .get(&UnifiedAddressId {
                                         account_id,
                                         address_index,
@@ -423,7 +433,8 @@ impl LightWallet {
                         u32::try_from(diversifier_index)
                             .ok()
                             .and_then(|address_index| {
-                                self.unified_addresses
+                                self.keyring
+                                    .unified_addresses
                                     .get(&UnifiedAddressId {
                                         account_id,
                                         address_index,
@@ -482,7 +493,8 @@ impl LightWallet {
     ) -> Option<TransparentAddressId> {
         let encoded_address = transparent::encode_address(&self.chain_type, *address);
 
-        self.transparent_addresses
+        self.keyring
+            .transparent_addresses
             .iter()
             .find(|(_, wallet_address)| **wallet_address == encoded_address)
             .map(|(address_id, _)| *address_id)
@@ -496,7 +508,7 @@ impl LightWallet {
         &self,
         address: &sapling_crypto::PaymentAddress,
     ) -> Option<(zip32::AccountId, DiversifierIndex)> {
-        for (account_id, unified_key) in &self.unified_key_store {
+        for (account_id, unified_key) in &self.keyring.unified_key_store {
             if let Some((diversifier_index, _)) =
                 sapling_crypto::zip32::DiversifiableFullViewingKey::try_from(unified_key)
                     .ok()
@@ -517,7 +529,7 @@ impl LightWallet {
         &self,
         address: &orchard::Address,
     ) -> Option<(zip32::AccountId, zip32::Scope, DiversifierIndex)> {
-        for (account_id, unified_key) in &self.unified_key_store {
+        for (account_id, unified_key) in &self.keyring.unified_key_store {
             let Ok(fvk) = orchard::keys::FullViewingKey::try_from(unified_key) else {
                 continue;
             };
@@ -537,7 +549,8 @@ impl LightWallet {
         &self,
         address: &sapling_crypto::PaymentAddress,
     ) -> Option<(UnifiedAddressId, UnifiedAddress)> {
-        self.unified_addresses
+        self.keyring
+            .unified_addresses
             .iter()
             .find(|(_, unified_address)| unified_address.address().sapling() == Some(address))
             .map(|(id, unified_address)| (*id, unified_address.address().clone()))
@@ -549,7 +562,8 @@ impl LightWallet {
         &self,
         address: &orchard::Address,
     ) -> Option<(UnifiedAddressId, UnifiedAddress)> {
-        self.unified_addresses
+        self.keyring
+            .unified_addresses
             .iter()
             .find(|(_, unified_address)| unified_address.address().orchard() == Some(address))
             .map(|(id, unified_address)| (*id, unified_address.address().clone()))
@@ -573,6 +587,7 @@ mod test {
         pub fn get_address(&self, pool: PoolType) -> String {
             match pool {
                 PoolType::ORCHARD | PoolType::IRONWOOD => self
+                    .keyring
                     .unified_addresses
                     .get(&UnifiedAddressId {
                         address_index: 0,
@@ -583,6 +598,7 @@ mod test {
                     .encode(&self.chain_type),
                 // The second UA sits at the first index after 0 that has a sapling address.
                 PoolType::SAPLING => self
+                    .keyring
                     .unified_addresses
                     .iter()
                     .find(|(address_id, _)| {
@@ -593,9 +609,13 @@ mod test {
                     .1
                     .address()
                     .encode(&self.chain_type),
-                PoolType::Transparent => {
-                    self.transparent_addresses.values().next().unwrap().clone()
-                }
+                PoolType::Transparent => self
+                    .keyring
+                    .transparent_addresses
+                    .values()
+                    .next()
+                    .unwrap()
+                    .clone(),
             }
         }
     }

@@ -135,7 +135,7 @@ impl SyntheticWalletBuilder {
         .expect("synthetic wallet construction from mnemonic succeeds");
 
         // Chain fully scanned from birthday through the tip.
-        wallet.sync_state = SyncState::new_for_test(vec![ScanRange::from_parts(
+        wallet.chain.sync_state = SyncState::new_for_test(vec![ScanRange::from_parts(
             BlockHeight::from_u32(1)..BlockHeight::from_u32(self.tip + 1),
             ScanPriority::Scanned,
         )]);
@@ -145,7 +145,7 @@ impl SyntheticWalletBuilder {
         // or mis-prove (sapling) notes whose recipient the spending key
         // does not derive.
         let unified_spending_key: UnifiedSpendingKey = wallet
-            .unified_key_store
+            .unified_key_store()
             .get(&zip32::AccountId::ZERO)
             .expect("a fresh mnemonic wallet carries account zero")
             .try_into()
@@ -168,6 +168,7 @@ impl SyntheticWalletBuilder {
             // Give the note's claimed position a real leaf, so witness
             // computation (and thus transaction building) works offline.
             wallet
+                .chain
                 .shard_trees
                 .ironwood
                 .append(
@@ -184,7 +185,7 @@ impl SyntheticWalletBuilder {
                 Some(Position::from(index as u64)),
             )
             .with_nullifier_for_test(nullifiers.assign_unique_nullifier().build());
-            wallet.wallet_transactions.insert(
+            wallet.chain.wallet_transactions.insert(
                 txid,
                 WalletTransaction::new_for_test_with_ironwood_notes(
                     txid,
@@ -209,6 +210,7 @@ impl SyntheticWalletBuilder {
             // Give the note's claimed position a real leaf, so witness
             // computation (and thus transaction building) works offline.
             wallet
+                .chain
                 .shard_trees
                 .orchard
                 .append(
@@ -225,7 +227,7 @@ impl SyntheticWalletBuilder {
                 Some(Position::from(index as u64)),
             )
             .with_nullifier_for_test(nullifiers.assign_unique_nullifier().build());
-            wallet.wallet_transactions.insert(
+            wallet.chain.wallet_transactions.insert(
                 txid,
                 WalletTransaction::new_for_test_with_orchard_notes(
                     txid,
@@ -255,6 +257,7 @@ impl SyntheticWalletBuilder {
                 .value(sapling_crypto::value::NoteValue::from_raw(*value));
             let crypto_note = crypto_note.build();
             wallet
+                .chain
                 .shard_trees
                 .sapling
                 .append(
@@ -271,7 +274,7 @@ impl SyntheticWalletBuilder {
                 Some(Position::from(index as u64)),
             )
             .with_nullifier_for_test(sapling_nullifiers.assign_unique_nullifier().build());
-            wallet.wallet_transactions.insert(
+            wallet.chain.wallet_transactions.insert(
                 txid,
                 WalletTransaction::new_for_test(
                     txid,
@@ -296,18 +299,21 @@ impl SyntheticWalletBuilder {
             }
         };
         wallet
+            .chain
             .shard_trees
             .sapling
             .store_mut()
             .add_checkpoint(tip, checkpoint_covering(self.sapling_note_values.len()))
             .expect("infallible on the memory store");
         wallet
+            .chain
             .shard_trees
             .orchard
             .store_mut()
             .add_checkpoint(tip, checkpoint_covering(self.orchard_note_values.len()))
             .expect("infallible on the memory store");
         wallet
+            .chain
             .shard_trees
             .ironwood
             .store_mut()
@@ -341,7 +347,7 @@ impl SyntheticWalletBuilder {
                 script,
                 Zatoshis::from_u64(*value).expect("coin values are valid zatoshis"),
             );
-            wallet.wallet_transactions.insert(
+            wallet.chain.wallet_transactions.insert(
                 txid,
                 WalletTransaction::new_for_test(
                     txid,
@@ -369,7 +375,7 @@ impl SyntheticWalletBuilder {
 /// spent.
 pub fn inject_confirmed_orchard_notes(wallet: &mut LightWallet, count: u32, value: u64, tip: u32) {
     let orchard_fvk: orchard::keys::FullViewingKey = wallet
-        .unified_key_store
+        .unified_key_store()
         .get(&zip32::AccountId::ZERO)
         .expect("account zero exists")
         .try_into()
@@ -386,6 +392,7 @@ pub fn inject_confirmed_orchard_notes(wallet: &mut LightWallet, count: u32, valu
             .note_version(orchard::note::NoteVersion::V2)
             .build();
         wallet
+            .chain
             .shard_trees
             .orchard
             .append(
@@ -403,7 +410,7 @@ pub fn inject_confirmed_orchard_notes(wallet: &mut LightWallet, count: u32, valu
             Some(Position::from(u64::from(index))),
         )
         .with_nullifier_for_test(nullifier);
-        wallet.wallet_transactions.insert(
+        wallet.chain.wallet_transactions.insert(
             txid,
             WalletTransaction::new_for_test_with_orchard_notes(
                 txid,
@@ -418,12 +425,14 @@ pub fn inject_confirmed_orchard_notes(wallet: &mut LightWallet, count: u32, valu
     // it so the anchor covers them.
     let tip = BlockHeight::from_u32(tip);
     wallet
+        .chain
         .shard_trees
         .orchard
         .store_mut()
         .remove_checkpoint(&tip)
         .expect("infallible on the memory store");
     wallet
+        .chain
         .shard_trees
         .orchard
         .store_mut()

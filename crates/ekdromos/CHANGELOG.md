@@ -59,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `moved_to` in the JSON of a transaction summary: the destination pool of a pool move, or null.
 
 ### Changed
+- The fields of `LightWallet` with keys and chain data are private. `unified_key_store`,
+  `wallet_transactions`, `sync_state` and `shard_trees` are now methods that return a reference.
+  For `wallet_blocks`, `nullifier_map`, `outpoint_map` and write access, use the getters of the
+  `pepper_sync::wallet::traits`. The wallet file layout is the same.
 - `LightWallet::unified_addresses` and `LightClient::unified_addresses` include the post-quantum
   `tu` addresses from NU8. The key is a `wallet::keys::unified::WalletUnifiedAddressId`, formerly a
   `UnifiedAddressId`, and `LightWallet` returns the map by value. The value is a

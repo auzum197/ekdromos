@@ -138,6 +138,7 @@ where
         .wallet()
         .read()
         .await
+        .chain
         .sync_state
         .last_known_chain_height()
         .unwrap();
@@ -271,6 +272,7 @@ where
             .wallet()
             .read()
             .await
+            .chain
             .sync_state
             .last_known_chain_height()
             .unwrap();

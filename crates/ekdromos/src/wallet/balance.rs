@@ -164,9 +164,10 @@ impl LightWallet {
 
         if is_coinbase {
             let current_height = self
+                .chain
                 .sync_state
                 .last_known_chain_height()
-                .unwrap_or(self.birthday);
+                .unwrap_or(self.keyring.birthday);
             let tx_height = transaction.status().get_height();
 
             let current_height_u32: u32 = current_height.into();
@@ -282,6 +283,7 @@ impl LightWallet {
         F: Fn(&Op, &WalletTransaction) -> bool,
     {
         match &self
+            .keyring
             .unified_key_store
             .get(&account_id)
             .ok_or(KeyError::NoAccountKeys)?
@@ -314,7 +316,8 @@ impl LightWallet {
         }
 
         Ok(utils::conversion::zatoshis_from_u64(
-            self.wallet_transactions
+            self.chain
+                .wallet_transactions
                 .values()
                 .fold(0, |acc, transaction| {
                     acc + Op::transaction_outputs(transaction)
@@ -349,6 +352,7 @@ impl LightWallet {
         F: FnMut(&Op, &WalletTransaction) -> bool,
     {
         match &self
+            .keyring
             .unified_key_store
             .get(&account_id)
             .ok_or(KeyError::NoAccountKeys)?
@@ -381,7 +385,8 @@ impl LightWallet {
         }
 
         Ok(utils::conversion::zatoshis_from_u64(
-            self.wallet_transactions
+            self.chain
+                .wallet_transactions
                 .values()
                 .fold(0, |acc, transaction| {
                     acc + Op::transaction_outputs(transaction)

@@ -226,6 +226,7 @@ pub async fn sync_to_target_height(
             .wallet()
             .read()
             .await
+            .chain
             .sync_state
             .fully_scanned_height()
             .unwrap(),

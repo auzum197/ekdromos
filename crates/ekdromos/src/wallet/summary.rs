@@ -38,6 +38,7 @@ impl LightWallet {
         reverse_sort: bool,
     ) -> Result<TransactionSummaries, SummaryError> {
         let mut transaction_summaries = self
+            .chain
             .wallet_transactions
             .values()
             .map(|transaction| self.build_transaction_summary(transaction))
@@ -66,7 +67,8 @@ impl LightWallet {
         &self,
         txid: TxId,
     ) -> Result<Option<TransactionSummary>, SummaryError> {
-        self.wallet_transactions
+        self.chain
+            .wallet_transactions
             .get(&txid)
             .map(|transaction| self.build_transaction_summary(transaction))
             .transpose()
@@ -596,6 +598,7 @@ impl LightWallet {
     #[must_use]
     pub fn received_totals(&self) -> ReceivedTotals {
         let orchard_ids: HashMap<_, _> = self
+            .keyring
             .unified_addresses
             .iter()
             .filter_map(|(id, address)| {
@@ -603,13 +606,14 @@ impl LightWallet {
             })
             .collect();
         let sapling_ids: HashMap<_, _> = self
+            .keyring
             .unified_addresses
             .iter()
             .filter_map(|(id, address)| Some((address.address().sapling()?.to_bytes(), *id)))
             .collect();
 
         let mut totals = ReceivedTotals::default();
-        for transaction in self.wallet_transactions.values() {
+        for transaction in self.chain.wallet_transactions.values() {
             if transaction.status().is_failed() {
                 continue;
             }
@@ -639,7 +643,7 @@ impl LightWallet {
                 *totals.transparent.entry(coin.key_id()).or_default() += coin.value();
             }
         }
-        for coin in self.pq_ledger.coins().values() {
+        for coin in self.chain.pq_ledger.coins().values() {
             let id = WalletUnifiedAddressId::PqTransparent(coin.key_id);
             *totals.unified.entry(id).or_default() += coin.value.into_u64();
         }
@@ -772,7 +776,7 @@ impl LightWallet {
         &self,
         transaction: &TransactionSummary,
     ) -> Result<Vec<WalletEvent>, SummaryError> {
-        let Some(wallet_transaction) = self.wallet_transactions.get(&transaction.txid) else {
+        let Some(wallet_transaction) = self.chain.wallet_transactions.get(&transaction.txid) else {
             return Ok(Vec::new());
         };
         let outputs = self.self_outputs(wallet_transaction);

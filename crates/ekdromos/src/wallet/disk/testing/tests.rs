@@ -45,6 +45,7 @@ async fn reload_wallet_from_file() {
             .unwrap();
 
     let UnifiedKeyStore::Spend(usk) = &loaded_wallet
+        .keyring
         .unified_key_store
         .get(&zip32::AccountId::ZERO)
         .unwrap()
@@ -66,8 +67,8 @@ async fn reload_wallet_from_file() {
         expected_usk.transparent().to_bytes()
     );
 
-    assert_eq!(loaded_wallet.unified_addresses.len(), 1);
-    for addr in loaded_wallet.unified_addresses.values() {
+    assert_eq!(loaded_wallet.keyring.unified_addresses.len(), 1);
+    for addr in loaded_wallet.keyring.unified_addresses.values() {
         let addr = addr.address();
         assert!(addr.orchard().is_some());
         assert!(addr.sapling().is_none());
@@ -83,6 +84,7 @@ async fn reload_wallet_from_file() {
     };
     let view_wallet = LightWallet::new(chain_type, wallet_config, None).unwrap();
     let UnifiedKeyStore::View(v_ufvk) = &view_wallet
+        .keyring
         .unified_key_store
         .get(&zip32::AccountId::ZERO)
         .unwrap()
@@ -261,10 +263,10 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
 
     let wallet = LightWallet::from_file(file).unwrap();
     assert_eq!(
-        wallet.unified_addresses.keys().collect::<Vec<_>>(),
+        wallet.keyring.unified_addresses.keys().collect::<Vec<_>>(),
         [&id(with_sapling)]
     );
-    let address = &wallet.unified_addresses[&id(with_sapling)];
+    let address = &wallet.keyring.unified_addresses[&id(with_sapling)];
     assert!(address.address().has_orchard());
     assert!(address.address().has_sapling());
     assert_eq!(address.revision(), Revision::R0);
@@ -283,9 +285,9 @@ fn each_address_keeps_the_revision_it_was_generated_at() {
     ))
     .unwrap();
     let mut wallet = LightWallet::read(released.as_slice(), chain_type).unwrap();
-    let released_ids: Vec<_> = wallet.unified_addresses.keys().copied().collect();
+    let released_ids: Vec<_> = wallet.keyring.unified_addresses.keys().copied().collect();
     assert!(!released_ids.is_empty());
-    for address in wallet.unified_addresses.values() {
+    for address in wallet.keyring.unified_addresses.values() {
         assert_eq!(address.revision(), Revision::R0);
         assert!(address.encode(&chain_type).starts_with("u1"));
     }
@@ -304,12 +306,18 @@ fn each_address_keeps_the_revision_it_was_generated_at() {
     let mut saved = Vec::new();
     wallet.write(&mut saved, &chain_type).unwrap();
     let reloaded = LightWallet::read(saved.as_slice(), chain_type).unwrap();
-    assert_eq!(reloaded.unified_addresses, wallet.unified_addresses);
+    assert_eq!(
+        reloaded.keyring.unified_addresses,
+        wallet.keyring.unified_addresses
+    );
     for id in released_ids {
-        assert_eq!(reloaded.unified_addresses[&id].revision(), Revision::R0);
+        assert_eq!(
+            reloaded.keyring.unified_addresses[&id].revision(),
+            Revision::R0
+        );
     }
     let forms = generated.map(|(id, address)| {
-        let stored: &WalletUnifiedAddress = &reloaded.unified_addresses[&id];
+        let stored: &WalletUnifiedAddress = &reloaded.keyring.unified_addresses[&id];
         assert_eq!(*stored, address);
         stored.encode(&chain_type)
     });

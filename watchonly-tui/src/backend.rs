@@ -378,7 +378,7 @@ impl Backend {
         let has_orchard = {
             let wallet = lc.wallet().read().await;
             if wallet
-                .unified_key_store
+                .unified_key_store()
                 .values()
                 .any(|k| k.is_spending_key())
             {
@@ -387,7 +387,7 @@ impl Backend {
                         .into(),
                 );
             }
-            let Some(keys) = wallet.unified_key_store.get(&zip32::AccountId::ZERO) else {
+            let Some(keys) = wallet.unified_key_store().get(&zip32::AccountId::ZERO) else {
                 return Err("the wallet file has no viewing key".into());
             };
             keys.default_receivers().is_some_and(|r| r.orchard)

@@ -675,7 +675,7 @@ mod fast {
                 .wallet()
                 .read()
                 .await
-                .wallet_transactions
+                .wallet_transactions()
                 .keys()
                 .copied()
                 .collect::<Vec<TxId>>();
@@ -683,7 +683,7 @@ mod fast {
                 .await
                 .unwrap();
             assert_eq!(
-                sender.wallet().read().await.wallet_transactions.len(),
+                sender.wallet().read().await.wallet_transactions().len(),
                 3usize
             );
         }
@@ -1303,7 +1303,7 @@ mod slow {
         let original_wallet = original_recipient.wallet().read().await;
         let [o_fvk, s_fvk, t_fvk] = build_fvks_from_unified_keystore(
             original_wallet
-                .unified_key_store
+                .unified_key_store()
                 .get(&zip32::AccountId::ZERO)
                 .unwrap(),
         );
@@ -1363,7 +1363,7 @@ mod slow {
                 check_view_capability_bounds(
                     &balance,
                     watch_wallet
-                        .unified_key_store
+                        .unified_key_store()
                         .get(&zip32::AccountId::ZERO)
                         .unwrap(),
                     fvks,
@@ -1885,7 +1885,7 @@ TransactionSummary {
             .wallet()
             .read()
             .await
-            .sync_state
+            .sync_state()
             .fully_scanned_height()
             .unwrap();
         assert_eq!(wallet_fully_scanned_height, BASE_HEIGHT.into());
@@ -2125,7 +2125,7 @@ TransactionSummary {
                 .wallet()
                 .read()
                 .await
-                .sync_state
+                .sync_state()
                 .fully_scanned_height()
                 .unwrap(),
             4.into()
@@ -2157,7 +2157,8 @@ TransactionSummary {
                 .address()
                 .sapling()
                 .unwrap();
-            let transactions = &recipient.wallet().read().await.wallet_transactions;
+            let wallet = recipient.wallet().read().await;
+            let transactions = wallet.wallet_transactions();
             assert_eq!(transactions.len(), 1);
             let received_transaction = transactions
                 .get(&txid_from_hex_encoded_str(&faucet_funding_txid).unwrap())
@@ -2246,7 +2247,8 @@ TransactionSummary {
         }
 
         {
-            let transactions = &recipient.wallet().read().await.wallet_transactions;
+            let wallet = recipient.wallet().read().await;
+            let transactions = wallet.wallet_transactions();
             assert_eq!(transactions.len(), 2);
             let sent_transaction = transactions
                 .get(&txid_from_hex_encoded_str(&sent_transaction_id).unwrap())
@@ -2293,7 +2295,8 @@ TransactionSummary {
             .unwrap();
 
         {
-            let transactions = &recipient.wallet().read().await.wallet_transactions;
+            let wallet = recipient.wallet().read().await;
+            let transactions = wallet.wallet_transactions();
             let sent_transaction = transactions
                 .get(&txid_from_hex_encoded_str(&sent_transaction_id).unwrap())
                 .unwrap();
@@ -2336,7 +2339,7 @@ TransactionSummary {
             assert_eq!(txid.to_string(), sent_transaction_id);
             assert_eq!(
                 recipient_wallet
-                    .wallet_transactions
+                    .wallet_transactions()
                     .get(&txid)
                     .unwrap()
                     .status()
@@ -2968,7 +2971,7 @@ TransactionSummary {
             .wallet()
             .read()
             .await
-            .wallet_transactions
+            .wallet_transactions()
             .get(&sent_txid)
             .unwrap()
             .ironwood_notes()

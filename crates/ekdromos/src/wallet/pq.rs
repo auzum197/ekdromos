@@ -73,7 +73,7 @@ impl LightWallet {
     /// The watched receivers and the coins that pay them.
     #[must_use]
     pub fn pq_ledger(&self) -> &PqLedger {
-        &self.pq_ledger
+        &self.chain.pq_ledger
     }
 
     /// The balance of `account_id`, or `None` if the wallet watches no receivers of the account.
@@ -84,6 +84,7 @@ impl LightWallet {
             return Ok(None);
         }
         let unspent = self
+            .chain
             .pq_ledger
             .coins()
             .values()
@@ -93,7 +94,7 @@ impl LightWallet {
 
         Ok(Some(PqBalance {
             unspent,
-            scanned_height: self.pq_ledger.scanned().map(|scanned| scanned.height),
+            scanned_height: self.chain.pq_ledger.scanned().map(|scanned| scanned.height),
         }))
     }
 
@@ -103,7 +104,8 @@ impl LightWallet {
     /// user so before it shows a receiver again.
     #[must_use]
     pub fn pq_receivers(&self, account_id: AccountId) -> &[PqReceiver] {
-        self.pq_ledger
+        self.chain
+            .pq_ledger
             .receivers()
             .get(&account_id)
             .map_or(&[], Vec::as_slice)
@@ -124,7 +126,7 @@ impl LightWallet {
         &mut self,
         account_id: AccountId,
     ) -> Result<PqReceiveAddress, PqKeyError> {
-        if !self.unified_key_store.contains_key(&account_id) {
+        if !self.keyring.unified_key_store.contains_key(&account_id) {
             return Err(PqKeyError::NoAccountKeys);
         }
         if !self.is_nu8_active() {
@@ -146,6 +148,7 @@ impl LightWallet {
             key_id,
             address: receiver.address(),
             is_used: self
+                .chain
                 .pq_ledger
                 .coins()
                 .values()
@@ -162,7 +165,8 @@ impl LightWallet {
     pub(super) fn pq_addresses(
         &self,
     ) -> impl Iterator<Item = (WalletUnifiedAddressId, WalletUnifiedAddress)> {
-        self.pq_ledger
+        self.chain
+            .pq_ledger
             .receivers()
             .iter()
             .filter(|_| self.is_nu8_active())
@@ -184,7 +188,8 @@ impl LightWallet {
     /// The key that the post-quantum receiver of `address` belongs to, if the wallet watches it.
     pub(super) fn pq_key_id(&self, address: &UnifiedAddress) -> Option<PqKeyId> {
         let (scheme, commitment) = address.pq_transparent()?;
-        self.pq_ledger
+        self.chain
+            .pq_ledger
             .receivers()
             .iter()
             .find_map(|(account_id, receivers)| {
@@ -220,14 +225,16 @@ impl LightWallet {
         account_id: AccountId,
         viewing_key: &str,
     ) -> Result<(), PqKeyError> {
-        if self.mnemonic.is_some() {
+        if self.keyring.mnemonic.is_some() {
             return Err(PqKeyError::DerivedFromSeed);
         }
-        if !self.unified_key_store.contains_key(&account_id) {
+        if !self.keyring.unified_key_store.contains_key(&account_id) {
             return Err(PqKeyError::NoAccountKeys);
         }
         let receivers = decode_viewing_key(self.chain_type, viewing_key)?;
-        self.pq_ledger.import_receivers(account_id, receivers)?;
+        self.chain
+            .pq_ledger
+            .import_receivers(account_id, receivers)?;
         self.mark_dirty();
         Ok(())
     }
@@ -239,18 +246,18 @@ impl LightWallet {
             .chain_type
             .activation_height(NetworkUpgrade::Nu8)
             .is_some();
-        let Some(mnemonic) = self.mnemonic.as_ref().filter(|_| is_scheduled) else {
+        let Some(mnemonic) = self.keyring.mnemonic.as_ref().filter(|_| is_scheduled) else {
             return Ok(());
         };
         let mut seed = None;
-        for account_id in self.unified_key_store.keys() {
+        for account_id in self.keyring.unified_key_store.keys() {
             if !self.pq_receivers(*account_id).is_empty() {
                 continue;
             }
             let seed = seed.get_or_insert_with(|| SecretVec::new(mnemonic.to_seed("").to_vec()));
             let receivers =
                 external_receivers(self.chain_type, seed, *account_id, EXTERNAL_WINDOW)?;
-            self.pq_ledger.set_receivers(*account_id, receivers);
+            self.chain.pq_ledger.set_receivers(*account_id, receivers);
         }
         Ok(())
     }
@@ -258,7 +265,8 @@ impl LightWallet {
     /// The post-quantum transparent coins. [`Self::coin_summaries`] does not include them.
     #[must_use]
     pub fn pq_coin_summaries(&self, include_spent_coins: bool) -> Vec<PqCoinSummary> {
-        self.pq_ledger
+        self.chain
+            .pq_ledger
             .coins()
             .iter()
             .filter(|(_, coin)| include_spent_coins || coin.spend.is_none())
@@ -315,7 +323,7 @@ impl LightWallet {
     ) -> impl Iterator<Item = (&OutputId, &PqCoin)> {
         let txid = transaction.txid();
         let all = OutputId::new(txid, 0)..=OutputId::new(txid, u32::MAX);
-        self.pq_ledger.coins().range(all)
+        self.chain.pq_ledger.coins().range(all)
     }
 
     pub(super) fn pq_value_received(&self, transaction: &WalletTransaction) -> u64 {
@@ -325,7 +333,8 @@ impl LightWallet {
     }
 
     pub(super) fn spends_pq_coins(&self, txid: TxId) -> bool {
-        self.pq_ledger
+        self.chain
+            .pq_ledger
             .coins()
             .values()
             .any(|coin| coin.spend.is_some_and(|spend| spend.txid == txid))

@@ -27,10 +27,12 @@ impl LightWallet {
     /// The chain does not show the revision of a new one, so it gets the default.
     fn insert_synced_address(&mut self, address_id: UnifiedAddressId, address: UnifiedAddress) {
         let revision = self
+            .keyring
             .unified_addresses
             .get(&address_id)
             .map_or(DEFAULT_ADDRESS_REVISION, WalletUnifiedAddress::revision);
-        self.unified_addresses
+        self.keyring
+            .unified_addresses
             .insert(address_id, WalletUnifiedAddress::new(address, revision));
     }
 }
@@ -43,19 +45,19 @@ impl SyncWallet for LightWallet {
     }
 
     fn get_sync_state(&self) -> Result<&SyncState, Self::Error> {
-        Ok(&self.sync_state)
+        Ok(&self.chain.sync_state)
     }
 
     fn get_sync_state_mut(&mut self) -> Result<&mut SyncState, Self::Error> {
-        Ok(&mut self.sync_state)
+        Ok(&mut self.chain.sync_state)
     }
 
     fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error> {
-        Ok(&self.pq_ledger)
+        Ok(&self.chain.pq_ledger)
     }
 
     fn get_pq_ledger_mut(&mut self) -> Result<&mut PqLedger, Self::Error> {
-        Ok(&mut self.pq_ledger)
+        Ok(&mut self.chain.pq_ledger)
     }
 
     fn add_pq_receivers(&mut self) -> Result<(), Self::Error> {
@@ -65,7 +67,8 @@ impl SyncWallet for LightWallet {
     fn get_unified_full_viewing_keys(
         &self,
     ) -> Result<HashMap<AccountId, UnifiedFullViewingKey>, Self::Error> {
-        self.unified_key_store
+        self.keyring
+            .unified_key_store
             .iter()
             .map(|(account_id, key)| Ok((*account_id, UnifiedFullViewingKey::try_from(key)?)))
             .collect()
@@ -85,24 +88,24 @@ impl SyncWallet for LightWallet {
             account_id,
             address_index,
         };
-        let unified_address = if let Some(wallet_address) = self.unified_addresses.get(&address_id)
-        {
-            if wallet_address.address().orchard() == Some(&address) {
-                return Ok(());
-            }
+        let unified_address =
+            if let Some(wallet_address) = self.keyring.unified_addresses.get(&address_id) {
+                if wallet_address.address().orchard() == Some(&address) {
+                    return Ok(());
+                }
 
-            UnifiedAddress::from_receivers(
-                Some(address),
-                wallet_address.address().sapling().copied(),
-                None,
-                None,
-                None,
-            )
-            .expect("guaranteed to have at least 1 shielded receiver")
-        } else {
-            UnifiedAddress::from_receivers(Some(address), None, None, None, None)
+                UnifiedAddress::from_receivers(
+                    Some(address),
+                    wallet_address.address().sapling().copied(),
+                    None,
+                    None,
+                    None,
+                )
                 .expect("guaranteed to have at least 1 shielded receiver")
-        };
+            } else {
+                UnifiedAddress::from_receivers(Some(address), None, None, None, None)
+                    .expect("guaranteed to have at least 1 shielded receiver")
+            };
         self.insert_synced_address(address_id, unified_address);
 
         Ok(())
@@ -122,24 +125,24 @@ impl SyncWallet for LightWallet {
             account_id,
             address_index,
         };
-        let unified_address = if let Some(wallet_address) = self.unified_addresses.get(&address_id)
-        {
-            if wallet_address.address().sapling() == Some(&address) {
-                return Ok(());
-            }
+        let unified_address =
+            if let Some(wallet_address) = self.keyring.unified_addresses.get(&address_id) {
+                if wallet_address.address().sapling() == Some(&address) {
+                    return Ok(());
+                }
 
-            UnifiedAddress::from_receivers(
-                wallet_address.address().orchard().copied(),
-                Some(address),
-                None,
-                None,
-                None,
-            )
-            .expect("guaranteed to have at least 1 shielded receiver")
-        } else {
-            UnifiedAddress::from_receivers(None, Some(address), None, None, None)
+                UnifiedAddress::from_receivers(
+                    wallet_address.address().orchard().copied(),
+                    Some(address),
+                    None,
+                    None,
+                    None,
+                )
                 .expect("guaranteed to have at least 1 shielded receiver")
-        };
+            } else {
+                UnifiedAddress::from_receivers(None, Some(address), None, None, None)
+                    .expect("guaranteed to have at least 1 shielded receiver")
+            };
         self.insert_synced_address(address_id, unified_address);
 
         Ok(())
@@ -148,13 +151,13 @@ impl SyncWallet for LightWallet {
     fn get_transparent_addresses(
         &self,
     ) -> Result<&BTreeMap<TransparentAddressId, String>, Self::Error> {
-        Ok(&self.transparent_addresses)
+        Ok(&self.keyring.transparent_addresses)
     }
 
     fn get_transparent_addresses_mut(
         &mut self,
     ) -> Result<&mut BTreeMap<TransparentAddressId, String>, Self::Error> {
-        Ok(&mut self.transparent_addresses)
+        Ok(&mut self.keyring.transparent_addresses)
     }
 
     fn set_save_flag(&mut self) -> Result<(), Self::Error> {
@@ -165,7 +168,8 @@ impl SyncWallet for LightWallet {
 
 impl SyncBlocks for LightWallet {
     fn get_wallet_block(&self, block_height: BlockHeight) -> Result<WalletBlock, Self::Error> {
-        self.wallet_blocks
+        self.chain
+            .wallet_blocks
             .get(&block_height)
             .cloned()
             .ok_or(WalletError::BlockNotFound(block_height))
@@ -174,7 +178,7 @@ impl SyncBlocks for LightWallet {
     fn get_wallet_blocks_mut(
         &mut self,
     ) -> Result<&mut BTreeMap<BlockHeight, WalletBlock>, Self::Error> {
-        Ok(&mut self.wallet_blocks)
+        Ok(&mut self.chain.wallet_blocks)
     }
 }
 
@@ -185,7 +189,7 @@ impl SyncTransactions for LightWallet {
         &HashMap<zcash_primitives::transaction::TxId, pepper_sync::wallet::WalletTransaction>,
         Self::Error,
     > {
-        Ok(&self.wallet_transactions)
+        Ok(&self.chain.wallet_transactions)
     }
 
     fn get_wallet_transactions_mut(
@@ -194,37 +198,37 @@ impl SyncTransactions for LightWallet {
         &mut HashMap<zcash_primitives::transaction::TxId, pepper_sync::wallet::WalletTransaction>,
         Self::Error,
     > {
-        Ok(&mut self.wallet_transactions)
+        Ok(&mut self.chain.wallet_transactions)
     }
 }
 
 impl SyncNullifiers for LightWallet {
     fn get_nullifiers(&self) -> Result<&NullifierMap, Self::Error> {
-        Ok(&self.nullifier_map)
+        Ok(&self.chain.nullifier_map)
     }
 
     fn get_nullifiers_mut(&mut self) -> Result<&mut NullifierMap, Self::Error> {
-        Ok(&mut self.nullifier_map)
+        Ok(&mut self.chain.nullifier_map)
     }
 }
 
 impl SyncOutPoints for LightWallet {
     fn get_outpoints(&self) -> Result<&BTreeMap<OutputId, ScanTarget>, Self::Error> {
-        Ok(&self.outpoint_map)
+        Ok(&self.chain.outpoint_map)
     }
 
     fn get_outpoints_mut(&mut self) -> Result<&mut BTreeMap<OutputId, ScanTarget>, Self::Error> {
-        Ok(&mut self.outpoint_map)
+        Ok(&mut self.chain.outpoint_map)
     }
 }
 
 impl SyncShardTrees for LightWallet {
     fn get_shard_trees(&self) -> Result<&ShardTrees, Self::Error> {
-        Ok(&self.shard_trees)
+        Ok(&self.chain.shard_trees)
     }
 
     fn get_shard_trees_mut(&mut self) -> Result<&mut ShardTrees, Self::Error> {
-        Ok(&mut self.shard_trees)
+        Ok(&mut self.chain.shard_trees)
     }
 }
 
@@ -262,7 +266,7 @@ mod tests {
         let account_id = zip32::AccountId::try_from(0).unwrap();
 
         let fvk = DiversifiableFullViewingKey::try_from(
-            wallet.unified_key_store.get(&account_id).unwrap(),
+            wallet.keyring.unified_key_store.get(&account_id).unwrap(),
         )
         .unwrap();
         let (diversifier_index, addr) =
@@ -276,7 +280,9 @@ mod tests {
             address_index: u32::try_from(diversifier_index).unwrap(),
         };
         assert_eq!(
-            wallet.unified_addresses[&address_id].address().sapling(),
+            wallet.keyring.unified_addresses[&address_id]
+                .address()
+                .sapling(),
             Some(&addr)
         );
     }
@@ -288,7 +294,7 @@ mod tests {
         let mut wallet = test_wallet();
         let account_id = zip32::AccountId::ZERO;
         let fvk = DiversifiableFullViewingKey::try_from(
-            wallet.unified_key_store.get(&account_id).unwrap(),
+            wallet.keyring.unified_key_store.get(&account_id).unwrap(),
         )
         .unwrap();
         let (stored_index, stored) = fvk.find_address(DiversifierIndex::from(1u32)).unwrap();
@@ -297,6 +303,7 @@ mod tests {
             address_index: u32::try_from(stored_index).unwrap(),
         };
         let orchard = wallet
+            .keyring
             .unified_addresses
             .values()
             .next()
@@ -304,6 +311,7 @@ mod tests {
             .address()
             .clone();
         wallet
+            .keyring
             .unified_addresses
             .insert(stored_id, WalletUnifiedAddress::new(orchard, Revision::R0));
         let (new_index, new) = fvk.find_address(DiversifierIndex::from(70_000u32)).unwrap();
@@ -315,11 +323,11 @@ mod tests {
         for (index, address) in [(stored_index, stored), (new_index, new)] {
             SyncWallet::add_sapling_address(&mut wallet, account_id, address, index).unwrap();
         }
-        let merged = &wallet.unified_addresses[&stored_id];
+        let merged = &wallet.keyring.unified_addresses[&stored_id];
         assert!(merged.address().has_orchard() && merged.address().has_sapling());
         assert_eq!(merged.revision(), Revision::R0);
         assert_eq!(
-            wallet.unified_addresses[&new_id].revision(),
+            wallet.keyring.unified_addresses[&new_id].revision(),
             DEFAULT_ADDRESS_REVISION
         );
     }

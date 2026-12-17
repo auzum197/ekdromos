@@ -51,7 +51,7 @@ async fn watch_only_wallet_sees_a_payment_through_the_backend() {
         let ufvk = {
             let wallet = recipient.wallet().read().await;
             let keys = wallet
-                .unified_key_store
+                .unified_key_store()
                 .get(&zip32::AccountId::ZERO)
                 .expect("recipient has an account");
             UnifiedFullViewingKey::try_from(keys)

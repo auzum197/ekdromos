@@ -22,25 +22,27 @@ impl LightWallet {
     /// the location of all transparent spends are known due to the pre-scan gRPC calls. In this case, the height returned
     /// is the lowest height where there are no higher scan ranges with `FoundNote` or higher scan priority.
     pub(crate) fn spend_horizon(&self, all_spends_known: bool) -> Option<BlockHeight> {
-        if let Some(scan_range) = self
-            .sync_state
-            .scan_ranges()
-            .iter()
-            .rev()
-            .find(|scan_range| {
-                if all_spends_known {
-                    scan_range.priority() >= ScanPriority::FoundNote
-                        || scan_range.priority() == ScanPriority::Scanning
-                } else {
-                    scan_range.priority() != ScanPriority::Scanned
-                        && scan_range.priority() != ScanPriority::ScannedWithoutMapping
-                        && scan_range.priority() != ScanPriority::RefetchingNullifiers
-                }
-            })
+        if let Some(scan_range) =
+            self.chain
+                .sync_state
+                .scan_ranges()
+                .iter()
+                .rev()
+                .find(|scan_range| {
+                    if all_spends_known {
+                        scan_range.priority() >= ScanPriority::FoundNote
+                            || scan_range.priority() == ScanPriority::Scanning
+                    } else {
+                        scan_range.priority() != ScanPriority::Scanned
+                            && scan_range.priority() != ScanPriority::ScannedWithoutMapping
+                            && scan_range.priority() != ScanPriority::RefetchingNullifiers
+                    }
+                })
         {
             Some(scan_range.block_range().end)
         } else {
-            self.sync_state
+            self.chain
+                .sync_state
                 .scan_ranges()
                 .first()
                 .map(|range| range.block_range().start)
@@ -60,11 +62,15 @@ impl LightWallet {
     ) -> bool {
         note_height >= spend_horizon
             && refetch_nullifier_ranges.iter().all(|refetch_range| {
-                self.sync_state.scan_ranges().iter().any(|scan_range| {
-                    scan_range.priority() == ScanPriority::Scanned
-                        && scan_range.block_range().contains(&refetch_range.start)
-                        && scan_range.block_range().contains(&(refetch_range.end - 1))
-                })
+                self.chain
+                    .sync_state
+                    .scan_ranges()
+                    .iter()
+                    .any(|scan_range| {
+                        scan_range.priority() == ScanPriority::Scanned
+                            && scan_range.block_range().contains(&refetch_range.start)
+                            && scan_range.block_range().contains(&(refetch_range.end - 1))
+                    })
             })
     }
 
@@ -76,10 +82,10 @@ impl LightWallet {
     where
         N: NoteInterface,
     {
-        let Some(birthday) = self.sync_state.wallet_birthday() else {
+        let Some(birthday) = self.chain.sync_state.wallet_birthday() else {
             return false;
         };
-        let scan_ranges = self.sync_state.scan_ranges();
+        let scan_ranges = self.chain.sync_state.scan_ranges();
 
         match N::SHIELDED_PROTOCOL {
             ShieldedPool::Ironwood => check_note_shards_are_scanned(
@@ -87,21 +93,21 @@ impl LightWallet {
                 anchor_height,
                 birthday,
                 scan_ranges,
-                self.sync_state.ironwood_shard_ranges(),
+                self.chain.sync_state.ironwood_shard_ranges(),
             ),
             ShieldedPool::Orchard => check_note_shards_are_scanned(
                 note_height,
                 anchor_height,
                 birthday,
                 scan_ranges,
-                self.sync_state.orchard_shard_ranges(),
+                self.chain.sync_state.orchard_shard_ranges(),
             ),
             ShieldedPool::Sapling => check_note_shards_are_scanned(
                 note_height,
                 anchor_height,
                 birthday,
                 scan_ranges,
-                self.sync_state.sapling_shard_ranges(),
+                self.chain.sync_state.sapling_shard_ranges(),
             ),
         }
     }

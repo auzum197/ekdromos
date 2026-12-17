@@ -58,7 +58,9 @@ use ekdromos_common::{
 pub use ekdromos_persistence::{WalletFile, WalletFileRef};
 
 use super::LightWallet;
+use super::chain::ChainState;
 use super::error::WalletError;
+use super::keyring::Keyring;
 use super::keys::unified::WalletUnifiedAddress;
 use super::locks::OutputLocks;
 use pepper_sync::{keys::transparent, wallet::KeyIdInterface};
@@ -76,10 +78,11 @@ impl LightWallet {
     ) -> io::Result<()> {
         WalletFileRef {
             chain_type: self.chain_type,
-            mnemonic: self.mnemonic.as_ref(),
-            birthday: self.birthday,
-            unified_key_store: &self.unified_key_store,
+            mnemonic: self.keyring.mnemonic.as_ref(),
+            birthday: self.keyring.birthday,
+            unified_key_store: &self.keyring.unified_key_store,
             unified_addresses: self
+                .keyring
                 .unified_addresses
                 .iter()
                 .map(|(address_id, unified_address)| {
@@ -96,16 +99,16 @@ impl LightWallet {
                     )
                 })
                 .collect(),
-            transparent_addresses: self.transparent_addresses.keys().copied().collect(),
-            wallet_blocks: &self.wallet_blocks,
-            wallet_transactions: &self.wallet_transactions,
-            nullifier_map: &self.nullifier_map,
-            outpoint_map: &self.outpoint_map,
-            shard_trees: &self.shard_trees,
-            sync_state: &self.sync_state,
+            transparent_addresses: self.keyring.transparent_addresses.keys().copied().collect(),
+            wallet_blocks: &self.chain.wallet_blocks,
+            wallet_transactions: &self.chain.wallet_transactions,
+            nullifier_map: &self.chain.nullifier_map,
+            outpoint_map: &self.chain.outpoint_map,
+            shard_trees: &self.chain.shard_trees,
+            sync_state: &self.chain.sync_state,
             wallet_settings: &self.wallet_settings,
             price_list: &self.price_list,
-            pq_ledger: &self.pq_ledger,
+            pq_ledger: &self.chain.pq_ledger,
         }
         .write(writer, consensus_parameters)
     }
@@ -184,20 +187,24 @@ impl LightWallet {
             current_version: Self::serialized_version(),
             read_version,
             chain_type,
-            mnemonic,
-            birthday,
-            unified_key_store,
-            unified_addresses,
-            transparent_addresses: encoded_transparent_addresses,
-            wallet_blocks,
-            wallet_transactions,
-            nullifier_map,
-            outpoint_map,
-            shard_trees,
-            sync_state,
+            keyring: Keyring {
+                mnemonic,
+                birthday,
+                unified_key_store,
+                unified_addresses,
+                transparent_addresses: encoded_transparent_addresses,
+            },
+            chain: ChainState {
+                wallet_blocks,
+                wallet_transactions,
+                nullifier_map,
+                outpoint_map,
+                shard_trees,
+                sync_state,
+                pq_ledger,
+            },
             wallet_settings,
             price_list,
-            pq_ledger,
             #[cfg(any(test, feature = "testutils"))]
             send_proposal: None,
             output_locks: OutputLocks::default(),

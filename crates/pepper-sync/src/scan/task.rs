@@ -12,12 +12,12 @@ use tokio::{
     task::JoinSet,
 };
 
+use crate::keys::KeyringAccountId;
 use chain_router::{ResponseStream, SourceError, SourceId, chain::CompactBlock};
 use futures::TryStreamExt as _;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
-use zip32::AccountId;
 
 use crate::{
     client::{self, BlockStream, FetchRequest},
@@ -78,7 +78,7 @@ pub(crate) struct Scanner<P> {
     scan_results_sender: mpsc::UnboundedSender<(ScanRange, Result<ScanResults, ScanError>)>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: P,
-    ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     events: SyncEmitter,
     last_scan_plan: Vec<ScanRange>,
 }
@@ -91,7 +91,7 @@ where
         consensus_parameters: P,
         scan_results_sender: mpsc::UnboundedSender<(ScanRange, Result<ScanResults, ScanError>)>,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-        ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+        ufvks: HashMap<KeyringAccountId, UnifiedFullViewingKey>,
         events: SyncEmitter,
     ) -> Self {
         let workers: Vec<ScanWorker<P>> = Vec::with_capacity(MAX_WORKER_POOLSIZE);
@@ -625,7 +625,7 @@ pub(crate) struct ScanWorker<P> {
     batch_sender: Option<mpsc::Sender<ScanBatch>>,
     scan_results_sender: mpsc::UnboundedSender<(ScanRange, Result<ScanResults, ScanError>)>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     events: SyncEmitter,
 }
 
@@ -638,7 +638,7 @@ where
         consensus_parameters: P,
         scan_results_sender: mpsc::UnboundedSender<(ScanRange, Result<ScanResults, ScanError>)>,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-        ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+        ufvks: HashMap<KeyringAccountId, UnifiedFullViewingKey>,
         events: SyncEmitter,
     ) -> Self {
         Self {

@@ -25,12 +25,12 @@ use zcash_protocol::{
     memo::Memo,
 };
 
+use crate::keys::KeyringAccountId;
 use ekdromos_common::memo::ParsedMemo;
 use ekdromos_common::status::ConfirmationStatus;
 use zcash_transparent::bundle::{
     Authorization as TransparentAuthorization, Bundle as TransparentBundle, TxIn,
 };
-use zip32::AccountId;
 
 use crate::{
     client::{self, FetchRequest},
@@ -91,7 +91,7 @@ impl<Proof> ShieldedOutputExt<SaplingDomain> for OutputDescription<Proof> {
 pub(crate) async fn scan_transactions(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &impl consensus::Parameters,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     scan_targets: BTreeSet<ScanTarget>,
     decrypted_note_data: DecryptedNoteData,
     wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
@@ -240,7 +240,7 @@ pub(crate) async fn scan_transactions(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_transaction(
     consensus_parameters: &impl consensus::Parameters,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     txid: TxId,
     transaction: Transaction,
     status: ConfirmationStatus,

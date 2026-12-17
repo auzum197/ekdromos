@@ -145,8 +145,7 @@ impl SyntheticWalletBuilder {
         // or mis-prove (sapling) notes whose recipient the spending key
         // does not derive.
         let unified_spending_key: UnifiedSpendingKey = wallet
-            .unified_key_store()
-            .get(&zip32::AccountId::ZERO)
+            .account_keys(zip32::AccountId::ZERO)
             .expect("a fresh mnemonic wallet carries account zero")
             .try_into()
             .expect("mnemonic wallets carry spend capability");
@@ -178,7 +177,7 @@ impl SyntheticWalletBuilder {
                 .expect("appending to the in-memory orchard tree succeeds");
             let note = IronwoodNote::new_for_test(
                 OutputId::new(txid, 0),
-                zip32::AccountId::ZERO,
+                zip32::AccountId::ZERO.into(),
                 zip32::Scope::External,
                 crypto_note,
                 Memo::Empty,
@@ -220,7 +219,7 @@ impl SyntheticWalletBuilder {
                 .expect("appending to the in-memory orchard tree succeeds");
             let note = OrchardNote::new_for_test(
                 OutputId::new(txid, 0),
-                zip32::AccountId::ZERO,
+                zip32::AccountId::ZERO.into(),
                 zip32::Scope::External,
                 crypto_note,
                 Memo::Empty,
@@ -267,7 +266,7 @@ impl SyntheticWalletBuilder {
                 .expect("appending to the in-memory sapling tree succeeds");
             let note = SaplingNote::new_for_test(
                 OutputId::new(txid, 0),
-                zip32::AccountId::ZERO,
+                zip32::AccountId::ZERO.into(),
                 zip32::Scope::External,
                 crypto_note,
                 Memo::Empty,
@@ -375,8 +374,7 @@ impl SyntheticWalletBuilder {
 /// spent.
 pub fn inject_confirmed_orchard_notes(wallet: &mut LightWallet, count: u32, value: u64, tip: u32) {
     let orchard_fvk: orchard::keys::FullViewingKey = wallet
-        .unified_key_store()
-        .get(&zip32::AccountId::ZERO)
+        .account_keys(zip32::AccountId::ZERO)
         .expect("account zero exists")
         .try_into()
         .expect("mnemonic wallets carry an orchard key");
@@ -403,7 +401,7 @@ pub fn inject_confirmed_orchard_notes(wallet: &mut LightWallet, count: u32, valu
         let nullifier = crypto_note.nullifier(&orchard_fvk);
         let note = OrchardNote::new_for_test(
             OutputId::new(txid, 0),
-            zip32::AccountId::ZERO,
+            zip32::AccountId::ZERO.into(),
             zip32::Scope::External,
             crypto_note,
             Memo::Empty,

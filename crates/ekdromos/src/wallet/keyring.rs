@@ -3,11 +3,19 @@
 use std::collections::BTreeMap;
 
 use bip0039::Mnemonic;
-use pepper_sync::keys::transparent::TransparentAddressId;
-use zcash_protocol::consensus::BlockHeight;
+use ekdromos_common::pq::{PqKeyId, PqReceiver};
+use pepper_sync::{
+    keys::{KeyringAccountId, KeyringId, transparent::TransparentAddressId},
+    wallet::KeyIdInterface as _,
+};
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
 use zip32::AccountId;
 
-use super::keys::unified::{UnifiedAddressId, UnifiedKeyStore, WalletUnifiedAddress};
+use super::{
+    LightWallet,
+    error::KeyringImportError,
+    keys::unified::{UnifiedAddressId, UnifiedKeyStore, WalletUnifiedAddress},
+};
 
 /// Keys that enter a wallet together, with their addresses.
 ///
@@ -18,7 +26,159 @@ pub(super) struct Keyring {
     pub(super) mnemonic: Option<Mnemonic>,
     /// The first block that can have a transaction of the keys.
     pub(super) birthday: BlockHeight,
+    /// Empty if the keyring has only post-quantum receivers.
     pub(super) unified_key_store: BTreeMap<AccountId, UnifiedKeyStore>,
     pub(super) unified_addresses: BTreeMap<UnifiedAddressId, WalletUnifiedAddress>,
     pub(super) transparent_addresses: BTreeMap<TransparentAddressId, String>,
+    /// The watched post-quantum receivers. The position of a receiver is its key index.
+    pub(super) pq_receivers: BTreeMap<AccountId, Vec<PqReceiver>>,
+}
+
+impl Keyring {
+    /// A keyring without addresses.
+    pub(super) fn new(
+        mnemonic: Option<Mnemonic>,
+        birthday: BlockHeight,
+        unified_key_store: BTreeMap<AccountId, UnifiedKeyStore>,
+    ) -> Self {
+        Self {
+            mnemonic,
+            birthday,
+            unified_key_store,
+            unified_addresses: BTreeMap::new(),
+            transparent_addresses: BTreeMap::new(),
+            pq_receivers: BTreeMap::new(),
+        }
+    }
+
+    /// Each watched post-quantum receiver with its key. `keyring_id` is the ID of this keyring.
+    pub(super) fn pq_receiver_entries(
+        &self,
+        keyring_id: KeyringId,
+    ) -> impl Iterator<Item = (PqKeyId, PqReceiver)> {
+        self.pq_receivers
+            .iter()
+            .flat_map(move |(account_id, receivers)| {
+                let account_id = keyring_id.account(*account_id);
+                (0..).zip(receivers).map(move |(key_index, receiver)| {
+                    let key_id = PqKeyId {
+                        account_id,
+                        key_index,
+                    };
+                    (key_id, *receiver)
+                })
+            })
+    }
+}
+
+impl LightWallet {
+    /// Adds `keyring` with the next free ID.
+    pub(super) fn add_keyring(
+        &mut self,
+        keyring: Keyring,
+    ) -> Result<KeyringId, KeyringImportError> {
+        let sapling_activation = self
+            .chain_type
+            .activation_height(NetworkUpgrade::Sapling)
+            .expect("should have some sapling activation height");
+        if keyring.birthday < sapling_activation {
+            return Err(KeyringImportError::BirthdayBelowSapling(
+                keyring.birthday,
+                sapling_activation,
+            ));
+        }
+        let keyring_id = self
+            .keyrings
+            .keys()
+            .next_back()
+            .and_then(|last| last.next())
+            .ok_or(KeyringImportError::TooManyKeyrings)?;
+        self.keyrings.insert(keyring_id, keyring);
+        self.mark_dirty();
+        Ok(keyring_id)
+    }
+
+    /// The keyring that the wallet was created with.
+    pub(super) fn first_keyring(&self) -> &Keyring {
+        &self.keyrings[&KeyringId::FIRST]
+    }
+
+    /// The first block that can have a transaction of each keyring.
+    pub fn keyring_birthdays(&self) -> impl Iterator<Item = (KeyringId, BlockHeight)> {
+        self.keyrings
+            .iter()
+            .map(|(keyring_id, keyring)| (*keyring_id, keyring.birthday))
+    }
+
+    /// Each account with its keys. A keyring with only post-quantum receivers has none.
+    pub fn accounts(&self) -> impl Iterator<Item = (KeyringAccountId, &UnifiedKeyStore)> {
+        self.keyrings.iter().flat_map(|(keyring_id, keyring)| {
+            keyring
+                .unified_key_store
+                .iter()
+                .map(|(account_id, keys)| (keyring_id.account(*account_id), keys))
+        })
+    }
+
+    /// The keys of `account_id`.
+    #[must_use]
+    pub fn account_keys(
+        &self,
+        account_id: impl Into<KeyringAccountId>,
+    ) -> Option<&UnifiedKeyStore> {
+        let account_id = account_id.into();
+        self.keyrings
+            .get(&account_id.keyring_id)?
+            .unified_key_store
+            .get(&account_id.account_id)
+    }
+
+    /// The stored unified addresses, which all have shielded receivers.
+    pub(super) fn shielded_addresses(
+        &self,
+    ) -> impl Iterator<Item = (&UnifiedAddressId, &WalletUnifiedAddress)> {
+        self.keyrings
+            .values()
+            .flat_map(|keyring| &keyring.unified_addresses)
+    }
+
+    pub(super) fn shielded_address(
+        &self,
+        address_id: UnifiedAddressId,
+    ) -> Option<&WalletUnifiedAddress> {
+        self.keyrings
+            .get(&address_id.account_id.keyring_id)?
+            .unified_addresses
+            .get(&address_id)
+    }
+
+    /// Stores an address of a keyring that the wallet has.
+    pub(super) fn insert_shielded_address(
+        &mut self,
+        address_id: UnifiedAddressId,
+        address: WalletUnifiedAddress,
+    ) {
+        if let Some(keyring) = self.keyrings.get_mut(&address_id.account_id.keyring_id) {
+            keyring.unified_addresses.insert(address_id, address);
+        }
+    }
+
+    pub(super) fn transparent_address_entries(
+        &self,
+    ) -> impl Iterator<Item = (&TransparentAddressId, &String)> {
+        self.keyrings
+            .values()
+            .flat_map(|keyring| &keyring.transparent_addresses)
+    }
+
+    /// Stores an address of a keyring that the wallet has.
+    pub(super) fn insert_transparent_address(
+        &mut self,
+        address_id: TransparentAddressId,
+        address: String,
+    ) {
+        if let Some(keyring) = self.keyrings.get_mut(&address_id.account_id().keyring_id) {
+            keyring.transparent_addresses.insert(address_id, address);
+        }
+    }
 }

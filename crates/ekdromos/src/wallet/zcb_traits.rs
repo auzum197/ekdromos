@@ -42,11 +42,11 @@ use zcash_protocol::{
 use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::bundle::{OutPoint, TxOut};
 use zcash_transparent::keys::TransparentKeyScope;
-use zip32::{AccountId, DiversifierIndex, fingerprint::SeedFingerprint};
+use zip32::{DiversifierIndex, fingerprint::SeedFingerprint};
 
 use super::{
     LightWallet,
-    error::WalletError,
+    error::{KeyError, WalletError},
     keys::unified::UnifiedKeyStore,
     locks::{LockTier, OutputLock},
     output::OutputRef,
@@ -56,7 +56,7 @@ use ekdromos_common::status::ConfirmationStatus;
 use pepper_sync::{
     error::SyncError,
     keys::{
-        KeyId,
+        KeyId, KeyringAccountId,
         transparent::{self, TransparentScope},
     },
     wallet::{
@@ -68,14 +68,14 @@ use pepper_sync::{
 };
 
 pub struct EkdromosAccount {
-    id: zip32::AccountId,
+    id: KeyringAccountId,
     ufvk: UnifiedFullViewingKey,
     birthday: BlockHeight,
     source: AccountSource,
 }
 
 impl Account for EkdromosAccount {
-    type AccountId = zip32::AccountId;
+    type AccountId = KeyringAccountId;
 
     fn id(&self) -> Self::AccountId {
         self.id
@@ -128,7 +128,7 @@ fn wallet_output_ref(output: &zcash_client_backend::wallet::OutputRef) -> Output
 
 fn external_sent_values<'a, Outgoing, Incoming>(
     transaction: &'a WalletTransaction,
-    account: zip32::AccountId,
+    account: KeyringAccountId,
 ) -> impl Iterator<Item = u64> + 'a
 where
     Outgoing: OutgoingNoteInterface + 'a,
@@ -164,16 +164,20 @@ fn ntile_maxima(sorted: &[u64], buckets: usize) -> Vec<u64> {
 impl LightWallet {
     fn account(
         &self,
-        account_id: zip32::AccountId,
+        account_id: KeyringAccountId,
         key_store: &UnifiedKeyStore,
     ) -> Result<EkdromosAccount, WalletError> {
         let ufvk = UnifiedFullViewingKey::try_from(key_store)?;
-        let source = match self.mnemonic() {
+        let keyring = self
+            .keyrings
+            .get(&account_id.keyring_id)
+            .ok_or(KeyError::NoAccountKeys)?;
+        let source = match &keyring.mnemonic {
             Some(mnemonic) => AccountSource::Derived {
                 derivation: Zip32Derivation::new(
                     SeedFingerprint::from_seed(&mnemonic.to_seed(""))
                         .expect("a BIP 39 seed is 64 bytes"),
-                    account_id,
+                    account_id.account_id,
                 ),
                 key_source: None,
             },
@@ -190,7 +194,7 @@ impl LightWallet {
         Ok(EkdromosAccount {
             id: account_id,
             ufvk,
-            birthday: self.keyring.birthday,
+            birthday: keyring.birthday,
             source,
         })
     }
@@ -202,11 +206,11 @@ impl LightWallet {
     }
 
     /// The account owning `output` and the transaction spending it, if the wallet holds it.
-    fn output_info(&self, output: &OutputRef) -> Option<(zip32::AccountId, Option<TxId>)> {
+    fn output_info(&self, output: &OutputRef) -> Option<(KeyringAccountId, Option<TxId>)> {
         fn info<Op: OutputInterface>(
             transaction: &WalletTransaction,
             output_id: OutputId,
-        ) -> Option<(zip32::AccountId, Option<TxId>)> {
+        ) -> Option<(KeyringAccountId, Option<TxId>)> {
             find_output::<Op>(transaction, output_id)
                 .map(|output| (output.key_id().account_id(), output.spending_transaction()))
         }
@@ -227,7 +231,7 @@ impl LightWallet {
         }
     }
 
-    fn output_account(&self, output: &OutputRef) -> Option<zip32::AccountId> {
+    fn output_account(&self, output: &OutputRef) -> Option<KeyringAccountId> {
         self.output_info(output).map(|(account, _)| account)
     }
 
@@ -249,7 +253,7 @@ impl LightWallet {
     /// transaction.
     fn confirmed_unspent_notes<N: NoteInterface>(
         &self,
-        account: zip32::AccountId,
+        account: KeyringAccountId,
         target_height: BlockHeight,
     ) -> Vec<&N> {
         self.chain
@@ -314,7 +318,7 @@ impl LightWallet {
     /// behind the preferred tier.
     fn lock_exclusions<N: NoteInterface>(
         &self,
-        account: zip32::AccountId,
+        account: KeyringAccountId,
         target_height: BlockHeight,
         lock_filter: LockFilter<'_>,
     ) -> (Vec<OutputId>, Vec<OutputId>) {
@@ -336,7 +340,7 @@ impl LightWallet {
 
     fn unspent_received_notes<N, Z>(
         &self,
-        account: zip32::AccountId,
+        account: KeyringAccountId,
         target_height: BlockHeight,
         exclude: &[OutputRef],
         lock_filter: LockFilter<'_>,
@@ -362,7 +366,7 @@ impl LightWallet {
 
     fn pool_meta<N: NoteInterface>(
         &self,
-        account: zip32::AccountId,
+        account: KeyringAccountId,
         min_value: Zatoshis,
         target_height: BlockHeight,
         exclude: &[OutputRef],
@@ -391,7 +395,7 @@ impl LightWallet {
     /// against the wallet's history.
     fn note_filter_min_value(
         &self,
-        account: zip32::AccountId,
+        account: KeyringAccountId,
         filter: &NoteFilter,
         target_height: BlockHeight,
     ) -> Result<Option<Zatoshis>, WalletError> {
@@ -480,20 +484,18 @@ impl LightWallet {
 
 impl WalletRead for LightWallet {
     type Error = WalletError;
-    type AccountId = zip32::AccountId;
+    type AccountId = KeyringAccountId;
     type Account = EkdromosAccount;
 
     fn get_account_ids(&self) -> Result<Vec<Self::AccountId>, Self::Error> {
-        Ok(self.keyring.unified_key_store.keys().copied().collect())
+        Ok(self.accounts().map(|(account_id, _)| account_id).collect())
     }
 
     fn get_account(
         &self,
         account_id: Self::AccountId,
     ) -> Result<Option<Self::Account>, Self::Error> {
-        self.keyring
-            .unified_key_store
-            .get(&account_id)
+        self.account_keys(account_id)
             .map(|key_store| self.account(account_id, key_store))
             .transpose()
     }
@@ -524,9 +526,7 @@ impl WalletRead for LightWallet {
         &self,
         ufvk: &UnifiedFullViewingKey,
     ) -> Result<Option<Self::Account>, Self::Error> {
-        self.keyring
-            .unified_key_store
-            .iter()
+        self.accounts()
             .find(|(_, unified_key)| {
                 UnifiedFullViewingKey::try_from(*unified_key).is_ok_and(|account_ufvk| {
                     matches!(
@@ -538,15 +538,13 @@ impl WalletRead for LightWallet {
                     )
                 })
             })
-            .map(|(account_id, key_store)| self.account(*account_id, key_store))
+            .map(|(account_id, key_store)| self.account(account_id, key_store))
             .transpose()
     }
 
     fn list_addresses(&self, account: Self::AccountId) -> Result<Vec<AddressInfo>, Self::Error> {
         let unified = self
-            .keyring
-            .unified_addresses
-            .iter()
+            .shielded_addresses()
             .filter(|(address_id, _)| address_id.account_id == account)
             .filter_map(|(address_id, address)| {
                 AddressInfo::from_parts(
@@ -558,9 +556,7 @@ impl WalletRead for LightWallet {
                 )
             });
         let transparent = self
-            .keyring
-            .transparent_addresses
-            .iter()
+            .transparent_address_entries()
             .filter(|(address_id, _)| address_id.account_id() == account)
             .map(|(address_id, encoded_address)| {
                 Ok(AddressInfo::from_parts(
@@ -715,9 +711,7 @@ impl WalletRead for LightWallet {
         _include_change: bool,
         _include_standalone_receivers: bool,
     ) -> Result<HashMap<TransparentAddress, TransparentAddressMetadata>, Self::Error> {
-        self.keyring
-            .transparent_addresses
-            .iter()
+        self.transparent_address_entries()
             .filter(|(address_id, _)| {
                 address_id.account_id() == account && address_id.scope() != TransparentScope::Refund
             })
@@ -741,9 +735,7 @@ impl WalletRead for LightWallet {
         _exposure_depth: u32,
         _exclude_used: bool,
     ) -> Result<HashMap<TransparentAddress, TransparentAddressMetadata>, Self::Error> {
-        self.keyring
-            .transparent_addresses
-            .iter()
+        self.transparent_address_entries()
             .filter(|(address_id, _)| {
                 address_id.account_id() == account && address_id.scope() == TransparentScope::Refund
             })
@@ -820,7 +812,7 @@ impl WalletRead for LightWallet {
 
 impl OutputLockStore for LightWallet {
     type Error = WalletError;
-    type AccountId = zip32::AccountId;
+    type AccountId = KeyringAccountId;
 
     fn lock_outputs(
         &mut self,
@@ -864,7 +856,7 @@ impl OutputLockStore for LightWallet {
         Ok(self.output_locks.release(&wallet_output_ref(output), owner))
     }
 
-    fn clear_locked_outputs(&mut self, account: zip32::AccountId) -> Result<usize, WalletError> {
+    fn clear_locked_outputs(&mut self, account: KeyringAccountId) -> Result<usize, WalletError> {
         let owned = self
             .output_locks
             .iter()
@@ -879,7 +871,7 @@ impl OutputLockStore for LightWallet {
 
     fn get_locked_outputs(
         &self,
-        account: zip32::AccountId,
+        account: KeyringAccountId,
     ) -> Result<Vec<zcash_client_backend::wallet::OutputRef>, WalletError> {
         let chain_tip = self.chain.sync_state.last_known_chain_height();
 
@@ -904,7 +896,7 @@ impl WalletWrite for LightWallet {
         _seed: &SecretVec<u8>,
         _birthday: &AccountBirthday,
         _key_source: Option<&str>,
-    ) -> Result<(zip32::AccountId, zcash_keys::keys::UnifiedSpendingKey), WalletError> {
+    ) -> Result<(KeyringAccountId, zcash_keys::keys::UnifiedSpendingKey), WalletError> {
         unimplemented!()
     }
 
@@ -930,13 +922,13 @@ impl WalletWrite for LightWallet {
         unimplemented!()
     }
 
-    fn delete_account(&mut self, _account: zip32::AccountId) -> Result<(), WalletError> {
+    fn delete_account(&mut self, _account: KeyringAccountId) -> Result<(), WalletError> {
         unimplemented!()
     }
 
     fn get_next_available_address(
         &mut self,
-        _account: zip32::AccountId,
+        _account: KeyringAccountId,
         _request: zcash_keys::keys::UnifiedAddressRequest,
     ) -> Result<Option<(UnifiedAddress, zip32::DiversifierIndex)>, WalletError> {
         unimplemented!()
@@ -944,7 +936,7 @@ impl WalletWrite for LightWallet {
 
     fn get_address_for_index(
         &mut self,
-        _account: zip32::AccountId,
+        _account: KeyringAccountId,
         _diversifier_index: zip32::DiversifierIndex,
         _request: zcash_keys::keys::UnifiedAddressRequest,
     ) -> Result<Option<UnifiedAddress>, WalletError> {
@@ -958,7 +950,7 @@ impl WalletWrite for LightWallet {
     fn put_blocks(
         &mut self,
         _from_state: &zcash_client_backend::data_api::chain::ChainState,
-        _blocks: Vec<zcash_client_backend::data_api::ScannedBlock<zip32::AccountId>>,
+        _blocks: Vec<zcash_client_backend::data_api::ScannedBlock<KeyringAccountId>>,
     ) -> Result<(), WalletError> {
         unimplemented!()
     }
@@ -973,14 +965,14 @@ impl WalletWrite for LightWallet {
 
     fn put_received_transparent_utxo(
         &mut self,
-        _output: &WalletTransparentOutput<AccountId>,
+        _output: &WalletTransparentOutput<KeyringAccountId>,
     ) -> Result<Self::UtxoRef, WalletError> {
         unimplemented!()
     }
 
     fn store_decrypted_tx(
         &mut self,
-        received_tx: DecryptedTransaction<Transaction, zip32::AccountId>,
+        received_tx: DecryptedTransaction<Transaction, KeyringAccountId>,
     ) -> Result<(), WalletError> {
         let txid = received_tx.tx().txid();
         if self.chain.wallet_transactions.contains_key(&txid) {
@@ -1036,7 +1028,7 @@ impl WalletWrite for LightWallet {
 
     fn store_transactions_to_be_sent(
         &mut self,
-        transactions: &[zcash_client_backend::data_api::SentTransaction<zip32::AccountId>],
+        transactions: &[zcash_client_backend::data_api::SentTransaction<KeyringAccountId>],
     ) -> Result<(), WalletError> {
         let chain_type = self.chain_type;
 
@@ -1088,7 +1080,7 @@ impl WalletWrite for LightWallet {
 
     fn reserve_next_n_ephemeral_addresses(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: KeyringAccountId,
         n: usize,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, WalletError> {
         Ok(self
@@ -1131,8 +1123,8 @@ impl WalletWrite for LightWallet {
     fn rewind_to_chain_state(
         &mut self,
         _chain_state: ChainState,
-        _reset_account_birthdays: std::collections::HashSet<zip32::AccountId>,
-    ) -> Result<(), zcash_client_backend::data_api::error::RewindError<zip32::AccountId, WalletError>>
+        _reset_account_birthdays: std::collections::HashSet<KeyringAccountId>,
+    ) -> Result<(), zcash_client_backend::data_api::error::RewindError<KeyringAccountId, WalletError>>
     {
         unimplemented!()
     }
@@ -1286,7 +1278,7 @@ impl WalletCommitmentTrees for LightWallet {
 
 impl InputSource for LightWallet {
     type Error = WalletError;
-    type AccountId = zip32::AccountId;
+    type AccountId = KeyringAccountId;
     type NoteRef = OutputRef;
 
     fn get_spendable_note(

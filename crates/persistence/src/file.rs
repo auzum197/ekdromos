@@ -15,16 +15,16 @@ use zcash_encoding::Vector;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade, Parameters};
 
-use ekdromos_common::pq::PqLedger;
+use ekdromos_common::pq::{PqKeyId, PqLedger, PqReceivers, read_receivers, write_receivers};
 use ekdromos_common::price::PriceList;
 use ekdromos_common::sync::SyncState;
 use ekdromos_common::{
     chain::ChainType,
     keys::{
-        ReceiverSelection, Revision, TransparentAddressId, UnifiedAddressId, UnifiedAddressSpec,
-        UnifiedKeyStore,
+        KeyringAccountId, KeyringId, ReceiverSelection, Revision, TransparentAddressId,
+        UnifiedAddressId, UnifiedAddressSpec, UnifiedKeyStore,
     },
-    serialization::ReadableWriteable,
+    serialization::{ReadableWriteable, invalid_data},
     wallet::{
         KeyIdInterface, NullifierMap, OutputId, ScanTarget, ShardTrees, WalletBlock,
         WalletTransaction,
@@ -52,6 +52,15 @@ pub enum WalletFileError {
     Decode(#[from] io::Error),
 }
 
+/// The keys of a keyring that was imported into a wallet.
+#[derive(Debug)]
+pub struct ImportedKeyring {
+    /// First block that can hold activity of the keyring.
+    pub birthday: BlockHeight,
+    /// Keys per account. Empty if the keyring has only post-quantum receivers.
+    pub unified_key_store: BTreeMap<AccountId, UnifiedKeyStore>,
+}
+
 /// Decoded contents of a wallet file. Every field is public so a wallet can be assembled
 /// from it without this crate knowing anything about the wallet type.
 pub struct WalletFile {
@@ -59,11 +68,11 @@ pub struct WalletFile {
     pub read_version: u64,
     /// Network the wallet belongs to.
     pub chain_type: ChainType,
-    /// Seed phrase, absent for wallets built from keys.
+    /// Seed phrase of the first keyring, absent for wallets built from keys.
     pub mnemonic: Option<Mnemonic>,
-    /// First block that can hold wallet activity.
+    /// First block that can hold activity of the first keyring.
     pub birthday: BlockHeight,
-    /// Keys per account.
+    /// Keys per account of the first keyring.
     pub unified_key_store: BTreeMap<AccountId, UnifiedKeyStore>,
     /// Receivers and revision per unified address, from which the address is re-derived.
     pub unified_addresses: BTreeMap<UnifiedAddressId, UnifiedAddressSpec>,
@@ -85,8 +94,12 @@ pub struct WalletFile {
     pub wallet_settings: WalletSettings,
     /// Cached ZEC prices.
     pub price_list: PriceList,
-    /// Post-quantum transparent receivers and coins.
+    /// Post-quantum transparent coins.
     pub pq_ledger: PqLedger,
+    /// Watched post-quantum receivers per account.
+    pub pq_receivers: PqReceivers,
+    /// The keyrings after the first.
+    pub imported_keyrings: BTreeMap<KeyringId, ImportedKeyring>,
 }
 
 /// Borrowed view of what goes into a wallet file, so a wallet can be written without
@@ -94,11 +107,11 @@ pub struct WalletFile {
 pub struct WalletFileRef<'a> {
     /// Network the wallet belongs to.
     pub chain_type: ChainType,
-    /// Seed phrase, absent for wallets built from keys.
+    /// Seed phrase of the first keyring, absent for wallets built from keys.
     pub mnemonic: Option<&'a Mnemonic>,
-    /// First block that can hold wallet activity.
+    /// First block that can hold activity of the first keyring.
     pub birthday: BlockHeight,
-    /// Keys per account.
+    /// Keys per account of the first keyring.
     pub unified_key_store: &'a BTreeMap<AccountId, UnifiedKeyStore>,
     /// Receivers and revision per unified address.
     pub unified_addresses: BTreeMap<UnifiedAddressId, UnifiedAddressSpec>,
@@ -120,8 +133,13 @@ pub struct WalletFileRef<'a> {
     pub wallet_settings: &'a WalletSettings,
     /// Cached ZEC prices.
     pub price_list: &'a PriceList,
-    /// Post-quantum transparent receivers and coins.
+    /// Post-quantum transparent coins.
     pub pq_ledger: &'a PqLedger,
+    /// Watched post-quantum receivers per account.
+    pub pq_receivers: PqReceivers,
+    /// The birthday and the keys of the keyrings after the first.
+    pub imported_keyrings:
+        BTreeMap<KeyringId, (BlockHeight, &'a BTreeMap<AccountId, UnifiedKeyStore>)>,
 }
 
 impl<'a> From<&'a WalletFile> for WalletFileRef<'a> {
@@ -142,14 +160,21 @@ impl<'a> From<&'a WalletFile> for WalletFileRef<'a> {
             wallet_settings: &file.wallet_settings,
             price_list: &file.price_list,
             pq_ledger: &file.pq_ledger,
+            pq_receivers: file.pq_receivers.clone(),
+            imported_keyrings: file
+                .imported_keyrings
+                .iter()
+                .map(|(id, keyring)| (*id, (keyring.birthday, &keyring.unified_key_store)))
+                .collect(),
         }
     }
 }
 
 impl WalletFile {
     /// The layout that is written. Version 42 appends the post-quantum ledger. Version 43 adds the
-    /// revision of each unified address.
-    pub const VERSION: u64 = 43;
+    /// revision of each unified address. Version 44 appends the imported keyrings and can have
+    /// their IDs in each account ID.
+    pub const VERSION: u64 = 44;
 
     /// The oldest layout accepted. The first pendrake-watch release wrote version 41, and no
     /// older layout was ever released, so nothing before it is readable.
@@ -254,26 +279,10 @@ impl WalletFile {
                     .map_err(|e| Error::new(ErrorKind::InvalidData, e.to_string()))?,
             )
         };
-        let birthday = BlockHeight::from_u32(reader.read_u32::<LittleEndian>()?);
+        let birthday = read_birthday(&mut reader, chain_type)?;
         let sapling_activation = chain_type.activation_height(NetworkUpgrade::Sapling);
-        if let Some(activation) = sapling_activation
-            && birthday < activation
-        {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                format!("birthday {birthday} is below sapling activation at {activation}"),
-            ));
-        }
 
-        let unified_key_store = collect_unique(
-            Vector::read(&mut reader, |r| {
-                let account_id = AccountId::try_from(r.read_u32::<LittleEndian>()?)
-                    .map_err(|e| Error::new(ErrorKind::InvalidData, e.to_string()))?;
-                Ok((account_id, UnifiedKeyStore::read(r, chain_type)?))
-            })?,
-            BTreeMap::len,
-            "account",
-        )?;
+        let unified_key_store = read_key_stores(&mut reader, chain_type)?;
 
         let unified_addresses = collect_unique(
             Vector::read(&mut reader, |r| {
@@ -297,22 +306,6 @@ impl WalletFile {
             BTreeSet::len,
             "transparent address id",
         )?;
-        if let Some(account_id) = unified_addresses
-            .keys()
-            .map(|address_id| address_id.account_id)
-            .chain(
-                transparent_addresses
-                    .iter()
-                    .map(|address_id| address_id.account_id()),
-            )
-            .find(|account_id| !unified_key_store.contains_key(account_id))
-        {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                format!("address derived for account {account_id:?}, which has no keys"),
-            ));
-        }
-
         let wallet_blocks = collect_unique(
             Vector::read(&mut reader, |r| {
                 WalletBlock::read(r, ()).map(|block| (block.block_height(), block))
@@ -358,11 +351,81 @@ impl WalletFile {
         }
         let wallet_settings = WalletSettings::read(&mut reader)?;
         let price_list = PriceList::read(&mut reader, ())?;
-        let pq_ledger = if version >= 42 {
-            PqLedger::read(&mut reader, ())?
-        } else {
-            PqLedger::default()
+        let (pq_receivers, pq_ledger) = match version {
+            44.. => {
+                let ledger = PqLedger::read(&mut reader, ())?;
+                (read_receivers(&mut reader)?, ledger)
+            }
+            42..=43 => PqLedger::read_with_receivers(&mut reader)?,
+            _ => Default::default(),
         };
+        let imported_keyrings = if version >= 44 {
+            collect_unique(
+                Vector::read(&mut reader, |r| {
+                    let keyring_id = KeyringId::from(r.read_u32::<LittleEndian>()?);
+                    if keyring_id == KeyringId::FIRST {
+                        return Err(invalid_data("the first keyring is also an imported one"));
+                    }
+                    let keyring = ImportedKeyring {
+                        birthday: read_birthday(&mut *r, chain_type)?,
+                        unified_key_store: read_key_stores(r, chain_type)?,
+                    };
+                    Ok((keyring_id, keyring))
+                })?,
+                BTreeMap::len,
+                "keyring",
+            )?
+        } else {
+            BTreeMap::new()
+        };
+
+        let has_keys = |account_id: &KeyringAccountId| {
+            let key_stores = if account_id.keyring_id == KeyringId::FIRST {
+                Some(&unified_key_store)
+            } else {
+                imported_keyrings
+                    .get(&account_id.keyring_id)
+                    .map(|keyring| &keyring.unified_key_store)
+            };
+            key_stores.is_some_and(|key_stores| key_stores.contains_key(&account_id.account_id))
+        };
+        if let Some(account_id) = unified_addresses
+            .keys()
+            .map(|address_id: &UnifiedAddressId| address_id.account_id)
+            .chain(
+                transparent_addresses
+                    .iter()
+                    .map(|address_id: &TransparentAddressId| address_id.account_id()),
+            )
+            .find(|account_id| !has_keys(account_id))
+        {
+            return Err(invalid_data(format!(
+                "address derived for account {account_id}, which has no keys"
+            )));
+        }
+        let has_keyring = |keyring_id| {
+            keyring_id == KeyringId::FIRST || imported_keyrings.contains_key(&keyring_id)
+        };
+        if let Some(account_id) = pq_receivers
+            .keys()
+            .find(|account_id| !has_keyring(account_id.keyring_id))
+        {
+            return Err(invalid_data(format!(
+                "post-quantum receivers of account {account_id}, which has no keyring"
+            )));
+        }
+        let is_watched = |key_id: &PqKeyId| {
+            pq_receivers
+                .get(&key_id.account_id)
+                .is_some_and(|watched| (key_id.key_index as usize) < watched.len())
+        };
+        if !pq_ledger
+            .coins()
+            .values()
+            .all(|coin| is_watched(&coin.key_id))
+        {
+            return Err(invalid_data("post-quantum coin of an unknown receiver"));
+        }
 
         Ok(Self {
             read_version: version,
@@ -381,8 +444,52 @@ impl WalletFile {
             wallet_settings,
             price_list,
             pq_ledger,
+            pq_receivers,
+            imported_keyrings,
         })
     }
+}
+
+fn read_birthday<R: Read>(mut reader: R, chain_type: ChainType) -> io::Result<BlockHeight> {
+    let birthday = BlockHeight::from_u32(reader.read_u32::<LittleEndian>()?);
+    if let Some(activation) = chain_type.activation_height(NetworkUpgrade::Sapling)
+        && birthday < activation
+    {
+        return Err(invalid_data(format!(
+            "birthday {birthday} is below sapling activation at {activation}"
+        )));
+    }
+    Ok(birthday)
+}
+
+fn read_key_stores<R: Read>(
+    mut reader: R,
+    chain_type: ChainType,
+) -> io::Result<BTreeMap<AccountId, UnifiedKeyStore>> {
+    collect_unique(
+        Vector::read(&mut reader, |r| {
+            let account_id =
+                AccountId::try_from(r.read_u32::<LittleEndian>()?).map_err(invalid_data)?;
+            Ok((account_id, UnifiedKeyStore::read(r, chain_type)?))
+        })?,
+        BTreeMap::len,
+        "account",
+    )
+}
+
+fn write_key_stores<W: Write>(
+    mut writer: W,
+    key_stores: &BTreeMap<AccountId, UnifiedKeyStore>,
+    chain_type: ChainType,
+) -> io::Result<()> {
+    Vector::write(
+        &mut writer,
+        &key_stores.iter().collect::<Vec<_>>(),
+        |w, (account_id, unified_key)| {
+            w.write_u32::<LittleEndian>(u32::from(**account_id))?;
+            unified_key.write(w, chain_type)
+        },
+    )
 }
 
 /// Collects decoded entries into a map or set, rejecting repeats. The writer iterates a map or set,
@@ -419,14 +526,7 @@ impl WalletFileRef<'_> {
         };
         Vector::write(&mut writer, &seed_bytes, |w, byte| w.write_u8(*byte))?;
         writer.write_u32::<LittleEndian>(self.birthday.into())?;
-        Vector::write(
-            &mut writer,
-            &self.unified_key_store.iter().collect::<Vec<_>>(),
-            |w, (account_id, unified_key)| {
-                w.write_u32::<LittleEndian>(u32::from(**account_id))?;
-                unified_key.write(w, self.chain_type)
-            },
-        )?;
+        write_key_stores(&mut writer, self.unified_key_store, self.chain_type)?;
         // TODO: also store receiver selections in encoded memos.
         Vector::write(
             &mut writer,
@@ -464,7 +564,17 @@ impl WalletFileRef<'_> {
         self.sync_state.write(&mut writer, ())?;
         self.wallet_settings.write(&mut writer)?;
         self.price_list.write(&mut writer, ())?;
-        self.pq_ledger.write(&mut writer, ())
+        self.pq_ledger.write(&mut writer, ())?;
+        write_receivers(&mut writer, &self.pq_receivers)?;
+        Vector::write(
+            &mut writer,
+            &self.imported_keyrings.iter().collect::<Vec<_>>(),
+            |w, (keyring_id, (birthday, key_stores))| {
+                w.write_u32::<LittleEndian>((**keyring_id).into())?;
+                w.write_u32::<LittleEndian>((*birthday).into())?;
+                write_key_stores(w, key_stores, self.chain_type)
+            },
+        )
     }
 }
 
@@ -473,11 +583,11 @@ mod tests {
     use std::num::NonZeroU32;
 
     use ekdromos_common::chain::{LocalNetwork, REGTEST_NETWORK};
-    use ekdromos_common::{keys::TransparentScope, status::ConfirmationStatus};
+    use ekdromos_common::{keys::TransparentScope, pq::PqReceiver, status::ConfirmationStatus};
     use zcash_keys::keys::UnifiedSpendingKey;
     use zcash_primitives::transaction::{TransactionData, TxVersion};
-    use zcash_protocol::consensus::BranchId;
-    use zcash_transparent::keys::NonHardenedChildIndex;
+    use zcash_protocol::{consensus::BranchId, value::Zatoshis};
+    use zcash_transparent::{keys::NonHardenedChildIndex, pq::ParameterSet};
 
     use crate::encryption::{Argon2Params, EncryptionConfig};
 
@@ -508,7 +618,7 @@ mod tests {
         let mut unified_addresses = BTreeMap::new();
         unified_addresses.insert(
             UnifiedAddressId {
-                account_id: AccountId::ZERO,
+                account_id: AccountId::ZERO.into(),
                 address_index: 0,
             },
             UnifiedAddressSpec {
@@ -517,7 +627,7 @@ mod tests {
             },
         );
         let transparent_addresses = BTreeSet::from([TransparentAddressId::new(
-            AccountId::ZERO,
+            AccountId::ZERO.into(),
             TransparentScope::External,
             NonHardenedChildIndex::ZERO,
         )]);
@@ -538,6 +648,8 @@ mod tests {
             wallet_settings: WalletSettings::default(),
             price_list: PriceList::new(),
             pq_ledger: PqLedger::default(),
+            pq_receivers: BTreeMap::new(),
+            imported_keyrings: BTreeMap::new(),
         }
     }
 
@@ -622,7 +734,7 @@ mod tests {
     #[test]
     fn older_and_newer_layouts_are_rejected_by_both_readers() {
         let written = bytes(&fresh(ChainType::Mainnet));
-        for version in [40u64, 44] {
+        for version in [40, WalletFile::VERSION + 1] {
             let mut patched = written.clone();
             patched[..8].copy_from_slice(&version.to_le_bytes());
             for read in [
@@ -815,6 +927,87 @@ mod tests {
         }
     }
 
+    /// The bytes after the price list of a wallet with only the first keyring: the version of the
+    /// post-quantum ledger and four empty vectors.
+    const EMPTY_LAYOUT_44_LEN: usize = 5;
+
+    /// A wallet with a viewing key and a post-quantum receiver that were imported later. Both use
+    /// account zero, like the first keyring.
+    fn with_imported_keyrings() -> WalletFile {
+        let mut file = fresh(ChainType::Mainnet);
+        let viewing = KeyringId::FIRST.next().unwrap();
+        let post_quantum = viewing.next().unwrap();
+        let usk =
+            UnifiedSpendingKey::from_seed(&ChainType::Mainnet, &[9; 32], AccountId::ZERO).unwrap();
+        let keys = UnifiedKeyStore::View(Box::new(usk.to_unified_full_viewing_key()));
+        let birthday = BlockHeight::from_u32(2_100_000);
+        for (id, unified_key_store) in [
+            (viewing, BTreeMap::from([(AccountId::ZERO, keys)])),
+            (post_quantum, BTreeMap::new()),
+        ] {
+            let keyring = ImportedKeyring {
+                birthday,
+                unified_key_store,
+            };
+            file.imported_keyrings.insert(id, keyring);
+        }
+        file.transparent_addresses.insert(TransparentAddressId::new(
+            viewing.first_account(),
+            TransparentScope::External,
+            NonHardenedChildIndex::ZERO,
+        ));
+        let receiver = PqReceiver {
+            parameters: ParameterSet::Bonsai,
+            commitment: [3; 32],
+        };
+        let account_id = post_quantum.first_account();
+        file.pq_receivers.insert(account_id, vec![receiver]);
+        let key_id = PqKeyId {
+            account_id,
+            key_index: 0,
+        };
+        let output_id = OutputId::new(TxId::from_bytes([1; 32]), 0);
+        let value = Zatoshis::const_from_u64(5);
+        file.pq_ledger.add_coin(output_id, key_id, value, birthday);
+        file
+    }
+
+    #[test]
+    fn imported_keyrings_are_read_back() {
+        let file = with_imported_keyrings();
+        let written = bytes(&file);
+        let read_back = WalletFile::read_any(written.as_slice()).unwrap();
+        assert_eq!(bytes(&read_back), written);
+        assert_eq!(read_back.pq_receivers, file.pq_receivers);
+        assert_eq!(read_back.pq_ledger, file.pq_ledger);
+        assert_eq!(read_back.transparent_addresses, file.transparent_addresses);
+        let keyrings = |file: &WalletFile| -> Vec<_> {
+            let keyrings = file.imported_keyrings.iter();
+            keyrings
+                .map(|(id, keyring)| (*id, keyring.birthday, keyring.unified_key_store.len()))
+                .collect()
+        };
+        assert_eq!(keyrings(&read_back), keyrings(&file));
+    }
+
+    #[test]
+    fn data_of_an_unknown_keyring_is_rejected() {
+        let removed: [fn(&mut WalletFile); 3] = [
+            |file| {
+                file.imported_keyrings.pop_first();
+            },
+            |file| {
+                file.imported_keyrings.pop_last();
+            },
+            |file| file.pq_receivers.clear(),
+        ];
+        for remove in removed {
+            let mut file = with_imported_keyrings();
+            remove(&mut file);
+            assert!(WalletFile::read_any(bytes(&file).as_slice()).is_err());
+        }
+    }
+
     /// Replaces the vector whose count byte sits at `offset` and whose entries take `old_len`
     /// bytes with one holding `entries`.
     fn splice_vector(written: &[u8], offset: usize, old_len: usize, entries: &[&[u8]]) -> Vec<u8> {
@@ -889,9 +1082,10 @@ mod tests {
         let offset = layout(&file).unified;
         let entry = written[offset + 1..offset + UNIFIED_ADDRESS_LEN].to_vec();
         written = splice_vector(&written, offset, UNIFIED_ADDRESS_LEN, &[&entry]);
-        let mut empty_ledger = Vec::new();
-        PqLedger::default().write(&mut empty_ledger, ()).unwrap();
-        let before_ledger = written.len() - empty_ledger.len();
+        let before_ledger = written.len() - EMPTY_LAYOUT_44_LEN;
+        written.truncate(before_ledger);
+        // version 0 of the ledger without receivers, coins and a scanned block
+        written.extend([0; 4]);
 
         for (version, len) in [(41u64, before_ledger), (42, written.len())] {
             written[..8].copy_from_slice(&version.to_le_bytes());
@@ -944,7 +1138,7 @@ mod tests {
         let mut file = fresh(ChainType::Mainnet);
         file.unified_addresses.insert(
             UnifiedAddressId {
-                account_id: AccountId::try_from(1).unwrap(),
+                account_id: AccountId::try_from(1).unwrap().into(),
                 address_index: 0,
             },
             UnifiedAddressSpec {
@@ -997,7 +1191,7 @@ mod tests {
         for index in 1..4 {
             file.unified_addresses.insert(
                 UnifiedAddressId {
-                    account_id: AccountId::ZERO,
+                    account_id: AccountId::ZERO.into(),
                     address_index: index,
                 },
                 UnifiedAddressSpec {
@@ -1013,7 +1207,7 @@ mod tests {
                 },
             );
             file.transparent_addresses.insert(TransparentAddressId::new(
-                AccountId::ZERO,
+                AccountId::ZERO.into(),
                 TransparentScope::Internal,
                 NonHardenedChildIndex::from_index(index).unwrap(),
             ));

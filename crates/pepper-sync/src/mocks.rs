@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 #![allow(unused_variables)]
 
+use crate::keys::KeyringAccountId;
 use crate::pq::PqLedger;
 use crate::wallet::{
     NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, WalletBlock, WalletTransaction,
@@ -161,10 +162,14 @@ impl SyncWallet for MockWallet {
         Ok(())
     }
 
+    fn get_watched_pq_receivers(&self) -> Result<Vec<crate::pq::WatchedReceivers>, Self::Error> {
+        Ok(vec![])
+    }
+
     fn get_unified_full_viewing_keys(
         &self,
     ) -> Result<
-        std::collections::HashMap<zip32::AccountId, zcash_keys::keys::UnifiedFullViewingKey>,
+        std::collections::HashMap<KeyringAccountId, zcash_keys::keys::UnifiedFullViewingKey>,
         Self::Error,
     > {
         todo!()
@@ -172,7 +177,7 @@ impl SyncWallet for MockWallet {
 
     fn add_orchard_address(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: KeyringAccountId,
         address: orchard::Address,
         diversifier_index: zip32::DiversifierIndex,
     ) -> Result<(), Self::Error> {
@@ -181,7 +186,7 @@ impl SyncWallet for MockWallet {
 
     fn add_sapling_address(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: KeyringAccountId,
         address: sapling_crypto::PaymentAddress,
         diversifier_index: zip32::DiversifierIndex,
     ) -> Result<(), Self::Error> {
@@ -191,18 +196,17 @@ impl SyncWallet for MockWallet {
     fn get_transparent_addresses(
         &self,
     ) -> Result<
-        &std::collections::BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
+        std::collections::BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
         Self::Error,
     > {
         todo!()
     }
 
-    fn get_transparent_addresses_mut(
+    fn add_transparent_address(
         &mut self,
-    ) -> Result<
-        &mut std::collections::BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
-        Self::Error,
-    > {
+        address_id: crate::keys::transparent::TransparentAddressId,
+        address: String,
+    ) -> Result<(), Self::Error> {
         todo!()
     }
 

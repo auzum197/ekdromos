@@ -11,7 +11,7 @@ use zcash_protocol::consensus::{BlockHeight, Parameters};
 
 use ekdromos_common::{pq::PqLedger, price::PriceList};
 use pepper_sync::{
-    keys::transparent::TransparentAddressId,
+    keys::{KeyringId, transparent::TransparentAddressId},
     wallet::{NullifierMap, ShardTrees, SyncState, WalletTransaction},
 };
 
@@ -64,7 +64,7 @@ fn first_addresses(
     if let Some(receivers) = unified_key.default_receivers() {
         unified_addresses.insert(
             UnifiedAddressId {
-                account_id: zip32::AccountId::ZERO,
+                account_id: zip32::AccountId::ZERO.into(),
                 address_index: 0,
             },
             UnifiedAddressSpec {
@@ -74,7 +74,7 @@ fn first_addresses(
         );
     }
     let transparent_addresses = BTreeSet::from([TransparentAddressId::new(
-        zip32::AccountId::ZERO,
+        zip32::AccountId::ZERO.into(),
         TransparentScope::External,
         NonHardenedChildIndex::ZERO,
     )]);
@@ -136,7 +136,8 @@ pub struct LightWallet {
     read_version: u64,
     /// Blockchain network type
     chain_type: ChainType,
-    keyring: Keyring,
+    /// It always has [`KeyringId::FIRST`]. Only that one can have a mnemonic.
+    keyrings: BTreeMap<KeyringId, Keyring>,
     pub(crate) chain: ChainState,
     pub wallet_settings: WalletSettings,
     /// The current and historical daily price of zec.
@@ -226,6 +227,8 @@ impl LightWallet {
             wallet_settings,
             price_list: PriceList::new(),
             pq_ledger: PqLedger::default(),
+            pq_receivers: BTreeMap::new(),
+            imported_keyrings: BTreeMap::new(),
         })?;
         wallet.mark_dirty();
         wallet.encryption = encryption;
@@ -244,20 +247,15 @@ impl LightWallet {
         self.read_version
     }
 
+    /// The birthday of the keyring that the wallet was created with.
     #[must_use]
     pub fn birthday(&self) -> BlockHeight {
-        self.keyring.birthday
+        self.first_keyring().birthday
     }
 
     #[must_use]
     pub fn chain_type(&self) -> ChainType {
         self.chain_type
-    }
-
-    /// The keys of each account.
-    #[must_use]
-    pub fn unified_key_store(&self) -> &BTreeMap<zip32::AccountId, UnifiedKeyStore> {
-        &self.keyring.unified_key_store
     }
 
     #[must_use]
@@ -280,7 +278,7 @@ impl LightWallet {
     /// Returns the wallet's mnemonic for internal operations.
     #[must_use]
     pub(crate) fn mnemonic(&self) -> Option<&Mnemonic> {
-        self.keyring.mnemonic.as_ref()
+        self.first_keyring().mnemonic.as_ref()
     }
 
     #[must_use]
@@ -296,44 +294,45 @@ impl LightWallet {
     /// [`keys::unified::DEFAULT_ADDRESS_REVISION`].
     #[must_use]
     pub fn unified_addresses(&self) -> BTreeMap<WalletUnifiedAddressId, WalletUnifiedAddress> {
-        self.keyring
-            .unified_addresses
-            .iter()
+        self.shielded_addresses()
             .map(|(address_id, address)| ((*address_id).into(), address.clone()))
             .chain(self.pq_addresses())
             .collect()
     }
 
     #[must_use]
-    pub fn transparent_addresses(&self) -> &BTreeMap<TransparentAddressId, String> {
-        &self.keyring.transparent_addresses
+    pub fn transparent_addresses(&self) -> BTreeMap<TransparentAddressId, String> {
+        self.transparent_address_entries()
+            .map(|(address_id, address)| (*address_id, address.clone()))
+            .collect()
     }
 
+    /// What recovers the keyring that the wallet was created with. It does not include the imported
+    /// keyrings, which the app must import again.
     #[must_use]
     pub fn recovery_info(&self) -> Option<RecoveryInfo> {
         Some(RecoveryInfo {
             seed_phrase: self.mnemonic_phrase()?,
-            birthday: self.keyring.birthday.into(),
-            no_of_accounts: self.keyring.unified_key_store.len() as u32,
+            birthday: self.birthday().into(),
+            no_of_accounts: self.first_keyring().unified_key_store.len() as u32,
         })
     }
 
+    /// Derives the next account of the seed.
     #[allow(clippy::result_large_err)]
     pub fn create_new_account(&mut self) -> Result<(), WalletError> {
-        let last_account = self.keyring.unified_key_store.keys().copied().max();
+        let chain_type = self.chain_type;
+        let mnemonic = self.mnemonic().ok_or(WalletError::MnemonicNotFound)?;
+        let last_account = self.first_keyring().unified_key_store.keys().next_back();
         let account_id = last_account.map_or(Ok(zip32::AccountId::ZERO), |last_account| {
             last_account
                 .next()
                 .ok_or(WalletError::AccountCreationFailed)
         })?;
-        self.keyring.unified_key_store.insert(
-            account_id,
-            UnifiedKeyStore::new_from_mnemonic(
-                self.chain_type(),
-                self.mnemonic().ok_or(WalletError::MnemonicNotFound)?,
-                account_id,
-            )?,
-        );
+        let keys = UnifiedKeyStore::new_from_mnemonic(chain_type, mnemonic, account_id)?;
+        self.keyrings.entry(KeyringId::FIRST).and_modify(|keyring| {
+            keyring.unified_key_store.insert(account_id, keys);
+        });
 
         Ok(())
     }

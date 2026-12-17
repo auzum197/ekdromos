@@ -18,7 +18,7 @@ use zcash_transparent::address::Script;
 use zip32::Scope;
 
 use crate::{
-    keys::{DEFAULT_ADDRESS_REVISION, KeyId, TransparentAddressId},
+    keys::{DEFAULT_ADDRESS_REVISION, KeyId, KeyringAccountId, TransparentAddressId},
     status::ConfirmationStatus,
     sync::{InitialSyncState, ScanPriority, ScanRange, SyncState},
     transaction::UnrecognizedParts,
@@ -70,11 +70,11 @@ pub enum VerifyEnd {
 pub trait KeyIdOps: sealed::Sealed {
     /// Constructs a key id from its account and scope.
     #[must_use]
-    fn from_parts(account_id: zip32::AccountId, scope: Scope) -> Self;
+    fn from_parts(account_id: KeyringAccountId, scope: Scope) -> Self;
 }
 
 impl KeyIdOps for KeyId {
-    fn from_parts(account_id: zip32::AccountId, scope: Scope) -> Self {
+    fn from_parts(account_id: KeyringAccountId, scope: Scope) -> Self {
         Self { account_id, scope }
     }
 }

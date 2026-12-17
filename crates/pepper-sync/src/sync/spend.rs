@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
+use crate::keys::KeyringAccountId;
 use incrementalmerkletree::{Hashable, Position};
 use shardtree::{ShardTree, store::ShardStore};
 use zcash_keys::keys::UnifiedFullViewingKey;
@@ -13,7 +14,6 @@ use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
 };
-use zip32::AccountId;
 
 use crate::{
     Ironwood, Orchard, Sapling, SyncDomain,
@@ -53,7 +53,7 @@ pub(super) async fn update_shielded_spends<P, W>(
     consensus_parameters: &P,
     wallet: &mut W,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     additional_nullifier_map: Option<&mut NullifierMap>,
 ) -> Result<SpendTiming, SyncError<W::Error>>
@@ -161,7 +161,7 @@ pub(super) async fn scan_spending_transactions<L, P, W>(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &P,
     wallet: &mut W,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     scan_targets: L,
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
 ) -> Result<(), SyncError<W::Error>>

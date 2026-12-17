@@ -1,10 +1,16 @@
 //! Post-quantum transparent funds of [`LightWallet`].
 
+use std::collections::BTreeMap;
+
 use ekdromos_common::pq::{
     ChangedReceiver, EXTERNAL_WINDOW, PqCoin, PqKeyId, PqLedger, PqReceiver, PqReceiverError,
-    PqViewingKeyError, decode_viewing_key, encode_viewing_key, external_receivers,
+    PqReceivers, PqViewingKeyError, WatchedReceivers, append_receivers, decode_viewing_key,
+    encode_viewing_key, external_receivers,
 };
-use pepper_sync::wallet::{OutputId, WalletTransaction};
+use pepper_sync::{
+    keys::{KeyringAccountId, KeyringId, decode_unified_address},
+    wallet::{OutputId, WalletTransaction},
+};
 use secrecy::SecretVec;
 use zcash_keys::address::UnifiedAddress;
 use zcash_primitives::transaction::{TxId, v7::pq_output_index};
@@ -12,10 +18,13 @@ use zcash_protocol::{
     consensus::{BlockHeight, NetworkUpgrade, Parameters as _},
     value::{BalanceError, Zatoshis},
 };
+use zcash_transparent::pq::ParameterSet;
 use zip32::AccountId;
 
 use super::{
     LightWallet,
+    error::KeyringImportError,
+    keyring::Keyring,
     keys::unified::{Revision, WalletUnifiedAddress, WalletUnifiedAddressId},
     output::SpendStatus,
     summary::data::{BasicPqCoinSummary, OutgoingPqCoinSummary, PqCoinSummary},
@@ -64,13 +73,16 @@ pub enum PqKeyError {
     /// The viewing key changes a receiver that the wallet watches.
     #[error(transparent)]
     ChangedReceiver(#[from] ChangedReceiver),
+    /// Another account of the wallet watches a receiver of the viewing key.
+    #[error("account {0} of the wallet already watches a receiver of the viewing key")]
+    AlreadyWatched(KeyringAccountId),
     /// The encoding is wrong.
     #[error(transparent)]
     ViewingKey(#[from] PqViewingKeyError),
 }
 
 impl LightWallet {
-    /// The watched receivers and the coins that pay them.
+    /// The coins that pay the watched receivers, and the scan progress of each keyring.
     #[must_use]
     pub fn pq_ledger(&self) -> &PqLedger {
         &self.chain.pq_ledger
@@ -79,7 +91,11 @@ impl LightWallet {
     /// The balance of `account_id`, or `None` if the wallet watches no receivers of the account.
     ///
     /// A wallet without a seed watches receivers only after [`Self::import_pq_viewing_key`].
-    pub fn pq_balance(&self, account_id: AccountId) -> Result<Option<PqBalance>, BalanceError> {
+    pub fn pq_balance(
+        &self,
+        account_id: impl Into<KeyringAccountId>,
+    ) -> Result<Option<PqBalance>, BalanceError> {
+        let account_id = account_id.into();
         if self.pq_receivers(account_id).is_empty() {
             return Ok(None);
         }
@@ -94,7 +110,11 @@ impl LightWallet {
 
         Ok(Some(PqBalance {
             unspent,
-            scanned_height: self.chain.pq_ledger.scanned().map(|scanned| scanned.height),
+            scanned_height: self
+                .chain
+                .pq_ledger
+                .scanned(account_id.keyring_id)
+                .map(|scanned| scanned.height),
         }))
     }
 
@@ -103,12 +123,48 @@ impl LightWallet {
     /// Payments to the same receiver are publicly linked. ZIP 333 requires a wallet to tell its
     /// user so before it shows a receiver again.
     #[must_use]
-    pub fn pq_receivers(&self, account_id: AccountId) -> &[PqReceiver] {
-        self.chain
-            .pq_ledger
-            .receivers()
-            .get(&account_id)
+    pub fn pq_receivers(&self, account_id: impl Into<KeyringAccountId>) -> &[PqReceiver] {
+        let account_id = account_id.into();
+        self.keyrings
+            .get(&account_id.keyring_id)
+            .and_then(|keyring| keyring.pq_receivers.get(&account_id.account_id))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// The watched receivers of each account.
+    pub(super) fn pq_receiver_lists(&self) -> PqReceivers {
+        self.keyrings
+            .iter()
+            .flat_map(|(keyring_id, keyring)| {
+                keyring.pq_receivers.iter().map(|(account_id, receivers)| {
+                    (keyring_id.account(*account_id), receivers.clone())
+                })
+            })
+            .collect()
+    }
+
+    /// Each watched receiver with its key.
+    fn pq_receiver_entries(&self) -> impl Iterator<Item = (PqKeyId, PqReceiver)> {
+        self.keyrings
+            .iter()
+            .flat_map(|(keyring_id, keyring)| keyring.pq_receiver_entries(*keyring_id))
+    }
+
+    pub(super) fn watched_pq_receivers(&self) -> Vec<WatchedReceivers> {
+        self.keyrings
+            .iter()
+            .map(|(keyring_id, keyring)| WatchedReceivers {
+                keyring_id: *keyring_id,
+                birthday: keyring.birthday,
+                receivers: keyring.pq_receiver_entries(*keyring_id).collect(),
+            })
+            .filter(|watched| !watched.receivers.is_empty())
+            .collect()
+    }
+
+    /// Whether the wallet has `account_id`, with keys or with only post-quantum receivers.
+    fn has_account(&self, account_id: KeyringAccountId) -> bool {
+        self.account_keys(account_id).is_some() || !self.pq_receivers(account_id).is_empty()
     }
 
     /// The address for post-quantum payments to `account_id`. It is always the one at key index 0,
@@ -124,9 +180,10 @@ impl LightWallet {
     /// stays below the chain tip if it has none.
     pub fn pq_receive_address(
         &mut self,
-        account_id: AccountId,
+        account_id: impl Into<KeyringAccountId>,
     ) -> Result<PqReceiveAddress, PqKeyError> {
-        if !self.keyring.unified_key_store.contains_key(&account_id) {
+        let account_id = account_id.into();
+        if !self.has_account(account_id) {
             return Err(PqKeyError::NoAccountKeys);
         }
         if !self.is_nu8_active() {
@@ -165,48 +222,32 @@ impl LightWallet {
     pub(super) fn pq_addresses(
         &self,
     ) -> impl Iterator<Item = (WalletUnifiedAddressId, WalletUnifiedAddress)> {
-        self.chain
-            .pq_ledger
-            .receivers()
-            .iter()
+        self.pq_receiver_entries()
             .filter(|_| self.is_nu8_active())
-            .flat_map(|(account_id, receivers)| {
-                (0..).zip(receivers).map(|(key_index, receiver)| {
-                    let key_id = PqKeyId {
-                        account_id: *account_id,
-                        key_index,
-                    };
-                    (
-                        WalletUnifiedAddressId::PqTransparent(key_id),
-                        // Revision 0 has no post-quantum receiver.
-                        WalletUnifiedAddress::new(receiver.address(), Revision::R2),
-                    )
-                })
+            .map(|(key_id, receiver)| {
+                (
+                    WalletUnifiedAddressId::PqTransparent(key_id),
+                    // Revision 0 has no post-quantum receiver.
+                    WalletUnifiedAddress::new(receiver.address(), Revision::R2),
+                )
             })
     }
 
     /// The key that the post-quantum receiver of `address` belongs to, if the wallet watches it.
     pub(super) fn pq_key_id(&self, address: &UnifiedAddress) -> Option<PqKeyId> {
         let (scheme, commitment) = address.pq_transparent()?;
-        self.chain
-            .pq_ledger
-            .receivers()
-            .iter()
-            .find_map(|(account_id, receivers)| {
-                let key_index = receivers.iter().position(|receiver| {
-                    receiver.parameters.address_scheme() == scheme
-                        && receiver.commitment == *commitment
-                })?;
-                Some(PqKeyId {
-                    account_id: *account_id,
-                    key_index: key_index as u32,
-                })
-            })
+        self.pq_receiver_entries().find_map(|(key_id, receiver)| {
+            (receiver.parameters.address_scheme() == scheme && receiver.commitment == *commitment)
+                .then_some(key_id)
+        })
     }
 
     /// Encodes the watched receivers of `account_id` as a unified incoming viewing key, for
     /// [`Self::import_pq_viewing_key`] in a wallet without the seed.
-    pub fn export_pq_viewing_key(&self, account_id: AccountId) -> Result<String, PqKeyError> {
+    pub fn export_pq_viewing_key(
+        &self,
+        account_id: impl Into<KeyringAccountId>,
+    ) -> Result<String, PqKeyError> {
         let receivers = self.pq_receivers(account_id);
         if receivers.is_empty() {
             return Err(PqKeyError::NoReceivers);
@@ -219,45 +260,98 @@ impl LightWallet {
     /// key are not used.
     ///
     /// A later key can only add receivers. It fails with [`PqKeyError::ChangedReceiver`] if it
-    /// changes one that the wallet watches. The next sync scans for new receivers from the NU8 activation or the birthday.
+    /// changes one that the wallet watches. The next sync scans for new receivers from the NU8
+    /// activation or the birthday.
+    ///
+    /// The key must belong to the same owner as the account. To watch an unrelated address, use
+    /// [`Self::import_pq_address`].
     pub fn import_pq_viewing_key(
         &mut self,
-        account_id: AccountId,
+        account_id: impl Into<KeyringAccountId>,
         viewing_key: &str,
     ) -> Result<(), PqKeyError> {
-        if self.keyring.mnemonic.is_some() {
-            return Err(PqKeyError::DerivedFromSeed);
-        }
-        if !self.keyring.unified_key_store.contains_key(&account_id) {
+        let account_id = account_id.into();
+        if !self.has_account(account_id) {
             return Err(PqKeyError::NoAccountKeys);
         }
         let receivers = decode_viewing_key(self.chain_type, viewing_key)?;
-        self.chain
-            .pq_ledger
-            .import_receivers(account_id, receivers)?;
+        if let Some((key_id, _)) = self.pq_receiver_entries().find(|(key_id, receiver)| {
+            key_id.account_id != account_id && receivers.contains(receiver)
+        }) {
+            return Err(PqKeyError::AlreadyWatched(key_id.account_id));
+        }
+        let keyring = self
+            .keyrings
+            .get_mut(&account_id.keyring_id)
+            .ok_or(PqKeyError::NoAccountKeys)?;
+        if keyring.mnemonic.is_some() {
+            return Err(PqKeyError::DerivedFromSeed);
+        }
+        let watched = keyring
+            .pq_receivers
+            .entry(account_id.account_id)
+            .or_default();
+        if append_receivers(watched, receivers)? {
+            // the new receivers can have earlier payments
+            self.chain.pq_ledger.clear_keyring(account_id.keyring_id);
+        }
         self.mark_dirty();
         Ok(())
     }
 
-    /// Watches the receivers in [`EXTERNAL_WINDOW`] of each account that has none. A wallet without
-    /// a seed keeps its receivers.
-    pub(super) fn derive_pq_receivers(&mut self) -> Result<(), PqReceiverError> {
-        let is_scheduled = self
-            .chain_type
-            .activation_height(NetworkUpgrade::Nu8)
-            .is_some();
-        let Some(mnemonic) = self.keyring.mnemonic.as_ref().filter(|_| is_scheduled) else {
-            return Ok(());
+    /// Watches the post-quantum receiver of `address` in a new keyring, which shares the blocks and
+    /// transactions of the wallet. The address can be unrelated to the other keys. Its other
+    /// receivers are not watched.
+    ///
+    /// The keyring has one account, [`KeyringId::first_account`], with its own balance and scan
+    /// progress. The next sync finds the payments from the NU8 activation or `birthday`.
+    pub fn import_pq_address(
+        &mut self,
+        address: &str,
+        birthday: BlockHeight,
+    ) -> Result<KeyringId, KeyringImportError> {
+        let address = decode_unified_address(&self.chain_type, address)
+            .map_err(KeyringImportError::Address)?;
+        let (scheme, commitment) = address
+            .pq_transparent()
+            .ok_or(KeyringImportError::NoPqReceiver)?;
+        let receiver = PqReceiver {
+            parameters: ParameterSet::from_address_scheme(scheme)
+                .ok_or(KeyringImportError::UnknownPqScheme)?,
+            commitment: *commitment,
         };
-        let mut seed = None;
-        for account_id in self.keyring.unified_key_store.keys() {
-            if !self.pq_receivers(*account_id).is_empty() {
+        self.derive_pq_receivers()?;
+        if let Some(key_id) = self.pq_key_id(&address) {
+            return Err(KeyringImportError::AlreadyInWallet(key_id.account_id));
+        }
+        self.add_keyring(Keyring {
+            pq_receivers: BTreeMap::from([(AccountId::ZERO, vec![receiver])]),
+            ..Keyring::new(None, birthday, BTreeMap::new())
+        })
+    }
+
+    /// Watches the receivers in [`EXTERNAL_WINDOW`] of each account of the seed that has none. A
+    /// keyring without a seed keeps its receivers.
+    pub(super) fn derive_pq_receivers(&mut self) -> Result<(), PqReceiverError> {
+        let chain_type = self.chain_type;
+        if chain_type.activation_height(NetworkUpgrade::Nu8).is_none() {
+            return Ok(());
+        }
+        for (keyring_id, keyring) in &mut self.keyrings {
+            let Some(mnemonic) = &keyring.mnemonic else {
                 continue;
+            };
+            let mut seed = None;
+            for account_id in keyring.unified_key_store.keys() {
+                if keyring.pq_receivers.contains_key(account_id) {
+                    continue;
+                }
+                let seed =
+                    seed.get_or_insert_with(|| SecretVec::new(mnemonic.to_seed("").to_vec()));
+                let receivers = external_receivers(chain_type, seed, *account_id, EXTERNAL_WINDOW)?;
+                keyring.pq_receivers.insert(*account_id, receivers);
+                self.chain.pq_ledger.clear_keyring(*keyring_id);
             }
-            let seed = seed.get_or_insert_with(|| SecretVec::new(mnemonic.to_seed("").to_vec()));
-            let receivers =
-                external_receivers(self.chain_type, seed, *account_id, EXTERNAL_WINDOW)?;
-            self.chain.pq_ledger.set_receivers(*account_id, receivers);
         }
         Ok(())
     }

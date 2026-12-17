@@ -598,17 +598,13 @@ impl LightWallet {
     #[must_use]
     pub fn received_totals(&self) -> ReceivedTotals {
         let orchard_ids: HashMap<_, _> = self
-            .keyring
-            .unified_addresses
-            .iter()
+            .shielded_addresses()
             .filter_map(|(id, address)| {
                 Some((address.address().orchard()?.to_raw_address_bytes(), *id))
             })
             .collect();
         let sapling_ids: HashMap<_, _> = self
-            .keyring
-            .unified_addresses
-            .iter()
+            .shielded_addresses()
             .filter_map(|(id, address)| Some((address.address().sapling()?.to_bytes(), *id)))
             .collect();
 

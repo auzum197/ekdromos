@@ -49,7 +49,6 @@ use std::{
 };
 
 use zcash_protocol::consensus;
-use zip32::AccountId;
 
 use ekdromos_common::{
     chain::ChainType,
@@ -63,7 +62,10 @@ use super::error::WalletError;
 use super::keyring::Keyring;
 use super::keys::unified::WalletUnifiedAddress;
 use super::locks::OutputLocks;
-use pepper_sync::{keys::transparent, wallet::KeyIdInterface};
+use pepper_sync::{
+    keys::{KeyringAccountId, KeyringId, transparent},
+    wallet::KeyIdInterface,
+};
 
 impl LightWallet {
     #[must_use]
@@ -76,15 +78,14 @@ impl LightWallet {
         writer: W,
         consensus_parameters: &impl consensus::Parameters,
     ) -> io::Result<()> {
+        let first = self.first_keyring();
         WalletFileRef {
             chain_type: self.chain_type,
-            mnemonic: self.keyring.mnemonic.as_ref(),
-            birthday: self.keyring.birthday,
-            unified_key_store: &self.keyring.unified_key_store,
+            mnemonic: first.mnemonic.as_ref(),
+            birthday: first.birthday,
+            unified_key_store: &first.unified_key_store,
             unified_addresses: self
-                .keyring
-                .unified_addresses
-                .iter()
+                .shielded_addresses()
                 .map(|(address_id, unified_address)| {
                     let address = unified_address.address();
                     (
@@ -99,7 +100,10 @@ impl LightWallet {
                     )
                 })
                 .collect(),
-            transparent_addresses: self.keyring.transparent_addresses.keys().copied().collect(),
+            transparent_addresses: self
+                .transparent_address_entries()
+                .map(|(address_id, _)| *address_id)
+                .collect(),
             wallet_blocks: &self.chain.wallet_blocks,
             wallet_transactions: &self.chain.wallet_transactions,
             nullifier_map: &self.chain.nullifier_map,
@@ -109,6 +113,15 @@ impl LightWallet {
             wallet_settings: &self.wallet_settings,
             price_list: &self.price_list,
             pq_ledger: &self.chain.pq_ledger,
+            pq_receivers: self.pq_receiver_lists(),
+            imported_keyrings: self
+                .keyrings
+                .iter()
+                .filter(|(keyring_id, _)| **keyring_id != KeyringId::FIRST)
+                .map(|(keyring_id, keyring)| {
+                    (*keyring_id, (keyring.birthday, &keyring.unified_key_store))
+                })
+                .collect(),
         }
         .write(writer, consensus_parameters)
     }
@@ -132,11 +145,23 @@ impl LightWallet {
             wallet_settings,
             price_list,
             pq_ledger,
+            pq_receivers,
+            imported_keyrings,
         } = file;
 
-        let key_store = |account_id: AccountId| {
-            unified_key_store
-                .get(&account_id)
+        let first = Keyring::new(mnemonic, birthday, unified_key_store);
+        let mut keyrings: BTreeMap<_, _> = imported_keyrings
+            .into_iter()
+            .map(|(keyring_id, imported)| {
+                let keyring = Keyring::new(None, imported.birthday, imported.unified_key_store);
+                (keyring_id, keyring)
+            })
+            .chain([(KeyringId::FIRST, first)])
+            .collect();
+        let key_store = |account_id: KeyringAccountId| {
+            keyrings
+                .get(&account_id.keyring_id)
+                .and_then(|keyring| keyring.unified_key_store.get(&account_id.account_id))
                 .ok_or(KeyError::NoAccountKeys)
         };
 
@@ -155,7 +180,7 @@ impl LightWallet {
                 })
                 .or_insert(spec);
         }
-        let unified_addresses = specs_by_id
+        let mut unified_addresses = specs_by_id
             .into_iter()
             .map(|(address_id, spec)| {
                 let address = key_store(address_id.account_id)?
@@ -183,17 +208,31 @@ impl LightWallet {
             }
         }
 
+        for (keyring_id, keyring) in &mut keyrings {
+            keyring.unified_addresses = unified_addresses
+                .extract_if(.., |address_id, _| {
+                    address_id.account_id.keyring_id == *keyring_id
+                })
+                .collect();
+            keyring.transparent_addresses = encoded_transparent_addresses
+                .extract_if(.., |address_id, _| {
+                    address_id.account_id().keyring_id == *keyring_id
+                })
+                .collect();
+        }
+        for (account_id, receivers) in pq_receivers {
+            keyrings
+                .get_mut(&account_id.keyring_id)
+                .ok_or(KeyError::NoAccountKeys)?
+                .pq_receivers
+                .insert(account_id.account_id, receivers);
+        }
+
         Ok(Self {
             current_version: Self::serialized_version(),
             read_version,
             chain_type,
-            keyring: Keyring {
-                mnemonic,
-                birthday,
-                unified_key_store,
-                unified_addresses,
-                transparent_addresses: encoded_transparent_addresses,
-            },
+            keyrings,
             chain: ChainState {
                 wallet_blocks,
                 wallet_transactions,

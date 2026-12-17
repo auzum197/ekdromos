@@ -16,8 +16,12 @@ use chain_router::{
 };
 use lightwallet_grpc_client::{GrpcIndexer, TcpConnector};
 use pepper_sync::{
-    SyncStrategy, error::SyncError, events::SyncEmitter, keys::transparent::TransparentAddressId,
-    sync::SyncResult, wallet::SyncMode,
+    SyncStrategy,
+    error::SyncError,
+    events::SyncEmitter,
+    keys::{KeyringAccountId, KeyringId, transparent::TransparentAddressId},
+    sync::SyncResult,
+    wallet::SyncMode,
 };
 
 use crate::wallet::pq::{PqBalance, PqKeyError, PqReceiveAddress};
@@ -28,7 +32,7 @@ use crate::{
         LightWallet,
         balance::AccountBalance,
         encryption::{self, EncryptionConfig, WalletEncryptionError},
-        error::{BalanceError, KeyError, SummaryError, WalletError},
+        error::{BalanceError, KeyError, KeyringImportError, SummaryError, WalletError},
         keys::unified::{
             ReceiverSelection, Revision, UnifiedAddressId, WalletUnifiedAddress,
             WalletUnifiedAddressId,
@@ -384,7 +388,7 @@ impl LightClient {
         &mut self,
         receivers: ReceiverSelection,
         revision: Revision,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
     ) -> Result<(UnifiedAddressId, WalletUnifiedAddress), KeyError> {
         self.wallet()
             .write()
@@ -395,7 +399,7 @@ impl LightClient {
     /// Wrapper for [`crate::wallet::LightWallet::generate_transparent_address`].
     pub async fn generate_transparent_address(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
         enforce_no_gap: bool,
     ) -> Result<(TransparentAddressId, TransparentAddress), KeyError> {
         self.wallet()
@@ -440,13 +444,13 @@ impl LightClient {
 
     /// Returns the wallet's transparent addresses and their derivation identifiers.
     pub async fn transparent_addresses(&self) -> BTreeMap<TransparentAddressId, String> {
-        self.wallet().read().await.transparent_addresses().clone()
+        self.wallet().read().await.transparent_addresses()
     }
 
     /// Wrapper for [`crate::wallet::LightWallet::account_balance`].
     pub async fn account_balance(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
     ) -> Result<AccountBalance, BalanceError> {
         self.wallet().read().await.account_balance(account_id)
     }
@@ -454,7 +458,7 @@ impl LightClient {
     /// Wrapper for [`crate::wallet::LightWallet::pq_balance`].
     pub async fn pq_balance(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
     ) -> Result<Option<PqBalance>, zcash_protocol::value::BalanceError> {
         self.wallet().read().await.pq_balance(account_id)
     }
@@ -462,7 +466,7 @@ impl LightClient {
     /// Wrapper for [`crate::wallet::LightWallet::pq_receive_address`].
     pub async fn pq_receive_address(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
     ) -> Result<PqReceiveAddress, PqKeyError> {
         self.wallet().write().await.pq_receive_address(account_id)
     }
@@ -470,7 +474,7 @@ impl LightClient {
     /// Wrapper for [`crate::wallet::LightWallet::export_pq_viewing_key`].
     pub async fn export_pq_viewing_key(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
     ) -> Result<String, PqKeyError> {
         self.wallet().read().await.export_pq_viewing_key(account_id)
     }
@@ -478,13 +482,25 @@ impl LightClient {
     /// Wrapper for [`crate::wallet::LightWallet::import_pq_viewing_key`].
     pub async fn import_pq_viewing_key(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
         viewing_key: &str,
     ) -> Result<(), PqKeyError> {
         self.wallet()
             .write()
             .await
             .import_pq_viewing_key(account_id, viewing_key)
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::import_pq_address`].
+    pub async fn import_pq_address(
+        &mut self,
+        address: &str,
+        birthday: BlockHeight,
+    ) -> Result<KeyringId, KeyringImportError> {
+        self.wallet()
+            .write()
+            .await
+            .import_pq_address(address, birthday)
     }
 
     /// Wrapper for [`crate::wallet::LightWallet::transaction_summaries`].

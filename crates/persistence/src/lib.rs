@@ -8,5 +8,5 @@ pub mod encryption;
 mod file;
 mod settings;
 
-pub use file::{WalletFile, WalletFileError, WalletFileRef};
+pub use file::{ImportedKeyring, WalletFile, WalletFileError, WalletFileRef};
 pub use settings::WalletSettings;

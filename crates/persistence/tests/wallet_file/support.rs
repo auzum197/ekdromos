@@ -73,7 +73,7 @@ pub fn fresh(chain_type: ChainType, seed: u8) -> WalletFile {
     let mut unified_addresses = BTreeMap::new();
     unified_addresses.insert(
         UnifiedAddressId {
-            account_id: AccountId::ZERO,
+            account_id: AccountId::ZERO.into(),
             address_index: 0,
         },
         UnifiedAddressSpec {
@@ -82,7 +82,7 @@ pub fn fresh(chain_type: ChainType, seed: u8) -> WalletFile {
         },
     );
     let transparent_addresses = BTreeSet::from([TransparentAddressId::new(
-        AccountId::ZERO,
+        AccountId::ZERO.into(),
         TransparentScope::External,
         NonHardenedChildIndex::ZERO,
     )]);
@@ -103,6 +103,8 @@ pub fn fresh(chain_type: ChainType, seed: u8) -> WalletFile {
         wallet_settings: WalletSettings::default(),
         price_list: PriceList::new(),
         pq_ledger: PqLedger::default(),
+        pq_receivers: BTreeMap::new(),
+        imported_keyrings: BTreeMap::new(),
     }
 }
 

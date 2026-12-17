@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{RwLock, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::keys::KeyringAccountId;
 use chain_router::{
     SourceSet, WalletIdentifier,
     chain::{BlockId, RawTransaction},
@@ -20,7 +21,6 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::{self, BlockHeight};
-use zip32::AccountId;
 
 use ekdromos_common::status::ConfirmationStatus;
 
@@ -293,7 +293,15 @@ where
         let sync_state = wallet_guard
             .get_sync_state_mut()
             .map_err(SyncError::WalletError)?;
-        add_scan_targets(sync_state, &targets);
+        let first_height = sync_state
+            .wallet_birthday()
+            .unwrap_or(last_known_chain_height + 1);
+        sync_state.add_scan_targets(
+            targets
+                .iter()
+                .filter(|target| target.block_height >= first_height)
+                .copied(),
+        );
         targets
     };
 
@@ -711,7 +719,7 @@ type ScanResultsReceiver = mpsc::UnboundedReceiver<(ScanRange, Result<ScanResult
 fn create_scanner<P>(
     consensus_parameters: &P,
     fetch_request_sender: &mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     events: &SyncEmitter,
     performance_level: PerformanceLevel,
 ) -> (Scanner<P>, ScanResultsReceiver)
@@ -985,7 +993,7 @@ where
 /// Panics if `status` is of `Confirmed` variant.
 pub fn scan_pending_transaction<W>(
     consensus_parameters: &impl consensus::Parameters,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     wallet: &mut W,
     txid: TxId,
     transaction: ChainTransaction,
@@ -1184,7 +1192,7 @@ async fn process_scan_results<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     scan_range: ScanRange,
     scan_results: Result<ScanResults, ScanError>,
     previous_chain_height: BlockHeight,
@@ -1563,7 +1571,7 @@ where
 /// Scans a mempool transaction under the wallet lock and announces a discovery once the lock is released.
 async fn scan_mempool_transaction<P, W>(
     consensus_parameters: &P,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     wallet: &RwLock<W>,
     events: &SyncEmitter,
     raw_transaction: RawTransaction,
@@ -1595,7 +1603,7 @@ where
 /// if the transaction is not relevant to the wallet.
 async fn process_mempool_transaction<W>(
     consensus_parameters: &impl consensus::Parameters,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     wallet: &mut W,
     raw_transaction: RawTransaction,
 ) -> Result<Option<SyncEvent>, SyncError<W::Error>>
@@ -1805,7 +1813,7 @@ async fn update_wallet_data<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     scan_range: &ScanRange,
     chain_height: BlockHeight,
     nullifiers: Option<&mut NullifierMap>,
@@ -1904,7 +1912,7 @@ where
 
 fn discover_unified_addresses<W>(
     wallet: &mut W,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     transaction: &WalletTransaction,
 ) -> Result<(), W::Error>
 where

@@ -85,8 +85,7 @@ impl LightWallet {
     ) -> Result<NonEmpty<TxId>, CalculateTransactionError<NoteRef>> {
         let chain_type = self.chain_type();
         let usk: zcash_keys::keys::UnifiedSpendingKey = self
-            .unified_key_store()
-            .get(&sending_account)
+            .account_keys(sending_account)
             .ok_or(KeyError::NoAccountKeys)?
             .try_into()?;
 

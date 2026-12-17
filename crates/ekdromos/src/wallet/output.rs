@@ -1,5 +1,6 @@
 //! All things needed to create, manaage, and use notes
 
+use pepper_sync::keys::KeyringAccountId;
 use pepper_sync::wallet::KeyIdInterface;
 use shardtree::store::ShardStore;
 use zcash_primitives::transaction::TxId;
@@ -245,7 +246,7 @@ impl LightWallet {
         &'a self,
         anchor_height: BlockHeight,
         exclude: &'a [OutputId],
-        account: zip32::AccountId,
+        account: KeyringAccountId,
         include_potentially_spent_notes: bool,
     ) -> Result<Vec<&'a N>, WalletError> {
         let Some(spend_horizon) = self.spend_horizon(false) else {
@@ -394,7 +395,7 @@ impl LightWallet {
         remaining_value_needed: &mut RemainingNeeded,
         anchor_height: BlockHeight,
         exclude: &'a [OutputId],
-        account: zip32::AccountId,
+        account: KeyringAccountId,
         include_potentially_spent_notes: bool,
     ) -> Result<Vec<&'a N>, WalletError> {
         let target_value = match remaining_value_needed {

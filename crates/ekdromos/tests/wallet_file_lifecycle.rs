@@ -213,10 +213,8 @@ fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
 
 fn key_stores(wallet: &LightWallet) -> Vec<u8> {
     let mut bytes = vec![];
-    for (account, keys) in wallet.unified_key_store() {
-        bytes
-            .write_u32::<LittleEndian>(u32::from(*account))
-            .expect("in-memory writes succeed");
+    for (account, keys) in wallet.accounts() {
+        account.write(&mut bytes).expect("in-memory writes succeed");
         keys.write(&mut bytes, wallet.chain_type())
             .expect("a key store encodes in memory");
     }
@@ -286,14 +284,13 @@ async fn assert_twins(scenario: &str, step: &str, original: &LightClient, restor
         None,
         "{scenario}: the reloaded wallet's file diverges after {step}"
     );
-    let accounts: Vec<AccountId> = original
-        .wallet()
-        .read()
-        .await
-        .unified_key_store()
-        .keys()
-        .copied()
-        .collect();
+    let accounts: Vec<_> = {
+        let wallet = original.wallet().read().await;
+        wallet
+            .accounts()
+            .map(|(account_id, _)| account_id)
+            .collect()
+    };
     for account in accounts {
         assert_eq!(
             original.account_balance(account).await.ok(),
@@ -637,7 +634,7 @@ async fn assert_sealed(scenario: &str, client: &LightClient, plaintext: &[u8], e
         .expect("the wallet's phrase parses")
         .entropy()
         .to_vec();
-    let keys = &wallet.unified_key_store()[&AccountId::ZERO];
+    let keys = wallet.account_keys(AccountId::ZERO).unwrap();
     let usk = UnifiedSpendingKey::try_from(keys)
         .expect("the wallet holds spending keys")
         .to_bytes(Era::Orchard);

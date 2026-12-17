@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use ekdromos::testutils::mock_indexer::{MockNet, faucet_funding_transaction};
 use ekdromos::wallet::balance::AccountBalance;
+use ekdromos::wallet::keys::WalletId;
 use tokio::sync::mpsc;
-use zcash_keys::keys::UnifiedFullViewingKey;
 
 use super::{BackendConfig, spawn};
 use crate::app::{Action, Command, Key, Network, OpenSpec, Phase, State, TxKind, TxStatus, reduce};
@@ -48,16 +48,11 @@ async fn watch_only_wallet_sees_a_payment_through_the_backend() {
         .client(ekdromos::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
         .await;
     let (ufvk, address) = {
-        let ufvk = {
-            let wallet = recipient.wallet().read().await;
-            let keys = wallet
-                .account_keys(zip32::AccountId::ZERO)
-                .expect("recipient has an account");
-            UnifiedFullViewingKey::try_from(keys)
-                .expect("seeded wallet has a full viewing key")
-                .encode(&net.chain_type())
-                .expect("the viewing key has an encoding")
-        };
+        let ufvk = recipient
+            .wallet(WalletId::FIRST)
+            .viewing_key(zip32::AccountId::ZERO)
+            .await
+            .expect("seeded wallet has a full viewing key");
         let address = recipient
             .unified_addresses()
             .await

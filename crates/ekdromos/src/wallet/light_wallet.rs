@@ -36,12 +36,12 @@ use super::{
 };
 
 /// What a user needs to know about a wallet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WalletSummary<'a> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WalletSummary {
     /// The ID, which the accounts of the wallet have.
     pub wallet_id: WalletId,
     /// The name that the user gave. It can be empty.
-    pub name: &'a str,
+    pub name: String,
     /// The first block that can have a transaction of the wallet.
     pub birthday: BlockHeight,
     /// Whether the user excluded the wallet from sync.
@@ -349,12 +349,12 @@ impl WalletDb {
     }
 
     /// The wallets in the sequence of their IDs.
-    pub fn wallets(&self) -> impl Iterator<Item = WalletSummary<'_>> {
+    pub fn wallets(&self) -> impl Iterator<Item = WalletSummary> {
         self.wallets
             .iter()
             .map(|(wallet_id, light_wallet)| WalletSummary {
                 wallet_id: *wallet_id,
-                name: &light_wallet.name,
+                name: light_wallet.name.clone(),
                 birthday: light_wallet.birthday,
                 is_paused: light_wallet.is_paused,
                 scanned_height: self.scanned_height(*wallet_id, light_wallet),

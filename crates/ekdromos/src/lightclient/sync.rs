@@ -30,17 +30,11 @@ impl LightClient {
         }
 
         let chain_type = self.chain_type();
-        let sync_config = self
-            .wallet()
-            .read()
-            .await
-            .wallet_settings
-            .sync_config
-            .clone();
+        let sync_config = self.db().read().await.wallet_settings.sync_config.clone();
         let context = SyncContext::new(
             self.sources.clone(),
             chain_type,
-            self.wallet().clone(),
+            self.db().clone(),
             self.sync_mode.clone(),
             sync_config,
             self.sync_events.clone(),
@@ -91,7 +85,7 @@ impl LightClient {
             self.stop_sync().expect("infallible in this scope");
             let _ignore_stopped_sync_result = self.await_sync().await;
         }
-        self.wallet().write().await.clear_all();
+        self.db().write().await.clear_all();
         self.sync().await
     }
 

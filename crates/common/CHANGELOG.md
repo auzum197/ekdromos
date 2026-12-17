@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `keys::WalletId` and `keys::WalletAccountId`: an account of one of the wallets of a wallet.
+- `keys::WalletId` and `keys::WalletAccountId`: a wallet of a client, and an account of it.
 - `pq::WatchedReceivers` and `pq::append_receivers`.
 - `wallet::WalletTransaction::with_outputs_of` and `has_outputs_of`: the coins and notes of selected
   accounts.

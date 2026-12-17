@@ -43,9 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncation there and was cleared with a truncation error instead.
 
 ### Added
-- Sync scans the missed blocks for wallets that are behind the others, because they were imported or
-  paused. The normal scan of the other wallets runs first, and again if there are new blocks. All
-  wallets that are behind share one download, and the progress is stored.
+- One client can sync more than one wallet. Sync scans the missed blocks for wallets that are behind
+  the others, because they were imported or paused. The normal scan of the other wallets runs first,
+  and again if there are new blocks. All wallets that are behind share one download, and the progress
+  is stored.
   `events::SyncEvent::WalletScanned` reports it.
 - Sync reads the known bundles of a v7 transaction with unknown bundles and stores its original
   bytes. Before, such a transaction stopped the sync, also if it was in the mempool and did not

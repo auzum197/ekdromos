@@ -485,7 +485,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         - first_send_to_transparent
         - 15_000;
     {
-        let recipient_wallet = recipient.wallet();
+        let recipient_wallet = recipient.db();
         let recipient_wallet = recipient_wallet.read().await;
         assert_eq!(
             recipient_wallet
@@ -685,7 +685,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         - 50_000;
     assert_eq!(
         recipient
-            .wallet()
+            .db()
             .read()
             .await
             .confirmed_balance::<IronwoodNote>(zip32::AccountId::ZERO)
@@ -746,7 +746,7 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
         let chain = net.chain.read().await;
         eprintln!("step-1 diagnostics: mock tip {}", chain.tip());
         eprintln!("taddr requests served: {:#?}", chain.taddr_request_log());
-        let wallet = client.wallet();
+        let wallet = client.db();
         let wallet = wallet.read().await;
         eprintln!(
             "wallet transactions: {}",
@@ -932,14 +932,14 @@ async fn lost_reply_leaves_the_transaction_transmitted_until_sync_confirms_it() 
         .await,
     );
     assert!(matches!(
-        recipient.wallet().read().await.chain.wallet_transactions[&txid].status(),
+        recipient.db().read().await.chain.wallet_transactions[&txid].status(),
         ConfirmationStatus::Transmitted(_)
     ));
 
     net.chain.write().await.mine_mempool();
     recipient.sync_and_await().await.unwrap();
     assert!(
-        recipient.wallet().read().await.chain.wallet_transactions[&txid]
+        recipient.db().read().await.chain.wallet_transactions[&txid]
             .status()
             .is_confirmed()
     );
@@ -980,14 +980,14 @@ async fn lost_reply_while_queued_leaves_the_transaction_transmitted_until_sync_c
         .await,
     );
     assert!(matches!(
-        recipient.wallet().read().await.chain.wallet_transactions[&txid].status(),
+        recipient.db().read().await.chain.wallet_transactions[&txid].status(),
         ConfirmationStatus::Transmitted(_)
     ));
 
     net.chain.write().await.mine_mempool();
     recipient.sync_and_await().await.unwrap();
     assert!(
-        recipient.wallet().read().await.chain.wallet_transactions[&txid]
+        recipient.db().read().await.chain.wallet_transactions[&txid]
             .status()
             .is_confirmed()
     );
@@ -1020,7 +1020,7 @@ async fn dropped_transaction_fails_at_its_expiry_height() {
         .await,
     );
     let expiry_height = {
-        let wallet = recipient.wallet().read().await;
+        let wallet = recipient.db().read().await;
         let transaction = &wallet.chain.wallet_transactions[&txid];
         assert!(matches!(
             transaction.status(),
@@ -1037,7 +1037,7 @@ async fn dropped_transaction_fails_at_its_expiry_height() {
     recipient.sync_and_await().await.unwrap();
 
     assert!(
-        recipient.wallet().read().await.chain.wallet_transactions[&txid]
+        recipient.db().read().await.chain.wallet_transactions[&txid]
             .status()
             .is_failed()
     );
@@ -1218,7 +1218,7 @@ mod strict_chain {
 
         {
             let chain_type = net.chain_type();
-            let mut wallet = restored.wallet().write().await;
+            let mut wallet = restored.db().write().await;
             wallet.wallet_settings.sync_config.performance_level = PerformanceLevel::Low;
             for pool in [ShieldedPool::Sapling, ShieldedPool::Orchard] {
                 wallet.chain.sync_state.add_shard_ranges(
@@ -1255,7 +1255,7 @@ mod strict_chain {
             unused_fault_count < fault_count,
             "the scan order did not cause a refetch"
         );
-        let wallet = restored.wallet().read().await;
+        let wallet = restored.db().read().await;
         assert_eq!(wallet.chain.wallet_transactions.len(), 2);
         assert!(
             wallet.chain.wallet_transactions[&spend_txid]
@@ -2060,7 +2060,7 @@ mod nu8 {
         .unwrap();
         net.chain.write().await.mine_mempool();
         sender.sync_and_await().await.unwrap();
-        let wallet = sender.wallet().read().await;
+        let wallet = sender.db().read().await;
         let sent = &wallet.chain.wallet_transactions[&txids[0]];
         assert!(sent.status().is_confirmed());
         sent.transaction().consensus_branch_id()
@@ -2170,7 +2170,7 @@ mod nu8 {
         recipient.sync_and_await().await.unwrap();
         check_client_balances!(recipient, i: FUNDING o: 0 s: 0 t: 0);
         {
-            let wallet = recipient.wallet().read().await;
+            let wallet = recipient.db().read().await;
             let received = &wallet.chain.wallet_transactions[&txid];
             assert_eq!(received.transaction().version(), TxVersion::V7);
 
@@ -2375,7 +2375,7 @@ mod nu8 {
         /// A wallet with the unified full viewing key of `client` only.
         async fn view_client(net: &MockNet, client: &LightClient) -> LightClient {
             let ufvk = {
-                let wallet = client.wallet().read().await;
+                let wallet = client.db().read().await;
                 let keys = wallet.account_keys(ACCOUNT).unwrap();
                 zcash_keys::keys::UnifiedFullViewingKey::try_from(keys)
                     .unwrap()
@@ -2497,7 +2497,7 @@ mod nu8 {
                 other_receiver().address()
             );
 
-            let wallet = client.wallet().read().await;
+            let wallet = client.db().read().await;
             // the spent coin stays in the total
             let totals = wallet.received_totals();
             let id = WalletUnifiedAddressId::PqTransparent(key_id);
@@ -2604,7 +2604,7 @@ mod nu8 {
             let encoded = listed.encode(&net.chain_type());
             assert!(encoded.starts_with("turegtest1"), "{encoded}");
             assert!(matches!(
-                client.wallet().read().await.is_wallet_address(&encoded),
+                client.db().read().await.is_wallet_address(&encoded),
                 Ok(Some(WalletAddressRef::PqTransparent { key_id, .. }))
                     if key_id == receive.key_id
             ));
@@ -2620,7 +2620,7 @@ mod nu8 {
             net.chain.write().await.mine_empty_blocks(100);
             client.sync_and_await().await.unwrap();
             assert_eq!(client.pq_receive_address(ACCOUNT).await.unwrap(), used);
-            assert_eq!(client.wallet().read().await.pq_receivers(ACCOUNT).len(), 1);
+            assert_eq!(client.db().read().await.pq_receivers(ACCOUNT).len(), 1);
         }
 
         #[tokio::test]
@@ -2708,13 +2708,7 @@ mod nu8 {
 
             for client in [&mut seed, &mut view] {
                 client.sync_and_await().await.unwrap();
-                let blocks = client
-                    .wallet()
-                    .read()
-                    .await
-                    .sync_state()
-                    .scan_ranges()
-                    .to_vec();
+                let blocks = client.db().read().await.sync_state().scan_ranges().to_vec();
                 let own_balance = client.pq_balance(ACCOUNT).await.unwrap();
                 let wallet_id = client
                     .import_pq_address(&encoded(other_receiver()), ACTIVATION.into())
@@ -2726,7 +2720,7 @@ mod nu8 {
                 client.sync_and_await().await.unwrap();
                 assert_eq!(wallet_balance(client, wallet_id).await, (5, Some(tip)));
                 assert_eq!(client.pq_balance(ACCOUNT).await.unwrap(), own_balance);
-                let wallet = client.wallet().read().await;
+                let wallet = client.db().read().await;
                 assert_eq!(wallet.sync_state().scan_ranges(), blocks);
                 assert!(wallet.wallet_transactions().contains_key(&paid));
                 let address_id = WalletUnifiedAddressId::PqTransparent(PqKeyId {
@@ -2788,7 +2782,7 @@ mod nu8 {
             mine(&net, vec![]).await;
             client.sync_and_await().await.unwrap();
 
-            client.set_wallet_paused(imported, true).await.unwrap();
+            client.wallet_mut(imported).set_paused(true).await.unwrap();
             let (_, payment) =
                 pq_transaction(&[], &[(other_receiver(), VALUE), (derived(0), VALUE)]);
             mine(&net, vec![payment]).await;
@@ -2798,7 +2792,7 @@ mod nu8 {
             let paused = wallet_balance(&client, imported).await;
             assert_eq!(paused, (0, Some(tip - 1)));
 
-            client.set_wallet_paused(imported, false).await.unwrap();
+            client.wallet_mut(imported).set_paused(false).await.unwrap();
             client.sync_and_await().await.unwrap();
             let resumed = wallet_balance(&client, imported).await;
             assert_eq!(resumed, (VALUE, Some(tip)));
@@ -2818,14 +2812,14 @@ mod nu8 {
             client.sync_and_await().await.unwrap();
             assert_eq!(wallet_balance(&client, imported).await.0, VALUE + 3);
 
-            let list = client.wallet_transaction_summaries(imported, false).await;
+            let list = client.wallet(imported).transactions(false).await;
             let values: Vec<_> = list.unwrap().iter().map(|summary| summary.value).collect();
             assert_eq!(values.len(), 2);
             assert!(values.contains(&VALUE) && values.contains(&3));
 
-            client.remove_wallet(imported).await.unwrap();
+            client.wallet_mut(imported).remove().await.unwrap();
             for _ in 0..2 {
-                let wallet = client.wallet().read().await;
+                let wallet = client.db().read().await;
                 let txids: Vec<_> = wallet.wallet_transactions().keys().copied().collect();
                 assert_eq!(txids, [shared], "{alone} has no other payment");
                 assert_eq!(wallet.pq_balance(imported.first_account()), Ok(None));
@@ -2847,7 +2841,7 @@ mod nu8 {
             let account_id = imported.unwrap().first_account();
             client.sync_and_await().await.unwrap();
 
-            let wallet = client.wallet().read().await;
+            let wallet = client.db().read().await;
             let mut bytes = vec![];
             wallet.write(&mut bytes, &net.chain_type()).unwrap();
             let reloaded =
@@ -2977,7 +2971,7 @@ mod nu8 {
             mine(&net, vec![payment]).await;
             client.sync_and_await().await.unwrap();
 
-            client.wallet().write().await.clear_all();
+            client.db().write().await.clear_all();
             assert_eq!(balance(&client).await, (0, None));
             client.sync_and_await().await.unwrap();
             assert_eq!(balance(&client).await, (VALUE, Some(ACTIVATION)));
@@ -2991,7 +2985,7 @@ mod nu8 {
             mine(&net, vec![payment]).await;
             client.sync_and_await().await.unwrap();
 
-            let wallet = client.wallet().read().await;
+            let wallet = client.db().read().await;
             let chain_type = net.chain_type();
             let mut bytes = vec![];
             wallet.write(&mut bytes, &chain_type).unwrap();
@@ -3012,7 +3006,7 @@ mod nu8 {
             let mut client = create(&net, config).await;
             client.sync_and_await().await.unwrap();
             let second = zip32::AccountId::try_from(1).unwrap();
-            let receiver = client.wallet().read().await.pq_receivers(second)[0];
+            let receiver = client.db().read().await.pq_receivers(second)[0];
             let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE), (receiver, 7)]);
             mine(&net, vec![payment]).await;
 
@@ -3115,7 +3109,7 @@ mod nu8 {
 
             let chain_type = net.chain_type();
             let file = {
-                let wallet = client.wallet().read().await;
+                let wallet = client.db().read().await;
                 let mut current = vec![];
                 wallet.write(&mut current, &chain_type).unwrap();
                 let current =
@@ -3124,7 +3118,7 @@ mod nu8 {
             };
             let restored = crate::wallet::WalletDb::read(&file[..], chain_type).unwrap();
             assert!(restored.pq_receivers(ACCOUNT).is_empty());
-            *client.wallet().write().await = restored;
+            *client.db().write().await = restored;
 
             net.chain.write().await.pq_support = PqSupport::Served;
             client.sync_and_await().await.unwrap();
@@ -3226,7 +3220,7 @@ mod nu8 {
 
         /// The only transaction of the wallet.
         async fn stored(client: &LightClient) -> (TxId, Vec<u8>, Vec<BundleId>) {
-            let wallet = client.wallet().read().await;
+            let wallet = client.db().read().await;
             let [transaction] = wallet
                 .chain
                 .wallet_transactions
@@ -3260,7 +3254,7 @@ mod nu8 {
 
                 let chain_type = net.chain_type();
                 let mut file = vec![];
-                let wallet = client.wallet().read().await;
+                let wallet = client.db().read().await;
                 wallet.write(&mut file, &chain_type).unwrap();
                 let restored = crate::wallet::WalletDb::read(&file[..], chain_type).unwrap();
                 assert_eq!(
@@ -3336,7 +3330,7 @@ mod nu8 {
         }
 
         async fn configure(client: &LightClient, policy: UnrecognizedBundlePolicy) {
-            let mut wallet = client.wallet().write().await;
+            let mut wallet = client.db().write().await;
             wallet.wallet_settings.sync_config.unrecognized_bundles = policy;
         }
 
@@ -3368,7 +3362,7 @@ mod nu8 {
                 assert_eq!(failure(&mut client).await, (vec![NEW_VARIANT], ACTIVATION));
                 assert!(
                     client
-                        .wallet()
+                        .db()
                         .read()
                         .await
                         .chain

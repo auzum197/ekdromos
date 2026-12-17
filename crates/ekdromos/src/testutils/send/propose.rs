@@ -204,7 +204,7 @@ impl LightClient {
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
         let _ignore_error = self.pause_sync();
-        let mut wallet = self.wallet().write().await;
+        let mut wallet = self.db().write().await;
         let proposal = wallet.create_send_proposal(request, account_id)?;
         wallet.store_proposal(StoredProposal::Send {
             proposal: proposal.clone(),
@@ -229,7 +229,7 @@ impl LightClient {
         let request = transaction_request_from_receivers(receivers)
             .map_err(ProposeSendError::TransactionRequestFailed)?;
         let _ignore_error = self.pause_sync();
-        let mut wallet = self.wallet().write().await;
+        let mut wallet = self.db().write().await;
         let proposal = wallet.create_send_proposal(request, account_id)?;
         wallet.store_proposal(StoredProposal::Send {
             proposal: proposal.clone(),
@@ -244,7 +244,7 @@ impl LightClient {
         &mut self,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeShieldProposal, ProposeShieldError> {
-        let mut wallet = self.wallet().write().await;
+        let mut wallet = self.db().write().await;
         let proposal = wallet.create_shield_proposal(account_id)?;
         wallet.store_proposal(StoredProposal::Shield {
             proposal: proposal.clone(),
@@ -270,7 +270,7 @@ impl LightClient {
         address: ZcashAddress,
         account_id: zip32::AccountId,
     ) -> Result<Zatoshis, ProposeSendError> {
-        let mut wallet = self.wallet().write().await;
+        let mut wallet = self.db().write().await;
         let confirmed_balance = wallet.shielded_spendable_balance(account_id, false)?;
         let mut spendable_balance = confirmed_balance;
 
@@ -358,7 +358,7 @@ mod tests {
     async fn propose_shield_missing_scan_prerequisite() {
         let basic_client = create_basic_client().await;
         let propose_shield_result = basic_client
-            .wallet()
+            .db()
             .write()
             .await
             .create_shield_proposal(zip32::AccountId::ZERO);
@@ -377,7 +377,7 @@ mod tests {
 
         // TODO: store t addrs as concrete types instead of encoded
         let transparent_addresses = basic_client
-            .wallet()
+            .db()
             .read()
             .await
             .transparent_addresses()

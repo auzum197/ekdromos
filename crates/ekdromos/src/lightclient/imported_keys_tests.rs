@@ -41,7 +41,7 @@ use crate::{
 const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
 
 async fn ufvk(client: &LightClient) -> String {
-    let wallet = client.wallet().read().await;
+    let wallet = client.db().read().await;
     UnifiedFullViewingKey::try_from(wallet.account_keys(ACCOUNT).unwrap())
         .unwrap()
         .encode(&wallet.chain_type())
@@ -151,7 +151,7 @@ async fn outputs_at(
         };
     }
 
-    let wallet = client.wallet().read().await;
+    let wallet = client.db().read().await;
     let trees = wallet.shard_trees();
     let anchor = wallet.sync_state().last_known_chain_height().unwrap();
     let ironwood = witness!(IronwoodNote, trees.ironwood, &anchor);
@@ -195,7 +195,7 @@ async fn assert_same_data(
         shared.account_balance(account_id).await.unwrap(),
         own.account_balance(ACCOUNT).await.unwrap()
     );
-    let (shared, own) = (shared.wallet().read().await, own.wallet().read().await);
+    let (shared, own) = (shared.db().read().await, own.db().read().await);
     assert_eq!(
         shared
             .shielded_spendable_balance(account_id, false)
@@ -306,7 +306,7 @@ async fn spend_without_change_is_found() {
     let imported = host.import_ufvk(ufvk(&guest).await, 1.into()).await;
     let account_id = imported.unwrap().first_account();
     assert_same_data(&mut host, account_id, &mut guest).await;
-    let wallet = host.wallet().read().await;
+    let wallet = host.db().read().await;
     let notes = wallet.note_summaries::<IronwoodNote>(true);
     assert!(
         notes
@@ -347,7 +347,7 @@ async fn older_key_extends_the_wallet_below_its_birthday() {
         let imported = host.import_ufvk(ufvk(&guest).await, 2.into()).await;
         let account_id = imported.unwrap().first_account();
         assert_same_data(&mut host, account_id, &mut guest).await;
-        let wallet = host.wallet().read().await;
+        let wallet = host.db().read().await;
         assert!(wallet.sync_state().wallet_birthday() <= Some(2.into()));
     }
 }
@@ -378,13 +378,13 @@ async fn stopped_scan_continues_after_a_reload() {
     host.await_sync().await.unwrap();
     assert_eq!(host.account_balance(ACCOUNT).await.unwrap(), host_balance);
     {
-        let wallet = host.wallet().read().await;
+        let wallet = host.db().read().await;
         let spendable = wallet.shielded_spendable_balance(account_id, false);
         assert_eq!(spendable.unwrap().into_u64(), 0);
     }
 
     let bytes = host.encoded_wallet().await.unwrap();
-    *host.wallet().write().await = WalletDb::read(&bytes[..], net.chain_type()).unwrap();
+    *host.db().write().await = WalletDb::read(&bytes[..], net.chain_type()).unwrap();
     let mut events = host.subscribe_sync_events();
     assert_same_data(&mut host, account_id, &mut guest).await;
     let mut continued = vec![];
@@ -450,7 +450,7 @@ async fn key_before_the_first_sync_needs_no_second_scan() {
 }
 
 async fn scanned_heights(client: &LightClient) -> Vec<Option<u32>> {
-    let wallet = client.wallet().read().await;
+    let wallet = client.db().read().await;
     let heights = wallet
         .wallets()
         .map(|light_wallet| light_wallet.scanned_height);
@@ -566,7 +566,7 @@ async fn paused_wallet_does_not_change_until_it_is_resumed() {
     let account_id = imported.first_account();
     assert_same_data(&mut host, account_id, &mut guest).await;
 
-    host.set_wallet_paused(imported, true).await.unwrap();
+    host.wallet_mut(imported).set_paused(true).await.unwrap();
     let paused_at = scanned_heights(&host).await[1];
     let before = outputs_without_witnesses(&host, account_id).await;
     send(&net, &mut guest, &host_address, 40_000).await;
@@ -576,12 +576,12 @@ async fn paused_wallet_does_not_change_until_it_is_resumed() {
         assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
         assert_eq!(outputs_without_witnesses(&host, account_id).await, before);
         assert_eq!(scanned_heights(&host).await[1], paused_at);
-        let wallet = host.wallet().read().await;
+        let wallet = host.db().read().await;
         let spendable = wallet.shielded_spendable_balance(account_id, false);
         assert_eq!(spendable.unwrap().into_u64(), 0);
     }
 
-    host.set_wallet_paused(imported, false).await.unwrap();
+    host.wallet_mut(imported).set_paused(false).await.unwrap();
     assert_same_data(&mut host, account_id, &mut guest).await;
     assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
     let tip = net.chain.read().await.tip();
@@ -614,7 +614,7 @@ async fn reorg_below_a_paused_wallet_is_scanned_after_a_resume() {
         .unwrap();
     let account_id = imported.first_account();
     assert_same_data(&mut host, account_id, &mut guest).await;
-    host.set_wallet_paused(imported, true).await.unwrap();
+    host.wallet_mut(imported).set_paused(true).await.unwrap();
 
     {
         let mut chain = net.chain.write().await;
@@ -626,7 +626,7 @@ async fn reorg_below_a_paused_wallet_is_scanned_after_a_resume() {
     host.sync_and_await().await.unwrap();
     assert!(scanned_heights(&host).await[1] <= Some(fork));
 
-    host.set_wallet_paused(imported, false).await.unwrap();
+    host.wallet_mut(imported).set_paused(false).await.unwrap();
     assert_same_data(&mut host, account_id, &mut guest).await;
 }
 
@@ -683,7 +683,10 @@ async fn first_wallet_can_be_paused() {
         .unwrap();
     let account_id = imported.first_account();
     host.sync_and_await().await.unwrap();
-    host.set_wallet_paused(WalletId::FIRST, true).await.unwrap();
+    host.wallet_mut(WalletId::FIRST)
+        .set_paused(true)
+        .await
+        .unwrap();
     host.rescan_and_await().await.unwrap();
     assert_same_data(&mut host, account_id, &mut guest).await;
     assert_eq!(scanned_heights(&host).await[0], None);
@@ -694,12 +697,12 @@ async fn first_wallet_can_be_paused() {
     );
 
     // all wallets are paused, and the blocks are still followed
-    host.set_wallet_paused(imported, true).await.unwrap();
+    host.wallet_mut(imported).set_paused(true).await.unwrap();
     net.chain.write().await.mine_empty_blocks(5);
     host.sync_and_await().await.unwrap();
 
     for wallet_id in [WalletId::FIRST, imported] {
-        host.set_wallet_paused(wallet_id, false).await.unwrap();
+        host.wallet_mut(wallet_id).set_paused(false).await.unwrap();
     }
     assert_same_data(&mut host, account_id, &mut guest).await;
     assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
@@ -708,7 +711,7 @@ async fn first_wallet_can_be_paused() {
 /// The transactions of a wallet as text, for a comparison of all their fields. The ID of the wallet
 /// is not in it, because the same key has another ID in another wallet.
 async fn listed(client: &LightClient, wallet_id: Option<WalletId>) -> (String, String) {
-    let wallet = client.wallet().read().await;
+    let wallet = client.db().read().await;
     let (summaries, events) = match wallet_id {
         Some(wallet_id) => (
             wallet.wallet_transaction_summaries(wallet_id, false).await,
@@ -771,13 +774,13 @@ async fn each_wallet_has_the_transaction_list_of_its_own_wallet() {
     assert_ne!(listed(&host, None).await, first);
 
     let unknown = imported.next().unwrap();
-    let wallet = host.wallet().read().await;
+    let wallet = host.db().read().await;
     let refused = wallet.wallet_transaction_summaries(unknown, false).await;
     assert!(refused.is_err());
     drop(wallet);
 
     // the list is as of the last scanned block of the wallet
-    host.set_wallet_paused(imported, true).await.unwrap();
+    host.wallet_mut(imported).set_paused(true).await.unwrap();
     let paused = listed(&host, Some(imported)).await;
     let host_address = get_base_address(&host, PoolType::ORCHARD).await;
     let mut guest = guest;
@@ -796,15 +799,15 @@ async fn removed_wallet_leaves_no_data() {
     let stored = host.encoded_wallet().await.unwrap();
     assert!(contains(&stored, guest_key.as_bytes()));
 
-    let first = host.remove_wallet(WalletId::FIRST).await;
+    let first = host.wallet_mut(WalletId::FIRST).remove().await;
     assert!(matches!(
         first,
         Err(WalletChangeError::LightWallet(
             WalletRemovalError::FirstWallet
         ))
     ));
-    host.remove_wallet(imported).await.unwrap();
-    let again = host.remove_wallet(imported).await;
+    host.wallet_mut(imported).remove().await.unwrap();
+    let again = host.wallet_mut(imported).remove().await;
     assert!(matches!(
         again,
         Err(WalletChangeError::LightWallet(WalletRemovalError::Unknown(
@@ -815,20 +818,20 @@ async fn removed_wallet_leaves_no_data() {
     for _ in 0..2 {
         assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
         assert_eq!(listed(&host, None).await, listed(&reference, None).await);
-        let wallet = host.wallet().read().await;
+        let wallet = host.db().read().await;
         assert_eq!(wallet.wallets().count(), 1);
         assert_eq!(wallet.accounts().count(), 1);
         let transactions = wallet.wallet_transactions().values();
         assert!(transactions.clone().all(|transaction| {
             !transaction.has_outputs_of(|account_id| account_id.wallet_id == imported)
         }));
-        let reference = reference.wallet().read().await;
+        let reference = reference.db().read().await;
         assert_eq!(transactions.len(), reference.wallet_transactions().len());
         drop(wallet);
         let stored = host.encoded_wallet().await.unwrap();
         assert!(!contains(&stored, guest_key.as_bytes()));
         let reloaded = WalletDb::read(&stored[..], net.chain_type()).unwrap();
-        *host.wallet().write().await = reloaded;
+        *host.db().write().await = reloaded;
     }
 
     // the key can be imported again, also with the ID that is free now
@@ -864,12 +867,12 @@ async fn wallet_is_removed_during_a_sync() {
         events.recv().await.unwrap().event,
         SyncEvent::TxDiscovered { .. }
     ) {}
-    host.remove_wallet(imported).await.unwrap();
+    host.wallet_mut(imported).remove().await.unwrap();
     assert_ne!(host.sync_mode(), SyncMode::NotRunning);
     host.await_sync().await.unwrap();
     assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
     assert_eq!(listed(&host, None).await, listed(&reference, None).await);
-    assert_eq!(host.wallet().read().await.wallets().count(), 1);
+    assert_eq!(host.db().read().await.wallets().count(), 1);
 }
 
 /// A pause stops the scan for the wallet at once, and the sync continues for the others.
@@ -894,7 +897,7 @@ async fn pause_applies_during_a_sync() {
         events.recv().await.unwrap().event,
         SyncEvent::RangeScanned { .. }
     ) {}
-    host.set_wallet_paused(imported, true).await.unwrap();
+    host.wallet_mut(imported).set_paused(true).await.unwrap();
     assert_ne!(host.sync_mode(), SyncMode::NotRunning);
     let paused_at = scanned_heights(&host).await[1];
     let paused = outputs_without_witnesses(&host, account_id).await;
@@ -906,7 +909,7 @@ async fn pause_applies_during_a_sync() {
     assert_eq!(outputs_without_witnesses(&host, account_id).await, paused);
     assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
 
-    host.set_wallet_paused(imported, false).await.unwrap();
+    host.wallet_mut(imported).set_paused(false).await.unwrap();
     assert_same_data(&mut host, account_id, &mut guest).await;
 }
 
@@ -915,14 +918,17 @@ async fn pause_applies_during_a_sync() {
 async fn view_only_copy_has_no_secrets_and_needs_no_rescan() {
     let mut net = MockNet::launch().await;
     let (mut host, mut guest, imported) = host_with_guest(&mut net).await;
-    host.rename_wallet(imported, "Guest".into()).await.unwrap();
+    host.wallet_mut(imported)
+        .rename("Guest".into())
+        .await
+        .unwrap();
     let original = host.encoded_wallet().await.unwrap();
     let phrase = host.mnemonic_phrase().unwrap();
     let entropy = bip0039::Mnemonic::<bip0039::English>::from_phrase(phrase)
         .unwrap()
         .into_entropy();
     let spending_key = {
-        let wallet = host.wallet().read().await;
+        let wallet = host.db().read().await;
         let keys = wallet.account_keys(ACCOUNT).unwrap();
         zcash_keys::keys::UnifiedSpendingKey::try_from(keys)
             .unwrap()
@@ -950,7 +956,7 @@ async fn view_only_copy_has_no_secrets_and_needs_no_rescan() {
     .unwrap();
     assert_eq!(viewer.mnemonic_phrase(), None);
     {
-        let wallet = viewer.wallet().read().await;
+        let wallet = viewer.db().read().await;
         assert!(wallet.accounts().all(|(_, keys)| !keys.is_spending_key()));
         let names: Vec<_> = wallet
             .wallets()
@@ -958,10 +964,7 @@ async fn view_only_copy_has_no_secrets_and_needs_no_rescan() {
             .collect();
         assert_eq!(names, ["", "Guest"]);
         let scanned = wallet.sync_state().scan_ranges().to_vec();
-        assert_eq!(
-            scanned,
-            host.wallet().read().await.sync_state().scan_ranges()
-        );
+        assert_eq!(scanned, host.db().read().await.sync_state().scan_ranges());
     }
     assert_eq!(listed(&viewer, None).await, listed(&host, None).await);
 
@@ -991,21 +994,33 @@ async fn name_and_pause_of_a_wallet_are_stored() {
     let mut net = MockNet::launch().await;
     let mut host = net.client(HOSPITAL_MUSEUM_SEED).await;
     let unknown = WalletId::FIRST.next().unwrap();
-    assert!(host.rename_wallet(unknown, "a".into()).await.is_err());
-    assert!(host.set_wallet_paused(unknown, true).await.is_err());
+    assert!(host.wallet_mut(unknown).rename("a".into()).await.is_err());
+    assert!(host.wallet_mut(unknown).set_paused(true).await.is_err());
 
     let first = WalletId::FIRST;
-    host.rename_wallet(first, "Savings".into()).await.unwrap();
-    host.set_wallet_paused(first, true).await.unwrap();
+    host.wallet_mut(first)
+        .rename("Savings".into())
+        .await
+        .unwrap();
+    host.wallet_mut(first).set_paused(true).await.unwrap();
     let bytes = host.encoded_wallet().await.unwrap();
     let reloaded = WalletDb::read(&bytes[..], net.chain_type()).unwrap();
-    let [light_wallet] = reloaded.wallets().collect::<Vec<_>>()[..] else {
+    let stored: Vec<_> = reloaded.wallets().collect();
+    let [stored] = &stored[..] else {
         panic!("the client has one wallet");
     };
-    assert_eq!(
-        (light_wallet.name, light_wallet.is_paused),
-        ("Savings", true)
-    );
+    assert_eq!((stored.name.as_str(), stored.is_paused), ("Savings", true));
+
+    // a client without a chain source reads the stored wallets
+    let store = MemoryStore::default();
+    store.write(&bytes).unwrap();
+    let offline = LightClient::builder(net.chain_type()).open(store, Unlock::Plaintext);
+    let mut offline = offline.await.unwrap();
+    assert_eq!(offline.wallets().await, std::slice::from_ref(stored));
+    assert_eq!(offline.wallet(first).summary().await.as_ref(), Ok(stored));
+    assert!(offline.wallet(unknown).summary().await.is_err());
+    assert!(offline.wallet(first).balance(ACCOUNT).await.is_ok());
+    assert!(offline.sync_and_await().await.is_err());
 }
 
 #[tokio::test]

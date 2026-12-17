@@ -1,4 +1,4 @@
-//! [`crate::wallet::WalletDb`] methods associated with keys and address derivation.
+//! Keys and address derivation of the wallets of a client.
 
 use ekdromos_common::pq::PqKeyId;
 use pepper_sync::{
@@ -31,7 +31,7 @@ pub mod unified {
     use zcash_protocol::consensus::Parameters;
 
     /// The derivation identifier of an address in
-    /// [`WalletDb::unified_addresses`](crate::wallet::WalletDb::unified_addresses).
+    /// [`LightClient::unified_addresses`](crate::lightclient::LightClient::unified_addresses).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub enum WalletUnifiedAddressId {
         /// An address with shielded receivers, derived at a diversifier index.

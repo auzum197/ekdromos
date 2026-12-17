@@ -37,7 +37,7 @@ async fn reload_wallet_from_file() {
     let loaded_client = LightClient::open(store, chain_type, indexer_uri, Unlock::Plaintext)
         .await
         .unwrap();
-    let loaded_wallet = loaded_client.wallet().read().await;
+    let loaded_wallet = loaded_client.db().read().await;
 
     let expected_mnemonic = Mnemonic::from_phrase(CHIMNEY_BETTER_SEED.to_string()).unwrap();
 

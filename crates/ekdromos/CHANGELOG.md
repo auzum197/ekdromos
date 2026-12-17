@@ -10,28 +10,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Added
-- A wallet can have more than one wallet. Each has its own name, birthday, accounts, balances and
-  scan progress, and all share the blocks, transactions and note commitment trees.
-  - `import_ufvk` of `WalletDb` and `LightClient` adds a unified full viewing key. When the other
-    wallets are at the chain tip, sync scans the blocks from its birthday. All wallets that are
-    behind share one download. `SyncEvent::WalletScanned` reports the progress. The notes of the key
-    are not spendable until this scan is complete.
-  - `import_pq_address` of `WalletDb` and `LightClient` watches the post-quantum receiver of an
-    address that is unrelated to the other keys.
-  - `set_wallet_paused` of `WalletDb` and `LightClient` excludes a wallet from sync. Its data
-    stays as of one block. After a resume, the next sync scans the missed blocks. The client applies
-    a pause at once: it stops a running sync and starts it again without the wallet.
-  - `remove_wallet` of `WalletDb` and `LightClient` removes a wallet with its notes, coins,
-    addresses and the transactions that only it has. The first wallet cannot be removed.
-  - `wallet_transaction_summaries` and `wallet_events_of` of `WalletDb` and `LightClient`
-    give the transactions of one wallet, as a wallet with only its keys has them.
-- `LightClient::export_view_only`, `WalletDb::write_view_only` and
-  `wallet::disk::WalletEncoder::encode_view_only`: the wallet without its seed and spending keys. The
-  copy has all wallets and all scanned data.
-  - `rename_wallet` of `WalletDb` and `LightClient` sets the name.
-  - `WalletDb::wallets` lists the wallets, with the last block that each balance includes.
-- `WalletDb::accounts` and `WalletDb::account_keys`.
-- `LightClient::encoded_wallet`: the wallet in the encoding of its store, for a backup.
+- A `LightClient` can have more than one wallet. Each has its own name, birthday, accounts, balances
+  and scan progress. All share the blocks, the transactions, the note commitment trees and the sync.
+  - `LightClient::import_ufvk` adds a wallet for a unified full viewing key. When the other wallets
+    are at the chain tip, sync scans the blocks from its birthday. All wallets that are behind share
+    one download. `SyncEvent::WalletScanned` reports the progress. The notes of the key are not
+    spendable until this scan is complete.
+  - `LightClient::import_pq_address` adds a wallet for the post-quantum receiver of an address that is
+    unrelated to the other keys.
+  - `LightClient::wallets` lists the wallets, with the last block that each balance includes.
+  - `LightClient::wallet` gives a `lightclient::WalletHandle` to read one wallet: `summary`, `balance`,
+    `pq_balance`, `transactions`, `events`, `viewing_key` and `default_receivers`. The transactions of
+    one wallet are those that a client with only this wallet has.
+  - `LightClient::wallet_mut` gives a `lightclient::WalletHandleMut` to change one wallet.
+    - `set_paused` excludes it from sync. Its data stays as of one block. A running sync is stopped
+      and started again without the wallet. After a resume, sync scans the missed blocks.
+    - `remove` removes it with its notes, coins, addresses and the transactions that only it has. The
+      first wallet cannot be removed.
+    - `rename` sets its name.
+- `LightClient::export_view_only`: the wallets without their seed and spending keys, in the encoding
+  of a store. The copy has all wallets and all scanned data.
+- `LightClient::encoded_wallet`: the wallets in the encoding of the store, for a backup.
+- `LightClient::has_spending_keys`, `sync_status`, `note_summaries`, `coin_summaries` and
+  `pq_coin_summaries`.
+- `LightClient::is_encrypted`, `set_passphrase` and `remove_passphrase`.
 - `wallet::keys::unified::encode_unified_address`, `default_encoding`, `Revision` and
   `DEFAULT_ADDRESS_REVISION`,
   re-exported from `ekdromos_common`. Revision 2 of ZIP 316 gives a `zu` or `tu` address. It is
@@ -40,12 +42,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generated at. `encode` uses that revision. To show the address at another revision, give
   `address` to `encode_unified_address`.
 - `wallet::keys::unified::UnifiedAddressSpec`, re-exported from `ekdromos_common`.
-- `WalletDb::pq_receive_address` and `LightClient::pq_receive_address`: the `tu` address for
+- `LightWallet::pq_receive_address` and `LightClient::pq_receive_address`: the `tu` address for
   post-quantum payments, and whether it has a payment. It is available from NU8. ZIP 333 permits
   only the address at key index 0. The app must tell the user that payments to it are publicly
   linked, and get their agreement, before it shows the address again.
 - `wallet::keys::WalletAddressRef::PqTransparent`.
-- `WalletDb::received_totals` and `LightClient::received_totals`: the value that each address of
+- `LightWallet::received_totals` and `LightClient::received_totals`: the value that each address of
   the wallet received. `do_total_value_to_address` has only the addresses of others.
 - `wallet::UnrecognizedBundlePolicy`, the setting `unrecognized_bundles` of `SyncConfig` in the wallet
   settings. `Store` reads the known bundles and keeps the original bytes. `Fail` stops the sync.
@@ -55,21 +57,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a seed derives its receivers. A wallet without one watches the receivers of
   `import_pq_viewing_key`, which `export_pq_viewing_key` makes in a wallet with the seed.
   A later key can add receivers, and `PqKeyError::ChangedReceiver` rejects one that changes them.
-  `WalletDb::pq_balance` and `LightClient::pq_balance` give the balance and the height to which
-  it was scanned. `WalletDb::pq_coin_summaries` lists the coins. They are not in
+  `LightWallet::pq_balance` and `LightClient::pq_balance` give the balance and the height to which
+  it was scanned. `LightWallet::pq_coin_summaries` lists the coins. They are not in
   `AccountBalance` or `coin_summaries`. The server must report `pqCompactSupport`.
 - `wallet::summary::data::TransactionSummary::zip233_amount`: the amount a v7 transaction removes
   from circulation. `balance_delta` subtracts it for a sent transaction.
 - `address_signature`, re-exported from `ekdromos_common`: Orchard address signatures.
-  `wallet::WalletDb::address_signer`, `lightclient::LightClient::sign_spend_authority` and
+  `wallet::LightWallet::address_signer`, `lightclient::LightClient::sign_spend_authority` and
   `lightclient::LightClient::sign_receive_authority` sign with the wallet keys.
 - `wallet::disk::WalletFile` and `wallet::disk::WalletFileRef`: the decoded contents of a wallet
-  file with public fields, and the borrowed view a wallet is written from. `WalletDb::read`
-  and `WalletDb::write` go through them, so the file layout no longer touches wallet internals.
+  file with public fields, and the borrowed view a wallet is written from. `LightWallet::read`
+  and `LightWallet::write` go through them, so the file layout no longer touches wallet internals.
   Both live in `ekdromos_persistence` and are re-exported here.
 - `config::ChainType`, `wallet::WalletSettings` and `wallet::keys::unified::UnifiedAddressId`:
   `read` and `write` for their wallet-file encoding.
-- `wallet::WalletDb::transaction_summary` and `lightclient::LightClient::transaction_summary`:
+- `wallet::LightWallet::transaction_summary` and `lightclient::LightClient::transaction_summary`:
   summarize a single transaction by txid, returning `None` if the transaction is not in the wallet.
   Shares the construction path of `transaction_summaries`, so kind/value/fee always agree with the
   bulk view.
@@ -81,26 +83,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `moved_to` in the JSON of a transaction summary: the destination pool of a pool move, or null.
 
 ### Changed
-- The fields of `WalletDb` with keys and chain data are private. `wallet_transactions`,
-  `sync_state` and `shard_trees` are now methods that return a reference. `accounts` and
-  `account_keys` replace `unified_key_store`. For the other data and for write access, use the
-  getters of the `pepper_sync::wallet::traits`.
+- `wallet::LightWallet` is no longer public. A `LightClient` now has one or more wallets, and the
+  type that held one wallet is the private container of all of them. Use the methods of
+  `LightClient` and of its wallet handles. `LightClient::wallet()`, which gave the lock, is removed.
+  The entries of this version that name `LightWallet` describe functions that the client also has.
+- To read stored wallets without a network, open a `LightClient` from a builder with no sources.
+- The example `address_signature_wallet` is removed. `address_signature_lc` shows the same with a
+  client.
 - The account IDs of notes, coins, addresses and summaries are a `wallet::keys::WalletAccountId`,
   formerly a `zip32::AccountId`. Methods with an account parameter take both. A `zip32::AccountId`
-  is an account of `WalletId::FIRST`, the wallet that the wallet was created with.
-- `WalletDb::transparent_addresses` returns the map by value.
-- `wallet::disk::WalletEncoder` encrypts and encodes the wallet. It replaces `WalletDb::save`,
-  `is_encrypted`, `set_passphrase`, `set_passphrase_with_params`, `change_passphrase` and
-  `remove_passphrase`. `WalletDb::new` has no encryption parameter, and
-  `WalletDb::read_encrypted` also returns the encoder. For a wallet in a `LightClient`, use
-  `is_encrypted`, `set_passphrase` and `remove_passphrase` of the client.
+  is an account of `WalletId::FIRST`, the wallet that the client was created with.
+- `LightClient::transparent_addresses` has the addresses of all wallets.
 - The wallet file layout is version 44. It has a list of wallets with their accounts, and then the
   data that they share. Layouts 41 to 43 are still read. Earlier releases cannot read layout 44.
-- `WalletDb::unified_addresses` and `LightClient::unified_addresses` include the post-quantum
+- `LightWallet::unified_addresses` and `LightClient::unified_addresses` include the post-quantum
   `tu` addresses from NU8. The key is a `wallet::keys::unified::WalletUnifiedAddressId`, formerly a
-  `UnifiedAddressId`, and `WalletDb` returns the map by value. The value is a
+  `UnifiedAddressId`, and `LightWallet` returns the map by value. The value is a
   `WalletUnifiedAddress`, formerly a `UnifiedAddress`.
-- `wallet::WalletDb::generate_unified_address` and `lightclient::LightClient::generate_unified_address`
+- `wallet::LightWallet::generate_unified_address` and `lightclient::LightClient::generate_unified_address`
   take the `Revision` of the address, which the wallet file keeps, and return a
   `WalletUnifiedAddress`. They fail with `KeyError::SaplingClosedToDeposits` for a Sapling receiver when NU8 is active at the
   next block. The Sapling pool takes no new value from NU8 (ZIP 219). The wallet still scans and
@@ -133,7 +133,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `config::Birthday` is the birthday type of every `WalletConfig` variant: `ChainTip`,
   `Height(u32)` or `SaplingActivation`. `LightClient::create` resolves `ChainTip` to 100 blocks
   below the chain tip of the indexer and fails with `CreateError::ChainTip` if it cannot get
-  the tip. `WalletDb::new` has no indexer and fails with `WalletError::ChainTipUnknown`.
+  the tip. `LightWallet::new` has no indexer and fails with `WalletError::ChainTipUnknown`.
 - `WalletConfig::NewSeed` takes `birthday` in place of `chain_height`. A `Birthday::Height` is
   used as given. The 100 blocks are only subtracted for `Birthday::ChainTip`.
 - A `LightClient` saves its wallet without being asked. `create` writes the wallet to the store
@@ -141,8 +141,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retried. `LightClient::flush` waits for the store to hold every change and returns a
   `SaveError` if the save failed. `LightClient::close` stops sync and flushes.
   `LightClient::save_state` gives the result of each save.
-- `WalletDb::save_required` is replaced by a change count. `WalletDb::mark_dirty` records a
-  change and `WalletDb::subscribe_changes` watches the count.
+- `LightWallet::save_required` is replaced by a change count. `LightWallet::mark_dirty` records a
+  change and `LightWallet::subscribe_changes` watches the count.
 - `lightclient::store::MemoryStore`: a store that keeps the wallet in memory.
 - `LightClient::new` is replaced by `LightClient::create` and `LightClient::open`. Both take a
   `lightclient::store::WalletStore`, the chain type and the indexer URI. `create` fails with
@@ -154,11 +154,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LightClient::do_info` is now `server_info` and returns `Result<LightdInfo, Status>`.
 - `zingolib-price` no longer exists. `PriceList` and `Price` are in `ekdromos_common::price`, and
   the fetch with its `PriceError` is the new `price` module here.
-- `WalletDb::write` takes `&self`.
-- `WalletDb::read` and `WalletDb::read_encrypted` return `WalletError` in place of
+- `LightWallet::write` takes `&self`.
+- `LightWallet::read` and `LightWallet::read_encrypted` return `WalletError` in place of
   `io::Error`. A file that cannot be read is the new `WalletError::File`, which holds a
   `ekdromos_persistence::WalletFileError`.
-- `WalletDb::new`: address derivation errors now surface as `WalletError::KeyError` in every
+- `LightWallet::new`: address derivation errors now surface as `WalletError::KeyError` in every
   case, and a wallet file naming an account without keys fails with `KeyError::NoAccountKeys`.
 - The wallet history API now uses wallet event terminology. `ValueTransfer`,
   `ValueTransferKind`, `SentValueTransfer`, `SelfSendValueTransfer`, `ValueTransfers`, and
@@ -212,7 +212,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   moved to `testutils::send::error`.
 - `data::proposal` and `data::receivers`: moved to `testutils::send::proposal` and
   `testutils::send::receivers`.
-- `WalletDb::clear_proposal` and `wallet::utils::get_zcash_params_path`.
+- `LightWallet::clear_proposal` and `wallet::utils::get_zcash_params_path`.
 
 ## [5.0.0] - 2026-06-10
 
@@ -223,7 +223,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (CLI, mobile, PC) to handle sync failures.
 - impl TryFrom<&str> for `config::ChainType`
 - `config::InvalidChainType`
-- `lightclient::WalletMeta`: new public struct wrapping `WalletDb` with metadata and immutable wallet data
+- `lightclient::WalletMeta`: new public struct wrapping `LightWallet` with metadata and immutable wallet data
   stored outside the lock.
 - `lightclient::LightClient`:
   - `chain_type` method: lock-free access to `ChainType`
@@ -231,7 +231,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `mnemonic_phrase` method: lock-free access to the wallet's mnemonic phrase
   - `wallet_path` method returns wallet file path
   - `wallet_dir` method returns path to directory which holds wallet file
-  - `wallet` method: returns `&Arc<RwLock<WalletDb>>`, replacing the former public field
+  - `wallet` method: returns `&Arc<RwLock<LightWallet>>`, replacing the former public field
   - `indexer: GrpcIndexer` field: owning the indexer connection directly
   - `backup_wallet_file` method to replace `ZingoConfig` method
   - updated `Debug` impl
@@ -255,7 +255,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     constructs a new `GrpcIndexer` internally (`set_uri` was removed upstream).
   - `server_uri`: renamed `indexer_uri`
   - `set_server`: renamed `set_indexer_uri`
-  - `pub wallet: Arc<RwLock<WalletDb>>` field is now private. replaced by `wallet` method.
+  - `pub wallet: Arc<RwLock<LightWallet>>` field is now private. replaced by `wallet` method.
   - `new` constructor: removed `chain_height` parameter which is now within the config
 - `lightclient::error::LightClientError`: removed `TorClientError` variant.
 - `config` module:
@@ -292,7 +292,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `get_donation_address_for_chain` fn moved to lib.rs and renamed `get_zennies_for_zingo_address`
       now takes `ChainType` instead of `&ChainType`
   - `construct_lightwalletd_uri` fn: now returns result for handling URI errors
-- `wallet::WalletDb`:
+- `wallet::LightWallet`:
   - `pub network: ChainType` field is now private. Use `LightClient::chain_type()`.
   - `pub birthday: BlockHeight` field is now private. Use `LightClient::birthday()`.
   - `new` constructor:
@@ -345,7 +345,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - `get_log_path()` method
   - `ZingoConfigBuilder::set_logfile_name()` method.
   - `load_clientconfig`: replaced by zingo config builder pattern (`ZingoConfigBuilder`)
-- `wallet::WalletDb`: `mnemonic` method.
+- `wallet::LightWallet`: `mnemonic` method.
 - `testutils::lightclient::new_client_from_save_buffer`
 - `wallet::WalletBase`: no longer public. public functionality replaced by `config::WalletConfig`
 - `lightclient::LightClient`:
@@ -378,7 +378,7 @@ to transmission.
   - `SendError` variant added
   - `FileError` removed From impl for std::io::error
 - `lightclient::error::SendError` - now includes all error types related to sending such as transmission and proposal errors.
-- `wallet::WalletDb`:
+- `wallet::LightWallet`:
   - removed `send_progress` field
   - `remove_unconfirmed_transactions` method renamed to `remove_failed_transactions` and now only removes transactions with the
 new `Failed` status. Also now returns `wallet::error::WalletError`. No longer resets spends as spends are now reset when

@@ -1,4 +1,4 @@
-//! Core module, containing `crate::wallet::WalletDb` with methods for all wallet functionality.
+//! The wallets of a client: their keys, addresses, balances and transactions.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -28,6 +28,7 @@ pub mod utils;
 // these mods contain pieces of the impl WalletDb
 pub mod balance;
 mod chain;
+mod db;
 pub mod disk;
 pub mod keys;
 pub mod light_wallet;
@@ -41,6 +42,12 @@ pub mod transaction;
 mod zcb_traits;
 
 pub use ekdromos_persistence::{WalletSettings, encryption};
+
+// An app has no use for the type, so only the tests can name it.
+#[cfg(any(test, feature = "testutils"))]
+pub use db::WalletDb;
+#[cfg(not(any(test, feature = "testutils")))]
+pub(crate) use db::WalletDb;
 pub use pepper_sync::config::{
     PerformanceLevel, SyncConfig, TransparentAddressDiscovery, TransparentAddressDiscoveryScopes,
     UnrecognizedBundlePolicy,
@@ -78,35 +85,6 @@ pub(crate) struct WalletBase {
     pub(crate) mnemonic: Option<Mnemonic>,
     pub(crate) birthday: BlockHeight,
     pub(crate) wallet_settings: WalletSettings,
-}
-
-/// In-memory wallet data struct
-///
-/// The `mnemonic` can be `None` in the case of a wallet created directly from UFVKs or USKs.
-///
-/// As no relevant transactions related to this wallet will exist below the wallet's birthday, sync will start from
-/// `birthday` block height.
-///
-/// Every change to wallet state due to sync, send or creating addresses is counted.
-/// A [`disk::WalletEncoder`] returns the bytes to be persisted when the count has moved since the last save. A [`crate::lightclient::LightClient`] saves its wallet this way without being asked.
-#[derive(Debug)]
-pub struct WalletDb {
-    /// Blockchain network type
-    chain_type: ChainType,
-    /// It always has [`WalletId::FIRST`]. Only that one can have a mnemonic.
-    wallets: BTreeMap<WalletId, LightWallet>,
-    pub(crate) chain: ChainState,
-    pub wallet_settings: WalletSettings,
-    /// The current and historical daily price of zec.
-    pub price_list: PriceList,
-    /// The proposal the test harness is about to send. The wallet is watch-only, so this
-    /// exists only for the tests.
-    #[cfg(any(test, feature = "testutils"))]
-    pub(crate) send_proposal: Option<crate::testutils::send::proposal::StoredProposal>,
-    /// Advisory output locks held by in-flight proposals. Not persisted.
-    output_locks: OutputLocks,
-    /// Counts changes to the wallet state.
-    changes: watch::Sender<u64>,
 }
 
 impl WalletDb {

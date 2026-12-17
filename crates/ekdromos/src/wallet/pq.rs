@@ -1,4 +1,4 @@
-//! Post-quantum transparent funds of [`WalletDb`].
+//! Post-quantum transparent funds of the wallets of a client.
 
 use std::collections::BTreeMap;
 

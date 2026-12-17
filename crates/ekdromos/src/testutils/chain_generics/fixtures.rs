@@ -373,18 +373,19 @@ where
         )
     );
 
-    let received_change_from_transaction_2 = secondary
-        .wallet()
-        .read()
-        .await
-        .sum_queried_output_values(OutputQuery {
-            spend_status: OutputSpendStatusQuery::only_unspent(),
-            pools: OutputPoolQuery::one_pool(PoolType::Shielded(ShieldedPool::Orchard)),
-        });
+    let received_change_from_transaction_2 =
+        secondary
+            .db()
+            .read()
+            .await
+            .sum_queried_output_values(OutputQuery {
+                spend_status: OutputSpendStatusQuery::only_unspent(),
+                pools: OutputPoolQuery::one_pool(PoolType::Shielded(ShieldedPool::Orchard)),
+            });
     // if 10_000 or more change, would have used a smaller note
     assert!(received_change_from_transaction_2 < 10_000);
 
-    let secondary_wallet = secondary.wallet().read().await;
+    let secondary_wallet = secondary.db().read().await;
     let spent_sapling_outputs = secondary_wallet
         .wallet_outputs::<SaplingNote>()
         .into_iter()
@@ -433,7 +434,7 @@ pub async fn shpool_to_pool_insufficient_error<CC>(
         from_inputs::propose(
             &mut secondary,
             vec![(
-                tertiary.wallet().read().await.get_address(pool).as_str(),
+                tertiary.db().read().await.get_address(pool).as_str(),
                 tertiary_fund,
                 None,
             )],
@@ -467,7 +468,7 @@ where
         from_inputs::propose(
             &mut secondary,
             vec![(
-                tertiary.wallet().read().await.get_address(pool).as_str(),
+                tertiary.db().read().await.get_address(pool).as_str(),
                 try_amount,
                 None,
             )],

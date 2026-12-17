@@ -21,11 +21,11 @@ use chain_router::{
 use lightwallet_grpc_client::{GrpcIndexer, TcpConnector};
 use pepper_sync::{
     SyncStrategy,
-    error::SyncError,
+    error::{SyncError, SyncStatusError},
     events::SyncEmitter,
-    keys::{WalletAccountId, WalletId, transparent::TransparentAddressId},
-    sync::SyncResult,
-    wallet::SyncMode,
+    keys::{KeyId, WalletAccountId, WalletId, transparent::TransparentAddressId},
+    sync::{SyncResult, SyncStatus},
+    wallet::{NoteInterface, SyncMode},
 };
 
 use crate::wallet::pq::{PqBalance, PqKeyError, PqReceiveAddress};
@@ -45,9 +45,11 @@ use crate::{
             ReceiverSelection, Revision, UnifiedAddressId, WalletUnifiedAddress,
             WalletUnifiedAddressId,
         },
+        light_wallet::WalletSummary,
         light_wallet::{UnknownWallet, WalletRemovalError},
         summary::data::{
-            ReceivedTotals, TransactionSummaries, TransactionSummary, WalletEvents,
+            CoinSummary, NoteSummaries, PqCoinSummary, ReceivedTotals, TransactionSummaries,
+            TransactionSummary, WalletEvents,
             finsight::{TotalMemoBytesToAddress, TotalSendsToAddress, TotalValueToAddress},
         },
     },
@@ -111,7 +113,131 @@ pub enum Unlock {
     Passphrase(String),
 }
 
-/// Struct which owns and manages the [`crate::wallet::WalletDb`]. Responsible for network operations such as
+/// One wallet of a [`LightClient`], from [`LightClient::wallet`].
+///
+/// A wallet has its own keys, addresses, balances and transactions. All wallets of a client share
+/// the downloaded chain data and the sync.
+#[derive(Clone, Copy)]
+pub struct WalletHandle<'a> {
+    client: &'a LightClient,
+    wallet_id: WalletId,
+}
+
+impl WalletHandle<'_> {
+    /// The ID of the wallet.
+    pub fn id(&self) -> WalletId {
+        self.wallet_id
+    }
+
+    /// The name, the birthday, the pause state and the last scanned block.
+    pub async fn summary(&self) -> Result<WalletSummary, UnknownWallet> {
+        let db = self.client.db().read().await;
+        db.wallets()
+            .find(|summary| summary.wallet_id == self.wallet_id)
+            .ok_or(UnknownWallet(self.wallet_id))
+    }
+
+    /// The balance of a ZIP 32 account of the wallet. A wallet from a viewing key has only
+    /// [`zip32::AccountId::ZERO`].
+    pub async fn balance(&self, account: zip32::AccountId) -> Result<AccountBalance, BalanceError> {
+        let db = self.client.db().read().await;
+        db.account_balance(self.wallet_id.account(account))
+    }
+
+    /// The post-quantum transparent balance of an account, or `None` if the wallet watches no
+    /// receivers of it.
+    pub async fn pq_balance(
+        &self,
+        account: zip32::AccountId,
+    ) -> Result<Option<PqBalance>, zcash_protocol::value::BalanceError> {
+        let db = self.client.db().read().await;
+        db.pq_balance(self.wallet_id.account(account))
+    }
+
+    /// The transactions of the wallet, sorted by confirmation status (confirmed first) and then by
+    /// block height (lowest first). `reverse_sort` reverses the sequence.
+    ///
+    /// Each has only the notes and coins of this wallet, so a payment from another wallet of the
+    /// client is a received one. This copies the transactions of the wallet.
+    pub async fn transactions(
+        &self,
+        reverse_sort: bool,
+    ) -> Result<TransactionSummaries, SummaryError> {
+        let db = self.client.db().read().await;
+        db.wallet_transaction_summaries(self.wallet_id, reverse_sort)
+            .await
+    }
+
+    /// The wallet events of [`LightClient::wallet_events`] for this wallet, see
+    /// [`Self::transactions`].
+    pub async fn events(&self, sort_highest_to_lowest: bool) -> Result<WalletEvents, SummaryError> {
+        let db = self.client.db().read().await;
+        db.wallet_events_of(self.wallet_id, sort_highest_to_lowest)
+            .await
+    }
+
+    /// The unified full viewing key of an account in its ZIP 316 encoding. `import_ufvk` of another
+    /// client takes it.
+    pub async fn viewing_key(&self, account: zip32::AccountId) -> Result<String, KeyError> {
+        let db = self.client.db().read().await;
+        let keys = db
+            .account_keys(self.wallet_id.account(account))
+            .ok_or(KeyError::NoAccountKeys)?;
+        zcash_keys::keys::UnifiedFullViewingKey::try_from(keys)?
+            .encode(&db.chain_type())
+            .map_err(|_| KeyError::NoViewCapability)
+    }
+
+    /// The receivers that a new unified address of an account gets by default, or `None` if its keys
+    /// can view no shielded pool.
+    pub async fn default_receivers(
+        &self,
+        account: zip32::AccountId,
+    ) -> Result<Option<ReceiverSelection>, KeyError> {
+        let db = self.client.db().read().await;
+        db.account_keys(self.wallet_id.account(account))
+            .map(|keys| keys.default_receivers())
+            .ok_or(KeyError::NoAccountKeys)
+    }
+}
+
+/// One wallet of a [`LightClient`], from [`LightClient::wallet_mut`].
+pub struct WalletHandleMut<'a> {
+    client: &'a mut LightClient,
+    wallet_id: WalletId,
+}
+
+impl WalletHandleMut<'_> {
+    /// Sets the name that the user sees. The client does not use it.
+    pub async fn rename(self, name: String) -> Result<(), UnknownWallet> {
+        let mut db = self.client.db().write().await;
+        db.rename_wallet(self.wallet_id, name)
+    }
+
+    /// Excludes the wallet from sync, or includes it again.
+    ///
+    /// A pause applies at once: a running sync is stopped and started again without the wallet. The
+    /// data of a paused wallet stays as of [`WalletSummary::scanned_height`], and sources get no
+    /// request for its transparent addresses. After a resume, sync scans the missed blocks when the
+    /// other wallets are at the chain tip.
+    pub async fn set_paused(self, is_paused: bool) -> Result<(), WalletChangeError<UnknownWallet>> {
+        let wallet_id = self.wallet_id;
+        self.client
+            .change_wallets(|db| db.set_wallet_paused(wallet_id, is_paused))
+            .await
+    }
+
+    /// Removes the wallet with its notes, coins, addresses and the transactions that only it has. A
+    /// running sync is stopped and started again. The first wallet cannot be removed.
+    pub async fn remove(self) -> Result<(), WalletChangeError<WalletRemovalError>> {
+        let wallet_id = self.wallet_id;
+        self.client
+            .change_wallets(|db| db.remove_wallet(wallet_id))
+            .await
+    }
+}
+
+/// A light client of the chain: one or more wallets and the chain data that they share. Responsible for network operations such as
 /// storing the indexer URI, creating gRPC clients and syncing the wallet to the blockchain.
 ///
 /// `sync_mode` publishes the [`pepper_sync::wallet::SyncMode`] to the sync engine, which wakes on every change.
@@ -369,9 +495,14 @@ impl LightClient {
             .map(|m| m.phrase().to_string())
     }
 
-    /// Returns a reference to the locked mutable wallet state.
-    // TODO: remove this from public API and replace with APIs to pass through all wallet methods without the consumer having access to the rwlock
-    pub fn wallet(&self) -> &Arc<RwLock<WalletDb>> {
+    /// The lock that holds the wallets and their shared chain data. Only the tests can use it.
+    #[cfg(any(test, feature = "testutils"))]
+    pub fn db(&self) -> &Arc<RwLock<WalletDb>> {
+        &self.wallet.wallet_data
+    }
+
+    #[cfg(not(any(test, feature = "testutils")))]
+    pub(crate) fn db(&self) -> &Arc<RwLock<WalletDb>> {
         &self.wallet.wallet_data
     }
 
@@ -402,26 +533,33 @@ impl LightClient {
         Ok(self.sources.info().await?.value)
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::generate_unified_address`].
+    /// Returns a new unified address for the given `receivers` and `account_id`, adding this new unified address to
+    /// the wallet. The wallet file keeps `revision` with the address.
+    ///
+    /// Fails for a Sapling receiver when NU8 is active at the next block, because the Sapling pool takes no new
+    /// value from NU8 (ZIP 219).
     pub async fn generate_unified_address(
         &mut self,
         receivers: ReceiverSelection,
         revision: Revision,
         account_id: impl Into<WalletAccountId>,
     ) -> Result<(UnifiedAddressId, WalletUnifiedAddress), KeyError> {
-        self.wallet()
+        self.db()
             .write()
             .await
             .generate_unified_address(receivers, revision, account_id)
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::generate_transparent_address`].
+    /// Generates a new transparent address of `external` scope for the given `account_id`.
+    /// The new address is added to the wallet and returned.
+    ///
+    /// If `enforce_no_gap` is `true`, an error is returned if the latest transparent address has not received funds.
     pub async fn generate_transparent_address(
         &mut self,
         account_id: impl Into<WalletAccountId>,
         enforce_no_gap: bool,
     ) -> Result<(TransparentAddressId, TransparentAddress), KeyError> {
-        self.wallet()
+        self.db()
             .write()
             .await
             .generate_transparent_address(account_id, enforce_no_gap)
@@ -436,7 +574,7 @@ impl LightClient {
         address: &orchard::Address,
         message: &[u8],
     ) -> Result<SpendAuthoritySignature, SignError> {
-        let signer = self.wallet().read().await.address_signer(address)?;
+        let signer = self.db().read().await.address_signer(address)?;
         let message = message.to_vec();
         tokio::task::spawn_blocking(move || signer.sign_spend_authority(&message, rand::rng()))
             .await
@@ -450,105 +588,161 @@ impl LightClient {
         address: &orchard::Address,
         message: &[u8],
     ) -> Result<ReceiveAuthoritySignature, SignError> {
-        let signer = self.wallet().read().await.address_signer(address)?;
+        let signer = self.db().read().await.address_signer(address)?;
         signer.sign_receive_authority(message, rand::rng())
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::unified_addresses`].
+    /// The unified addresses of the wallet, each with the revision that it was generated at. Those
+    /// with shielded receivers are first.
+    ///
+    /// From NU8, each watched post-quantum receiver has its own address. To select one for a new
+    /// payment, use [`Self::pq_receive_address`]. Only Revision 2 of ZIP 316 can encode it, see
+    /// [`crate::wallet::keys::unified::DEFAULT_ADDRESS_REVISION`].
     pub async fn unified_addresses(
         &self,
     ) -> BTreeMap<WalletUnifiedAddressId, WalletUnifiedAddress> {
-        self.wallet().read().await.unified_addresses()
+        self.db().read().await.unified_addresses()
     }
 
     /// Returns the wallet's transparent addresses and their derivation identifiers.
     pub async fn transparent_addresses(&self) -> BTreeMap<TransparentAddressId, String> {
-        self.wallet().read().await.transparent_addresses()
+        self.db().read().await.transparent_addresses()
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::account_balance`].
+    /// The balances of an account in each pool. A bare ZIP 32 account is an account of the first
+    /// wallet. For another wallet, use [`WalletHandle::balance`].
     pub async fn account_balance(
         &self,
         account_id: impl Into<WalletAccountId>,
     ) -> Result<AccountBalance, BalanceError> {
-        self.wallet().read().await.account_balance(account_id)
+        self.db().read().await.account_balance(account_id)
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::pq_balance`].
+    /// The balance of `account_id`, or `None` if the wallet watches no receivers of the account.
+    ///
+    /// A wallet without a seed watches receivers only after [`Self::import_pq_viewing_key`].
     pub async fn pq_balance(
         &self,
         account_id: impl Into<WalletAccountId>,
     ) -> Result<Option<PqBalance>, zcash_protocol::value::BalanceError> {
-        self.wallet().read().await.pq_balance(account_id)
+        self.db().read().await.pq_balance(account_id)
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::pq_receive_address`].
+    /// The address for post-quantum payments to `account_id`. It is always the one at key index 0,
+    /// because the initial restrictions of ZIP 333 permit no other.
+    ///
+    /// Payments to it are publicly linked. ZIP 333 permits an app to show it again only after the
+    /// user was told so and agreed. The wallet does not know when an address is shown, so the app
+    /// must do this. A payment to the address also counts as shown, see
+    /// [`PqReceiveAddress::is_used`].
+    ///
+    /// Fails before NU8, and in a wallet without a seed before [`Self::import_pq_viewing_key`].
+    /// A payment is found only if the server has post-quantum data. [`PqBalance::scanned_height`]
+    /// stays below the chain tip if it has none.
     pub async fn pq_receive_address(
         &self,
         account_id: impl Into<WalletAccountId>,
     ) -> Result<PqReceiveAddress, PqKeyError> {
-        self.wallet().write().await.pq_receive_address(account_id)
+        self.db().write().await.pq_receive_address(account_id)
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::export_pq_viewing_key`].
+    /// Encodes the watched receivers of `account_id` as a unified incoming viewing key, for
+    /// [`Self::import_pq_viewing_key`] in a wallet without the seed.
     pub async fn export_pq_viewing_key(
         &self,
         account_id: impl Into<WalletAccountId>,
     ) -> Result<String, PqKeyError> {
-        self.wallet().read().await.export_pq_viewing_key(account_id)
+        self.db().read().await.export_pq_viewing_key(account_id)
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::import_pq_viewing_key`].
+    /// Watches the post-quantum receivers in `viewing_key`, a Revision 2 unified incoming viewing
+    /// key, for `account_id`. A unified full viewing key cannot derive them. Other items of the
+    /// key are not used.
+    ///
+    /// A later key can only add receivers. It fails with [`PqKeyError::ChangedReceiver`] if it
+    /// changes one that the wallet watches. The next sync scans for new receivers from the NU8
+    /// activation or the birthday.
+    ///
+    /// The key must belong to the same owner as the account. To watch an unrelated address, use
+    /// [`Self::import_pq_address`].
     pub async fn import_pq_viewing_key(
         &mut self,
         account_id: impl Into<WalletAccountId>,
         viewing_key: &str,
     ) -> Result<(), PqKeyError> {
-        self.wallet()
+        self.db()
             .write()
             .await
             .import_pq_viewing_key(account_id, viewing_key)
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::import_ufvk`].
+    /// Adds the keys of `ufvk` in a new wallet, which shares the blocks, transactions and note
+    /// commitment trees of the wallet. The key can be unrelated to the other keys.
+    ///
+    /// The wallet has one account, [`WalletId::first_account`]. The next sync scans the
+    /// blocks from `birthday` that the client already has when the other wallets are at the chain
+    /// tip. Until then, the notes of this wallet are not spendable, because their spends can be
+    /// unknown.
     pub async fn import_ufvk(
         &mut self,
         ufvk: String,
         birthday: BlockHeight,
     ) -> Result<WalletId, WalletImportError> {
-        self.wallet().write().await.import_ufvk(ufvk, birthday)
+        self.db().write().await.import_ufvk(ufvk, birthday)
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::rename_wallet`].
-    pub async fn rename_wallet(
-        &mut self,
-        wallet_id: WalletId,
-        name: String,
-    ) -> Result<(), UnknownWallet> {
-        self.wallet().write().await.rename_wallet(wallet_id, name)
+    /// The wallets of the client, in the sequence of their IDs. The first one is the wallet that the
+    /// client was created with.
+    pub async fn wallets(&self) -> Vec<WalletSummary> {
+        self.db().read().await.wallets().collect()
     }
 
-    /// Excludes a wallet from sync, or includes it again, see
-    /// [`crate::wallet::WalletDb::set_wallet_paused`].
-    ///
-    /// A pause applies at once: a running sync is stopped and started again without the wallet.
-    pub async fn set_wallet_paused(
-        &mut self,
-        wallet_id: WalletId,
-        is_paused: bool,
-    ) -> Result<(), WalletChangeError<UnknownWallet>> {
-        self.change_wallets(|wallet| wallet.set_wallet_paused(wallet_id, is_paused))
-            .await
+    /// One wallet of the client, to read its data.
+    pub fn wallet(&self, wallet_id: WalletId) -> WalletHandle<'_> {
+        WalletHandle {
+            client: self,
+            wallet_id,
+        }
     }
 
-    /// Removes a wallet, see [`crate::wallet::WalletDb::remove_wallet`]. A running sync is
-    /// stopped and started again.
-    pub async fn remove_wallet(
-        &mut self,
-        wallet_id: WalletId,
-    ) -> Result<(), WalletChangeError<WalletRemovalError>> {
-        self.change_wallets(|wallet| wallet.remove_wallet(wallet_id))
-            .await
+    /// One wallet of the client, to change it.
+    pub fn wallet_mut(&mut self, wallet_id: WalletId) -> WalletHandleMut<'_> {
+        WalletHandleMut {
+            client: self,
+            wallet_id,
+        }
+    }
+
+    /// Whether a wallet of the client has a spending key.
+    pub async fn has_spending_keys(&self) -> bool {
+        let db = self.db().read().await;
+        db.accounts().any(|(_, keys)| keys.is_spending_key())
+    }
+
+    /// Scan range coverage and cumulative scanned counts, see [`pepper_sync::sync_status`]. Fails
+    /// before the first sync.
+    pub async fn sync_status(&self) -> Result<SyncStatus, SyncStatusError<WalletError>> {
+        pepper_sync::sync_status(&*self.db().read().await).await
+    }
+
+    /// The shielded notes of one pool, of all wallets.
+    pub async fn note_summaries<N>(&self, include_spent_notes: bool) -> NoteSummaries
+    where
+        N: NoteInterface<KeyId = KeyId>,
+    {
+        let db = self.db().read().await;
+        db.note_summaries::<N>(include_spent_notes)
+    }
+
+    /// The transparent coins of all wallets.
+    pub async fn coin_summaries(&self, include_spent_coins: bool) -> Vec<CoinSummary> {
+        self.db().read().await.coin_summaries(include_spent_coins)
+    }
+
+    /// The post-quantum transparent coins of all wallets.
+    pub async fn pq_coin_summaries(&self, include_spent_coins: bool) -> Vec<PqCoinSummary> {
+        let db = self.db().read().await;
+        db.pq_coin_summaries(include_spent_coins)
     }
 
     /// Makes a change that a running sync must not miss. Sync has its keys from its start, so it is
@@ -564,7 +758,7 @@ impl LightClient {
             self.stop_sync().map_err(LightClientError::from)?;
             let _stopped = self.await_sync().await;
         }
-        let changed = change(&mut *self.wallet().write().await);
+        let changed = change(&mut *self.db().write().await);
         if was_running {
             self.sync().await?;
             if mode == SyncMode::Paused {
@@ -572,32 +766,6 @@ impl LightClient {
             }
         }
         changed.map_err(WalletChangeError::LightWallet)
-    }
-
-    /// Wrapper for [`crate::wallet::WalletDb::wallet_transaction_summaries`].
-    pub async fn wallet_transaction_summaries(
-        &self,
-        wallet_id: WalletId,
-        reverse_sort: bool,
-    ) -> Result<TransactionSummaries, SummaryError> {
-        self.wallet()
-            .read()
-            .await
-            .wallet_transaction_summaries(wallet_id, reverse_sort)
-            .await
-    }
-
-    /// Wrapper for [`crate::wallet::WalletDb::wallet_events_of`].
-    pub async fn wallet_events_of(
-        &self,
-        wallet_id: WalletId,
-        sort_highest_to_lowest: bool,
-    ) -> Result<WalletEvents, SummaryError> {
-        self.wallet()
-            .read()
-            .await
-            .wallet_events_of(wallet_id, sort_highest_to_lowest)
-            .await
     }
 
     /// The wallet without its seed and spending keys, in the encoding of a wallet store. A client
@@ -614,89 +782,92 @@ impl LightClient {
             Encryption::Passphrase(config) => Some(config),
         };
         let encoder = WalletEncoder::new(encryption)?;
-        encoder.encode_view_only(&mut *self.wallet().write().await)
+        encoder.encode_view_only(&mut *self.db().write().await)
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::import_pq_address`].
+    /// Watches the post-quantum receiver of `address` in a new wallet, which shares the blocks and
+    /// transactions of the wallet. The address can be unrelated to the other keys. Its other
+    /// receivers are not watched.
+    ///
+    /// The wallet has one account, [`WalletId::first_account`], with its own balance and scan
+    /// progress. The next sync finds the payments from the NU8 activation or `birthday`.
     pub async fn import_pq_address(
         &mut self,
         address: &str,
         birthday: BlockHeight,
     ) -> Result<WalletId, WalletImportError> {
-        self.wallet()
-            .write()
-            .await
-            .import_pq_address(address, birthday)
+        self.db().write().await.import_pq_address(address, birthday)
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::transaction_summaries`].
+    /// Returns summaries of all transactions in the wallet, sorted by confirmation status (confirmed first) and then
+    /// blockheight (lowest first).
+    ///
+    /// `reverse_sort` will sort by unconfirmed first and then highest first.
     pub async fn transaction_summaries(
         &self,
         reverse_sort: bool,
     ) -> Result<TransactionSummaries, SummaryError> {
-        self.wallet()
+        self.db()
             .read()
             .await
             .transaction_summaries(reverse_sort)
             .await
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::transaction_summary`].
+    /// Returns a summary of the wallet transaction with the given `txid`, or `None` if the
+    /// transaction is not in the wallet.
     pub async fn transaction_summary(
         &self,
         txid: TxId,
     ) -> Result<Option<TransactionSummary>, SummaryError> {
-        self.wallet().read().await.transaction_summary(txid)
+        self.db().read().await.transaction_summary(txid)
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::wallet_events`].
+    /// Provides the wallet events related to this capability.
+    /// Transaction-backed events group notes sent to the same receiver.
     pub async fn wallet_events(
         &self,
         sort_highest_to_lowest: bool,
     ) -> Result<WalletEvents, SummaryError> {
-        self.wallet()
+        self.db()
             .read()
             .await
             .wallet_events(sort_highest_to_lowest)
             .await
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::messages_containing`].
+    /// Provides wallet events with the recipient address `filter`, or a memo that contains it. A
+    /// unified address matches in each revision.
     pub async fn messages_containing(
         &self,
         filter: Option<&str>,
     ) -> Result<WalletEvents, SummaryError> {
-        self.wallet().read().await.messages_containing(filter).await
+        self.db().read().await.messages_containing(filter).await
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::do_total_memobytes_to_address`].
+    /// The total size of the memos that the wallets sent to each address.
     pub async fn do_total_memobytes_to_address(
         &self,
     ) -> Result<TotalMemoBytesToAddress, SummaryError> {
-        self.wallet()
-            .read()
-            .await
-            .do_total_memobytes_to_address()
-            .await
+        self.db().read().await.do_total_memobytes_to_address().await
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::do_total_spends_to_address`].
+    /// The number of payments that the wallets sent to each address.
     pub async fn do_total_spends_to_address(&self) -> Result<TotalSendsToAddress, SummaryError> {
-        self.wallet()
-            .read()
-            .await
-            .do_total_spends_to_address()
-            .await
+        self.db().read().await.do_total_spends_to_address().await
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::received_totals`].
+    /// The total value that each address of the wallet received. It includes spent outputs and
+    /// payments from the wallet to itself, but no change in the internal scope and no failed
+    /// transactions.
     pub async fn received_totals(&self) -> ReceivedTotals {
-        self.wallet().read().await.received_totals()
+        self.db().read().await.received_totals()
     }
 
-    /// Wrapper for [`crate::wallet::WalletDb::do_total_value_to_address`].
+    /// The total value that the wallet sent to each address of others. [`Self::received_totals`]
+    /// has the addresses of the wallet.
     pub async fn do_total_value_to_address(&self) -> Result<TotalValueToAddress, SummaryError> {
-        self.wallet().read().await.do_total_value_to_address().await
+        self.db().read().await.do_total_value_to_address().await
     }
 }
 

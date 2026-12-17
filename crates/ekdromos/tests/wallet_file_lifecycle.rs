@@ -201,7 +201,7 @@ fn encode(wallet: &WalletDb) -> Vec<u8> {
 }
 
 async fn plaintext(client: &LightClient) -> Vec<u8> {
-    encode(&*client.wallet().read().await)
+    encode(&*client.db().read().await)
 }
 
 fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
@@ -224,7 +224,7 @@ fn key_stores(wallet: &WalletDb) -> Vec<u8> {
 /// Save is idempotent, reload is exact through both readers, and everything derived from the
 /// file on load matches the wallet that wrote it. Returns the saved file.
 async fn assert_round_trips(scenario: &str, client: &LightClient) -> Vec<u8> {
-    let wallet = client.wallet().read().await;
+    let wallet = client.db().read().await;
     let chain_type = wallet.chain_type();
     let file = encode(&wallet);
     assert_eq!(
@@ -285,7 +285,7 @@ async fn assert_twins(scenario: &str, step: &str, original: &LightClient, restor
         "{scenario}: the reloaded wallet's file diverges after {step}"
     );
     let accounts: Vec<_> = {
-        let wallet = original.wallet().read().await;
+        let wallet = original.db().read().await;
         wallet
             .accounts()
             .map(|(account_id, _)| account_id)
@@ -550,7 +550,7 @@ async fn multi() {
         taddrs.push(taddr.expect("the new address is listed"));
     }
     {
-        let mut wallet = client.wallet().write().await;
+        let mut wallet = client.db().write().await;
         for account in [AccountId::ZERO, second] {
             wallet
                 .generate_refund_addresses(2, account)
@@ -620,7 +620,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 /// The envelope hides the secrets the plaintext holds, opens only with the passphrase, and
 /// opens to the same wallet through both readers.
 async fn assert_sealed(scenario: &str, client: &LightClient, plaintext: &[u8], envelope: &[u8]) {
-    let wallet = client.wallet().read().await;
+    let wallet = client.db().read().await;
     let chain_type = wallet.chain_type();
     assert!(
         encryption::is_encrypted(envelope),
@@ -815,7 +815,7 @@ fn encode_prices(prices: &PriceList) -> Vec<u8> {
 async fn settings() {
     let net = launch().await;
     let mut client = create(&net, from_seed(1, custom_settings()), Encryption::None).await;
-    client.wallet().write().await.price_list = prices();
+    client.db().write().await.price_list = prices();
     fund_pools("settings", &net, &mut client).await;
 
     let file = assert_round_trips("settings", &client).await;

@@ -69,19 +69,19 @@ impl LightClient {
     ) -> Result<(), WalletEncryptionError> {
         let session = encryption.derive()?;
         lock(&self.encoder).set_session(Some(session));
-        self.wallet().write().await.mark_dirty();
+        self.db().write().await.mark_dirty();
         Ok(())
     }
 
     /// Removes the passphrase. The wallet is then stored in the clear.
     pub async fn remove_passphrase(&mut self) {
         lock(&self.encoder).remove_passphrase();
-        self.wallet().write().await.mark_dirty();
+        self.db().write().await.mark_dirty();
     }
 
     /// The wallet in the encoding of its store, for a backup. [`LightClient::open`] reads it.
     pub async fn encoded_wallet(&self) -> io::Result<Vec<u8>> {
-        let wallet = self.wallet().read().await;
+        let wallet = self.db().read().await;
         lock(&self.encoder).encode(&wallet)
     }
 

@@ -1,44 +1,9 @@
-//! Reading and writing a [`WalletDb`] through the wallet file layout in
+//! Reading and writing the wallets of a client through the wallet file layout in
 //! `ekdromos_persistence`.
 //!
-//! ## Encrypted wallets
-//!
-//! Build an encrypted wallet, save it, and reload it. The passphrase is a plain `String`, so
-//! callers don't depend on the `secrecy` crate.
-//!
-//! ```no_run
-//! use std::io::Cursor;
-//!
-//! use ekdromos::config::{ChainType, WalletConfig};
-//! use ekdromos::wallet::{WalletDb, disk::WalletEncoder};
-//! use ekdromos::wallet::encryption::{self, EncryptionConfig};
-//!
-//! # fn demo(chain_type: ChainType, wallet_config: WalletConfig) -> Result<(), Box<dyn std::error::Error>> {
-//! let passphrase = "a strong passphrase".to_string();
-//!
-//! let wallet = WalletDb::new(chain_type, wallet_config)?;
-//!
-//! // Argon2id runs once here, and the derived key is cached so each later save only pays for the
-//! // fast symmetric step. For a constrained device, use `EncryptionConfig::with_params(passphrase,
-//! // encryption::Argon2Params::with_memory_mib(32))` instead.
-//! let mut encoder = WalletEncoder::new(Some(EncryptionConfig::new(passphrase.clone())))?;
-//!
-//! // `encode_changes` returns an encrypted envelope, or `None` when nothing changed since the last
-//! // call. Persist these bytes wherever the wallet file lives.
-//! let Some(encrypted) = encoder.encode_changes(&wallet)? else { return Ok(()) };
-//! assert!(encryption::is_encrypted(&encrypted));
-//!
-//! // Later, reload from those bytes with the same passphrase. A wrong or missing passphrase
-//! // returns an error rather than a corrupt wallet.
-//! let (reloaded, encoder) =
-//!     WalletDb::read_encrypted(Cursor::new(&encrypted), chain_type, Some(passphrase))?;
-//! assert!(encoder.is_encrypted());
-//! # Ok(())
-//! # }
-//! ```
-//!
-//! To encrypt an already-open wallet or rotate the passphrase, use
-//! [`WalletEncoder::set_passphrase`].
+//! A [`crate::lightclient::LightClient`] encrypts the file if it was created with
+//! [`crate::lightclient::Encryption::Passphrase`], or after
+//! [`crate::lightclient::LightClient::set_passphrase`].
 
 use std::{
     collections::BTreeMap,
@@ -49,7 +14,10 @@ use zcash_protocol::consensus;
 
 use ekdromos_common::{chain::ChainType, keys::KeyError};
 pub use ekdromos_persistence::{WalletFile, WalletFileRef};
+#[cfg(any(test, feature = "testutils"))]
 pub use encoder::WalletEncoder;
+#[cfg(not(any(test, feature = "testutils")))]
+pub(crate) use encoder::WalletEncoder;
 
 use super::{
     WalletDb,

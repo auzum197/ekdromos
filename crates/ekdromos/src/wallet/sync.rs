@@ -1,4 +1,4 @@
-//! Trait implementations for interfacing [`crate::wallet::WalletDb`] with [`pepper_sync`] sync engine.
+//! Trait implementations that let the [`pepper_sync`] sync engine work on the wallets of a client.
 
 use std::collections::{BTreeMap, HashMap};
 

@@ -15,6 +15,7 @@ use std::num::NonZeroU32;
 use ekdromos::config::{Birthday, ChainType, WalletConfig};
 use ekdromos::wallet::LightWallet;
 use ekdromos::wallet::WalletSettings;
+use ekdromos::wallet::disk::WalletEncoder;
 use ekdromos::wallet::encryption::{self, EncryptionConfig};
 use pepper_sync::config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery};
 
@@ -32,18 +33,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The passphrase is a plain String; callers don't depend on the `secrecy` crate.
     let passphrase = "a strong passphrase".to_string();
 
-    // A fresh, encrypted wallet. Encryption is a construction input: Argon2id runs once during
-    // construction, and the derived key is cached so each later save only pays for the fast
-    // symmetric step. To use less memory on a constrained device, swap `EncryptionConfig::new`
+    // Argon2id runs once here, and the derived key is cached so each later save only pays for the
+    // fast symmetric step. To use less memory on a constrained device, swap `EncryptionConfig::new`
     // for `EncryptionConfig::with_params(passphrase, Argon2Params::with_memory_mib(32))`.
-    let mut wallet = LightWallet::new(
+    let mut encoder = WalletEncoder::new(Some(EncryptionConfig::new(passphrase.clone())))?;
+    let wallet = LightWallet::new(
         network,
         WalletConfig::NewSeed {
             no_of_accounts: NonZeroU32::MIN,
             birthday: Birthday::Height(419_200),
             wallet_settings,
         },
-        Some(EncryptionConfig::new(passphrase.clone())),
     )?;
     let seed_phrase = wallet
         .mnemonic_phrase()
@@ -51,9 +51,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seed_entropy =
         bip0039::Mnemonic::<bip0039::English>::from_phrase(&seed_phrase)?.into_entropy();
 
-    // `save` returns an encrypted envelope (or `None` when nothing changed since the last
+    // `encode_changes` returns an encrypted envelope (or `None` when nothing changed since the last
     // save). Persist these bytes wherever the wallet file lives.
-    let Some(encrypted) = wallet.save()? else {
+    let Some(encrypted) = encoder.encode_changes(&wallet)? else {
         return Err("a freshly created wallet should need saving".into());
     };
     assert!(encryption::is_encrypted(&encrypted));
@@ -63,7 +63,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // Reload from those bytes with the same passphrase and confirm the seed round-trips.
-    let reloaded = LightWallet::read_encrypted(Cursor::new(&encrypted), network, Some(passphrase))?;
+    let (reloaded, _) =
+        LightWallet::read_encrypted(Cursor::new(&encrypted), network, Some(passphrase))?;
     assert_eq!(reloaded.mnemonic_phrase(), Some(seed_phrase));
 
     // A wrong passphrase is rejected rather than returning a corrupt wallet.

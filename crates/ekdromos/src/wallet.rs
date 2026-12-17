@@ -113,10 +113,6 @@ pub(crate) struct WalletBase {
     pub(crate) mnemonic: Option<Mnemonic>,
     pub(crate) birthday: BlockHeight,
     pub(crate) wallet_settings: WalletSettings,
-    /// Optional at-rest encryption. Set by [`crate::wallet::LightWallet::new`] (not by
-    /// `resolve`). The derived session is produced in `from_base`. Holds a secret, so
-    /// `WalletBase` intentionally has no `Debug`/`Clone`/`Eq` derives.
-    pub(crate) encryption: Option<encryption::EncryptionConfig>,
 }
 
 /// In-memory wallet data struct
@@ -127,13 +123,9 @@ pub(crate) struct WalletBase {
 /// `birthday` block height.
 ///
 /// Every change to wallet state due to sync, send or creating addresses is counted.
-/// [`crate::wallet::LightWallet::save`] returns the bytes to be persisted when the count has moved since the last
-/// save. A [`crate::lightclient::LightClient`] saves its wallet this way without being asked.
+/// A [`disk::WalletEncoder`] returns the bytes to be persisted when the count has moved since the last save. A [`crate::lightclient::LightClient`] saves its wallet this way without being asked.
 #[derive(Debug)]
 pub struct LightWallet {
-    current_version: u64,
-    /// Wallet version that was read from on wallet load.
-    read_version: u64,
     /// Blockchain network type
     chain_type: ChainType,
     /// It always has [`KeyringId::FIRST`]. Only that one can have a mnemonic.
@@ -150,28 +142,13 @@ pub struct LightWallet {
     output_locks: OutputLocks,
     /// Counts changes to the wallet state.
     changes: watch::Sender<u64>,
-    /// The value of `changes` at the last save.
-    saved: u64,
-    /// At-rest encryption session. When `Some`, the serialized wallet is wrapped in a
-    /// passphrase-derived AEAD envelope on every save (see [`crate::wallet::encryption`]).
-    /// `None` means the wallet is persisted in the clear (legacy / opt-out). The expensive
-    /// key derivation is performed once when this is set. Saves only run the cheap AEAD step.
-    encryption: Option<encryption::EncryptionSession>,
 }
 
 impl LightWallet {
-    /// Create a new in-memory wallet from [`crate::config::WalletConfig`], optionally encrypting
-    /// it at rest with the given [`crate::wallet::encryption::EncryptionConfig`] (so the wallet
-    /// is encrypted from its first save).
+    /// Create a new in-memory wallet from [`crate::config::WalletConfig`].
     #[allow(clippy::result_large_err)]
-    pub fn new(
-        chain_type: ChainType,
-        wallet_config: WalletConfig,
-        encryption: Option<encryption::EncryptionConfig>,
-    ) -> Result<Self, WalletError> {
-        let mut wallet_base = wallet_config.resolve(chain_type)?;
-        wallet_base.encryption = encryption;
-        Self::from_base(chain_type, wallet_base)
+    pub fn new(chain_type: ChainType, wallet_config: WalletConfig) -> Result<Self, WalletError> {
+        Self::from_base(chain_type, wallet_config.resolve(chain_type)?)
     }
 
     /// Construct a wallet from [`crate::wallet::WalletBase`], resolved from a [`crate::config::WalletConfig`].
@@ -185,7 +162,6 @@ impl LightWallet {
             mnemonic,
             birthday,
             wallet_settings,
-            encryption,
         } = wallet_base;
 
         let sapling_activation_height = chain_type
@@ -204,13 +180,7 @@ impl LightWallet {
                 .expect("account 0 must exist"),
         );
 
-        // Derive the at-rest encryption key now (once), if requested, so the first save is
-        // already encrypted.
-        let encryption = encryption
-            .map(encryption::EncryptionConfig::derive)
-            .transpose()?;
-
-        let mut wallet = Self::from_file(disk::WalletFile {
+        let wallet = Self::from_file(disk::WalletFile {
             read_version: Self::serialized_version(),
             chain_type,
             mnemonic,
@@ -230,21 +200,8 @@ impl LightWallet {
             pq_receivers: BTreeMap::new(),
             imported_keyrings: BTreeMap::new(),
         })?;
-        wallet.mark_dirty();
-        wallet.encryption = encryption;
 
         Ok(wallet)
-    }
-
-    #[must_use]
-    pub fn current_version(&self) -> u64 {
-        self.current_version
-    }
-
-    /// Returns wallet version that was read from on wallet load.
-    #[must_use]
-    pub fn read_version(&self) -> u64 {
-        self.read_version
     }
 
     /// The birthday of the keyring that the wallet was created with.
@@ -337,7 +294,8 @@ impl LightWallet {
         Ok(())
     }
 
-    /// Records a change to the wallet state, so the next [`Self::save`] returns bytes.
+    /// Records a change to the wallet state, so the next [`disk::WalletEncoder::encode_changes`]
+    /// returns bytes.
     pub fn mark_dirty(&mut self) {
         self.changes.send_modify(|count| *count += 1);
     }
@@ -345,88 +303,6 @@ impl LightWallet {
     /// The change count. It moves on every change to the wallet state.
     pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
-    }
-
-    /// If the wallet state has changed since last save, serializes the wallet and returns the wallet bytes.
-    /// Returns `Ok(None)` if the wallet state has not changed and save is not required.
-    /// Returns error if serialization fails.
-    pub fn save(&mut self) -> std::io::Result<Option<Vec<u8>>> {
-        let changes = *self.changes.borrow();
-        if changes != self.saved {
-            let chain_type = self.chain_type;
-            // Serialize into a buffer that is zeroized on drop, since while a passphrase is
-            // set this plaintext (containing the seed and spending keys) must never touch
-            // disk and should not linger in freed memory longer than necessary.
-            let mut wallet_bytes: zeroize::Zeroizing<Vec<u8>> = zeroize::Zeroizing::new(vec![]);
-            self.write(&mut *wallet_bytes, &chain_type)?;
-            let out = match &self.encryption {
-                Some(session) => session
-                    .encrypt(&wallet_bytes)
-                    .map_err(|e| std::io::Error::other(e.to_string()))?,
-                None => wallet_bytes.to_vec(),
-            };
-            // Only record the save once the bytes are successfully produced. If serialization
-            // or encryption above fails, the save stays due so it is retried rather than
-            // silently dropped.
-            self.saved = changes;
-            Ok(Some(out))
-        } else {
-            Ok(None)
-        }
-    }
-
-    /// Returns `true` if this wallet is configured to encrypt its file at rest.
-    #[must_use]
-    pub fn is_encrypted(&self) -> bool {
-        self.encryption.is_some()
-    }
-
-    /// Enable at-rest encryption on a previously unencrypted wallet, or replace the current
-    /// passphrase with a new one, using the default
-    /// ([`encryption::Argon2Params::default`]) KDF parameters.
-    ///
-    /// Memory-constrained callers should prefer
-    /// [`Self::set_passphrase_with_params`] with
-    /// [`encryption::Argon2Params::with_memory_mib`] and a smaller memory cost.
-    pub fn set_passphrase(
-        &mut self,
-        passphrase: String,
-    ) -> Result<(), encryption::WalletEncryptionError> {
-        self.set_passphrase_with_params(passphrase, encryption::Argon2Params::default())
-    }
-
-    /// Enable at-rest encryption (or rotate the passphrase) with explicit Argon2id parameters.
-    ///
-    /// Runs the (intentionally slow) key derivation once and caches the resulting key.
-    /// Subsequent saves only run the fast AEAD step. A fresh random salt is generated, so
-    /// calling this to rotate a passphrase fully rekeys the file. Marks the wallet dirty so the
-    /// change is persisted on the next save.
-    pub fn set_passphrase_with_params(
-        &mut self,
-        passphrase: String,
-        params: encryption::Argon2Params,
-    ) -> Result<(), encryption::WalletEncryptionError> {
-        self.encryption =
-            Some(encryption::EncryptionConfig::with_params(passphrase, params).derive()?);
-        self.mark_dirty();
-        Ok(())
-    }
-
-    /// Rotate the passphrase. Alias for [`Self::set_passphrase`], named for intent at the
-    /// call site. Both fully rekey the file with a new salt.
-    pub fn change_passphrase(
-        &mut self,
-        passphrase: String,
-    ) -> Result<(), encryption::WalletEncryptionError> {
-        self.set_passphrase(passphrase)
-    }
-
-    /// Disable at-rest encryption: the next save (and all subsequent saves) will write the
-    /// wallet in the clear. This is an explicit opt-out, so use with care.
-    pub fn remove_passphrase(&mut self) {
-        if self.encryption.take().is_some() {
-            self.mark_dirty();
-        }
     }
 
     /// Update and return current price of ZEC.

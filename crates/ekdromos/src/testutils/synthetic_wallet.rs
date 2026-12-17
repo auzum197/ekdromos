@@ -130,7 +130,6 @@ impl SyntheticWalletBuilder {
                 birthday: Birthday::Height(1),
                 wallet_settings: default_test_wallet_settings(),
             },
-            None,
         )
         .expect("synthetic wallet construction from mnemonic succeeds");
 

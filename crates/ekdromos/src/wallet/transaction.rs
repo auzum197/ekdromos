@@ -336,7 +336,7 @@ mod tests {
     use crate::{
         config::{Birthday, ChainType, WalletConfig},
         testutils::default_test_wallet_settings,
-        wallet::{LightWallet, error::WalletError},
+        wallet::{LightWallet, disk::WalletEncoder, error::WalletError},
     };
 
     fn test_wallet() -> LightWallet {
@@ -348,7 +348,6 @@ mod tests {
                 birthday: Birthday::Height(419_200),
                 wallet_settings: default_test_wallet_settings(),
             },
-            None,
         )
         .unwrap()
     }
@@ -389,10 +388,12 @@ mod tests {
             .wallet_transactions
             .insert(txid, WalletTransaction::new_for_test(txid, status));
 
+        let mut encoder = WalletEncoder::new(None).unwrap();
+        encoder.encode_changes(&wallet).unwrap();
         let result = wallet.remove_failed_transaction(txid);
 
         assert!(result.is_ok());
         assert!(!wallet.chain.wallet_transactions.contains_key(&txid));
-        assert!(wallet.save().unwrap().is_some());
+        assert!(encoder.encode_changes(&wallet).unwrap().is_some());
     }
 }

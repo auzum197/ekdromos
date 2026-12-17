@@ -1,4 +1,5 @@
 use crate::testutils::vectors::seeds::CHIMNEY_BETTER_SEED;
+use crate::wallet::disk::WalletEncoder;
 use bip0039::Mnemonic;
 use zcash_keys::keys::Era;
 
@@ -78,7 +79,7 @@ async fn reload_wallet_from_file() {
         birthday: Birthday::Height(loaded_client.birthday()),
         wallet_settings: loaded_wallet.wallet_settings.clone(),
     };
-    let view_wallet = LightWallet::new(chain_type, wallet_config, None).unwrap();
+    let view_wallet = LightWallet::new(chain_type, wallet_config).unwrap();
     let UnifiedKeyStore::View(v_ufvk) = &view_wallet.account_keys(zip32::AccountId::ZERO).unwrap()
     else {
         panic!("should be viewing key!");
@@ -109,7 +110,7 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
         .unwrap()
         .into_entropy();
 
-    let mut wallet = LightWallet::new(
+    let wallet = LightWallet::new(
         network,
         WalletConfig::MnemonicPhrase {
             mnemonic_phrase: seed.to_string(),
@@ -117,23 +118,27 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
             birthday: Birthday::Height(2_800_000),
             wallet_settings: default_test_wallet_settings(),
         },
-        None,
     )
     .unwrap();
 
     // Backward compat: a plaintext save still loads with no passphrase.
-    let plaintext = wallet.save().unwrap().expect("save produced bytes");
+    let mut encoder = WalletEncoder::new(None).unwrap();
+    let plaintext = encoder
+        .encode_changes(&wallet)
+        .unwrap()
+        .expect("save produced bytes");
     assert!(!is_encrypted(&plaintext));
     assert!(contains_subsequence(&plaintext, &seed_entropy)); // sanity: plaintext leaks the seed
-    let reloaded_plain = LightWallet::read_encrypted(plaintext.as_slice(), network, None).unwrap();
+    let (_, reloaded_plain) =
+        LightWallet::read_encrypted(plaintext.as_slice(), network, None).unwrap();
     assert!(!reloaded_plain.is_encrypted());
 
     // Encrypt an already-open wallet via the runtime setter, then save.
     let passphrase = "correct horse battery staple".to_string();
-    wallet.set_passphrase(passphrase.clone()).unwrap();
-    assert!(wallet.is_encrypted());
-    let encrypted = wallet
-        .save()
+    encoder.set_passphrase(passphrase.clone()).unwrap();
+    assert!(encoder.is_encrypted());
+    let encrypted = encoder
+        .encode_changes(&wallet)
         .unwrap()
         .expect("encrypted save produced bytes");
     assert!(is_encrypted(&encrypted));
@@ -141,10 +146,10 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
     assert!(!contains_subsequence(&encrypted, &seed_entropy));
 
     // Round-trip with the correct passphrase. The session is carried forward.
-    let reloaded =
+    let (reloaded, encoder) =
         LightWallet::read_encrypted(encrypted.as_slice(), network, Some(passphrase.clone()))
             .expect("decrypt with correct passphrase");
-    assert!(reloaded.is_encrypted());
+    assert!(encoder.is_encrypted());
     assert_eq!(
         reloaded.mnemonic().unwrap().clone().into_entropy(),
         seed_entropy
@@ -173,7 +178,7 @@ fn construction_encryption_records_custom_memory_and_round_trips() {
 
     // Encrypt at construction with a non-default memory cost (32 MiB) to prove the chosen value
     // is honored.
-    let mut wallet = LightWallet::new(
+    let wallet = LightWallet::new(
         network,
         WalletConfig::MnemonicPhrase {
             mnemonic_phrase: seed.to_string(),
@@ -181,15 +186,16 @@ fn construction_encryption_records_custom_memory_and_round_trips() {
             birthday: Birthday::Height(2_800_000),
             wallet_settings: default_test_wallet_settings(),
         },
-        Some(EncryptionConfig::with_params(
-            passphrase.clone(),
-            Argon2Params::with_memory_mib(32),
-        )),
     )
     .unwrap();
+    let mut encoder = WalletEncoder::new(Some(EncryptionConfig::with_params(
+        passphrase.clone(),
+        Argon2Params::with_memory_mib(32),
+    )))
+    .unwrap();
 
-    let bytes = wallet
-        .save()
+    let bytes = encoder
+        .encode_changes(&wallet)
         .unwrap()
         .expect("encrypted save produced bytes");
     assert!(is_encrypted(&bytes));
@@ -199,7 +205,7 @@ fn construction_encryption_records_custom_memory_and_round_trips() {
     assert_eq!(m_cost, 32 * 1024);
 
     // Reload reuses the stored params and recovers the seed. A wrong passphrase fails.
-    let reloaded = LightWallet::read_encrypted(bytes.as_slice(), network, Some(passphrase))
+    let (reloaded, _) = LightWallet::read_encrypted(bytes.as_slice(), network, Some(passphrase))
         .expect("decrypt with correct passphrase");
     assert!(reloaded.mnemonic().is_some());
     assert!(
@@ -225,7 +231,6 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
             birthday: Birthday::Height(2_000_000),
             wallet_settings: default_test_wallet_settings(),
         },
-        None,
     )
     .unwrap();
     let mut bytes = Vec::new();

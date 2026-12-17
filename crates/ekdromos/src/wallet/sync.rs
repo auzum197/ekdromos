@@ -256,7 +256,6 @@ mod tests {
                 birthday: Birthday::Height(419200),
                 wallet_settings: default_test_wallet_settings(),
             },
-            None,
         )
         .unwrap()
     }

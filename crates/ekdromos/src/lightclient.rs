@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use tokio::{
     sync::{RwLock, watch},
@@ -31,6 +35,7 @@ use crate::{
     wallet::{
         LightWallet,
         balance::AccountBalance,
+        disk::WalletEncoder,
         encryption::{self, EncryptionConfig, WalletEncryptionError},
         error::{BalanceError, KeyError, KeyringImportError, SummaryError, WalletError},
         keys::unified::{
@@ -115,6 +120,7 @@ pub struct LightClient {
     sync_handle: Option<JoinHandle<Result<SyncResult, SyncError<WalletError>>>>,
     sync_events: SyncEmitter,
     changes: watch::Receiver<u64>,
+    encoder: Arc<Mutex<WalletEncoder>>,
     save_state: watch::Receiver<SaveState>,
 }
 
@@ -204,8 +210,9 @@ impl LightClientBuilder {
             Encryption::None => None,
             Encryption::Passphrase(config) => Some(config),
         };
-        let mut wallet = LightWallet::new(chain_type, wallet_config, encryption)?;
-        if let Some(bytes) = wallet.save()? {
+        let wallet = LightWallet::new(chain_type, wallet_config)?;
+        let mut encoder = WalletEncoder::new(encryption).map_err(WalletError::from)?;
+        if let Some(bytes) = encoder.encode_changes(&wallet)? {
             store.write(&bytes)?;
         }
 
@@ -215,6 +222,7 @@ impl LightClientBuilder {
             self.strategy,
             self.events,
             wallet,
+            encoder,
         ))
     }
 
@@ -232,13 +240,15 @@ impl LightClientBuilder {
             (Unlock::Plaintext, true) => return Err(OpenError::PassphraseRequired),
             (Unlock::Passphrase(_), false) => return Err(OpenError::NotEncrypted),
         };
-        let wallet = LightWallet::read_encrypted(bytes.as_slice(), self.chain_type, passphrase)
-            .map_err(|e| match e {
-                WalletError::File(WalletFileError::Encryption(
-                    WalletEncryptionError::DecryptionFailed,
-                )) => OpenError::DecryptionFailed,
-                e => OpenError::Wallet(e),
-            })?;
+        let (wallet, encoder) =
+            LightWallet::read_encrypted(bytes.as_slice(), self.chain_type, passphrase).map_err(
+                |e| match e {
+                    WalletError::File(WalletFileError::Encryption(
+                        WalletEncryptionError::DecryptionFailed,
+                    )) => OpenError::DecryptionFailed,
+                    e => OpenError::Wallet(e),
+                },
+            )?;
         let sources = source_set(self.sources, self.router, &self.events);
 
         Ok(LightClient::assemble(
@@ -247,6 +257,7 @@ impl LightClientBuilder {
             self.strategy,
             self.events,
             wallet,
+            encoder,
         ))
     }
 }
@@ -308,15 +319,18 @@ impl LightClient {
         strategy: Arc<dyn SyncStrategy<ChainType, LightWallet>>,
         events: Option<Arc<dyn EventReceiver>>,
         wallet: LightWallet,
+        encoder: WalletEncoder,
     ) -> Self {
         let (sync_events, _root_receiver) =
             SyncEmitter::new(wallet.wallet_settings.sync_config.event_channel_capacity);
 
         let changes = wallet.subscribe_changes();
         let wallet = WalletMeta::new(wallet);
+        let encoder = Arc::new(Mutex::new(encoder));
         let save_state = save::spawn(
             Arc::downgrade(&wallet.wallet_data),
             changes.clone(),
+            encoder.clone(),
             Arc::new(store),
         );
 
@@ -329,6 +343,7 @@ impl LightClient {
             sync_handle: None,
             sync_events,
             changes,
+            encoder,
             save_state,
         }
     }

@@ -10,38 +10,35 @@
 //! use std::io::Cursor;
 //!
 //! use ekdromos::config::{ChainType, WalletConfig};
-//! use ekdromos::wallet::LightWallet;
+//! use ekdromos::wallet::{LightWallet, disk::WalletEncoder};
 //! use ekdromos::wallet::encryption::{self, EncryptionConfig};
 //!
 //! # fn demo(chain_type: ChainType, wallet_config: WalletConfig) -> Result<(), Box<dyn std::error::Error>> {
 //! let passphrase = "a strong passphrase".to_string();
 //!
-//! // Encryption is a construction input. Argon2id runs once during construction, and the
-//! // derived key is cached so each later save only pays for the fast symmetric step. For a
-//! // constrained device, use `EncryptionConfig::with_params(passphrase,
-//! // encryption::Argon2Params::with_memory_mib(32))` instead.
-//! let mut wallet = LightWallet::new(
-//!     chain_type,
-//!     wallet_config,
-//!     Some(EncryptionConfig::new(passphrase.clone())),
-//! )?;
+//! let wallet = LightWallet::new(chain_type, wallet_config)?;
 //!
-//! // `save` returns an encrypted envelope, or `None` when nothing changed since the last save.
-//! // Persist these bytes wherever the wallet file lives.
-//! let Some(encrypted) = wallet.save()? else { return Ok(()) };
+//! // Argon2id runs once here, and the derived key is cached so each later save only pays for the
+//! // fast symmetric step. For a constrained device, use `EncryptionConfig::with_params(passphrase,
+//! // encryption::Argon2Params::with_memory_mib(32))` instead.
+//! let mut encoder = WalletEncoder::new(Some(EncryptionConfig::new(passphrase.clone())))?;
+//!
+//! // `encode_changes` returns an encrypted envelope, or `None` when nothing changed since the last
+//! // call. Persist these bytes wherever the wallet file lives.
+//! let Some(encrypted) = encoder.encode_changes(&wallet)? else { return Ok(()) };
 //! assert!(encryption::is_encrypted(&encrypted));
 //!
 //! // Later, reload from those bytes with the same passphrase. A wrong or missing passphrase
 //! // returns an error rather than a corrupt wallet.
-//! let reloaded =
+//! let (reloaded, encoder) =
 //!     LightWallet::read_encrypted(Cursor::new(&encrypted), chain_type, Some(passphrase))?;
-//! assert!(reloaded.is_encrypted());
+//! assert!(encoder.is_encrypted());
 //! # Ok(())
 //! # }
 //! ```
 //!
 //! To encrypt an already-open wallet or rotate the passphrase, use
-//! [`LightWallet::set_passphrase`].
+//! [`WalletEncoder::set_passphrase`].
 
 use std::{
     collections::BTreeMap,
@@ -55,6 +52,7 @@ use ekdromos_common::{
     keys::{KeyError, ReceiverSelection, UnifiedAddressId, UnifiedAddressSpec},
 };
 pub use ekdromos_persistence::{WalletFile, WalletFileRef};
+pub use encoder::WalletEncoder;
 
 use super::LightWallet;
 use super::chain::ChainState;
@@ -129,7 +127,7 @@ impl LightWallet {
     /// Derives the wallet's addresses from the keys and address ids held in `file`.
     pub(crate) fn from_file(file: WalletFile) -> Result<Self, KeyError> {
         let WalletFile {
-            read_version,
+            read_version: _,
             chain_type,
             mnemonic,
             birthday,
@@ -229,8 +227,6 @@ impl LightWallet {
         }
 
         Ok(Self {
-            current_version: Self::serialized_version(),
-            read_version,
             chain_type,
             keyrings,
             chain: ChainState {
@@ -248,26 +244,23 @@ impl LightWallet {
             send_proposal: None,
             output_locks: OutputLocks::default(),
             changes: tokio::sync::watch::Sender::new(0),
-            saved: 0,
-            encryption: None,
         })
     }
 
     /// Read a wallet, transparently decrypting it first if the file is an encrypted envelope.
     ///
-    /// If the file begins with the encryption magic, `passphrase` is required and is used to
-    /// derive the key and decrypt the payload. The derived key is cached on the returned
-    /// wallet so subsequent saves re-encrypt with the same passphrase. Otherwise the file is
-    /// read as a plaintext wallet and `passphrase` is ignored.
+    /// If the file begins with the encryption magic, `passphrase` is required. The returned
+    /// encoder keeps the key, so it encrypts later saves with the same passphrase. Otherwise the
+    /// file is read as a plaintext wallet and `passphrase` is ignored.
     pub fn read_encrypted<R: Read>(
         reader: R,
         chain_type: ChainType,
         passphrase: Option<String>,
-    ) -> Result<Self, WalletError> {
+    ) -> Result<(Self, WalletEncoder), WalletError> {
         let (file, session) = WalletFile::read_encrypted(reader, chain_type, passphrase)?;
-        let mut wallet = Self::from_file(file)?;
-        wallet.encryption = session;
-        Ok(wallet)
+        let wallet = Self::from_file(file)?;
+        let encoder = WalletEncoder::for_stored(session, &wallet.subscribe_changes());
+        Ok((wallet, encoder))
     }
 
     pub fn read<R: Read>(reader: R, chain_type: ChainType) -> Result<Self, WalletError> {
@@ -275,5 +268,6 @@ impl LightWallet {
     }
 }
 
+mod encoder;
 #[cfg(any(test, feature = "testutils"))]
 pub mod testing;

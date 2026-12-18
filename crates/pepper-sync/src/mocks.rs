@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 #![allow(unused_variables)]
 
+use crate::keys::WalletAccountId;
 use crate::pq::PqLedger;
 use crate::wallet::{
     NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, WalletBlock, WalletTransaction,
@@ -30,6 +31,7 @@ pub(super) struct MockWallet {
     outpoint_map: BTreeMap<OutputId, ScanTarget>,
     shard_trees: ShardTrees,
     pq_ledger: PqLedger,
+    pub(crate) scan_states: Vec<crate::wallet::traits::WalletScanState>,
 }
 impl MockWalletError {}
 
@@ -109,6 +111,7 @@ impl MockWalletBuilder {
             outpoint_map: self.outpoint_map,
             shard_trees: self.shard_trees,
             pq_ledger: PqLedger::default(),
+            scan_states: Vec::new(),
         }
     }
 }
@@ -149,6 +152,25 @@ impl SyncWallet for MockWallet {
         Ok(&mut self.sync_state)
     }
 
+    fn get_wallet_scan_states(
+        &self,
+    ) -> Result<Vec<crate::wallet::traits::WalletScanState>, Self::Error> {
+        Ok(self.scan_states.clone())
+    }
+
+    fn set_next_block(
+        &mut self,
+        wallet_id: crate::keys::WalletId,
+        next_block: Option<BlockHeight>,
+    ) -> Result<(), Self::Error> {
+        for scan_state in &mut self.scan_states {
+            if scan_state.wallet_id == wallet_id {
+                scan_state.next_block = next_block;
+            }
+        }
+        Ok(())
+    }
+
     fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error> {
         Ok(&self.pq_ledger)
     }
@@ -161,10 +183,14 @@ impl SyncWallet for MockWallet {
         Ok(())
     }
 
+    fn get_watched_pq_receivers(&self) -> Result<Vec<crate::pq::WatchedReceivers>, Self::Error> {
+        Ok(vec![])
+    }
+
     fn get_unified_full_viewing_keys(
         &self,
     ) -> Result<
-        std::collections::HashMap<zip32::AccountId, zcash_keys::keys::UnifiedFullViewingKey>,
+        std::collections::HashMap<WalletAccountId, zcash_keys::keys::UnifiedFullViewingKey>,
         Self::Error,
     > {
         todo!()
@@ -172,7 +198,7 @@ impl SyncWallet for MockWallet {
 
     fn add_orchard_address(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: WalletAccountId,
         address: orchard::Address,
         diversifier_index: zip32::DiversifierIndex,
     ) -> Result<(), Self::Error> {
@@ -181,7 +207,7 @@ impl SyncWallet for MockWallet {
 
     fn add_sapling_address(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: WalletAccountId,
         address: sapling_crypto::PaymentAddress,
         diversifier_index: zip32::DiversifierIndex,
     ) -> Result<(), Self::Error> {
@@ -191,18 +217,17 @@ impl SyncWallet for MockWallet {
     fn get_transparent_addresses(
         &self,
     ) -> Result<
-        &std::collections::BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
+        std::collections::BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
         Self::Error,
     > {
         todo!()
     }
 
-    fn get_transparent_addresses_mut(
+    fn add_transparent_address(
         &mut self,
-    ) -> Result<
-        &mut std::collections::BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
-        Self::Error,
-    > {
+        address_id: crate::keys::transparent::TransparentAddressId,
+        address: String,
+    ) -> Result<(), Self::Error> {
         todo!()
     }
 

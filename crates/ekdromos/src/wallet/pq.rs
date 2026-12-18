@@ -1,10 +1,14 @@
-//! Post-quantum transparent funds of [`LightWallet`].
+//! Post-quantum transparent funds of the wallets of a client.
 
 use ekdromos_common::pq::{
     ChangedReceiver, EXTERNAL_WINDOW, PqCoin, PqKeyId, PqLedger, PqReceiver, PqReceiverError,
-    PqViewingKeyError, decode_viewing_key, encode_viewing_key, external_receivers,
+    PqReceiverListError, WatchedReceivers, append_receivers, decode_receivers, encode_receivers,
+    external_receivers,
 };
-use pepper_sync::wallet::{OutputId, WalletTransaction};
+use pepper_sync::{
+    keys::{WalletAccountId, WalletId},
+    wallet::{OutputId, WalletTransaction},
+};
 use secrecy::SecretVec;
 use zcash_keys::address::UnifiedAddress;
 use zcash_primitives::transaction::{TxId, v7::pq_output_index};
@@ -12,11 +16,12 @@ use zcash_protocol::{
     consensus::{BlockHeight, NetworkUpgrade, Parameters as _},
     value::{BalanceError, Zatoshis},
 };
-use zip32::AccountId;
 
 use super::{
-    LightWallet,
+    WalletDb,
+    error::WalletImportError,
     keys::unified::{Revision, WalletUnifiedAddress, WalletUnifiedAddressId},
+    light_wallet::LightWallet,
     output::SpendStatus,
     summary::data::{BasicPqCoinSummary, OutgoingPqCoinSummary, PqCoinSummary},
 };
@@ -27,7 +32,7 @@ pub struct PqBalance {
     /// Sum of the unspent coins up to `scanned_height`.
     pub unspent: Zatoshis,
     /// The last block that the balance includes. `None` before the first scan. It stays below
-    /// the chain tip if the server has no post-quantum data.
+    /// the chain tip if the server has no post-quantum transparent data.
     pub scanned_height: Option<BlockHeight>,
 }
 
@@ -43,47 +48,55 @@ pub struct PqReceiveAddress {
     pub is_used: bool,
 }
 
-/// A post-quantum address or viewing key is not available.
+/// A post-quantum transparent address or receiver list is not available.
 #[derive(Debug, thiserror::Error)]
 pub enum PqKeyError {
     /// The wallet derives its receivers from its seed.
-    #[error("the wallet has a seed, from which it derives its post-quantum receivers")]
+    #[error("the wallet has a seed, from which it derives its post-quantum transparent receivers")]
     DerivedFromSeed,
     /// The wallet has no such account.
     #[error("no keys found for the given account")]
     NoAccountKeys,
     /// The wallet watches no receivers of the account.
-    #[error("the wallet has no post-quantum receivers of the given account")]
+    #[error("the wallet has no post-quantum transparent receivers of the given account")]
     NoReceivers,
     /// NU8 is not active at the next block.
-    #[error("post-quantum addresses are available from NU8, which is not active")]
+    #[error("post-quantum transparent addresses are available from NU8, which is not active")]
     Nu8NotActive,
     /// No receiver was derived.
     #[error(transparent)]
     Receiver(#[from] PqReceiverError),
-    /// The viewing key changes a receiver that the wallet watches.
+    /// The list changes a receiver that the wallet watches.
     #[error(transparent)]
     ChangedReceiver(#[from] ChangedReceiver),
+    /// Another account of the wallet watches a receiver of the list.
+    #[error("account {0} of the wallet already watches a receiver of the list")]
+    AlreadyWatched(WalletAccountId),
     /// The encoding is wrong.
     #[error(transparent)]
-    ViewingKey(#[from] PqViewingKeyError),
+    ReceiverList(#[from] PqReceiverListError),
 }
 
-impl LightWallet {
-    /// The watched receivers and the coins that pay them.
+impl WalletDb {
+    /// The coins that pay the watched receivers, and the scan progress of each wallet.
     #[must_use]
     pub fn pq_ledger(&self) -> &PqLedger {
-        &self.pq_ledger
+        &self.chain.pq_ledger
     }
 
     /// The balance of `account_id`, or `None` if the wallet watches no receivers of the account.
     ///
-    /// A wallet without a seed watches receivers only after [`Self::import_pq_viewing_key`].
-    pub fn pq_balance(&self, account_id: AccountId) -> Result<Option<PqBalance>, BalanceError> {
+    /// A wallet without a seed watches receivers only after [`Self::import_pq_receivers`].
+    pub fn pq_balance(
+        &self,
+        account_id: impl Into<WalletAccountId>,
+    ) -> Result<Option<PqBalance>, BalanceError> {
+        let account_id = account_id.into();
         if self.pq_receivers(account_id).is_empty() {
             return Ok(None);
         }
         let unspent = self
+            .chain
             .pq_ledger
             .coins()
             .values()
@@ -93,7 +106,11 @@ impl LightWallet {
 
         Ok(Some(PqBalance {
             unspent,
-            scanned_height: self.pq_ledger.scanned().map(|scanned| scanned.height),
+            scanned_height: self
+                .chain
+                .pq_ledger
+                .scanned(account_id.wallet_id)
+                .map(|scanned| scanned.height),
         }))
     }
 
@@ -102,14 +119,41 @@ impl LightWallet {
     /// Payments to the same receiver are publicly linked. ZIP 333 requires a wallet to tell its
     /// user so before it shows a receiver again.
     #[must_use]
-    pub fn pq_receivers(&self, account_id: AccountId) -> &[PqReceiver] {
-        self.pq_ledger
-            .receivers()
-            .get(&account_id)
+    pub fn pq_receivers(&self, account_id: impl Into<WalletAccountId>) -> &[PqReceiver] {
+        let account_id = account_id.into();
+        self.wallets
+            .get(&account_id.wallet_id)
+            .and_then(|light_wallet| light_wallet.pq_receivers.get(&account_id.account_id))
             .map_or(&[], Vec::as_slice)
     }
 
-    /// The address for post-quantum payments to `account_id`. It is always the one at key index 0,
+    /// Each watched receiver with its key.
+    pub(super) fn pq_receiver_entries(&self) -> impl Iterator<Item = (PqKeyId, PqReceiver)> {
+        self.wallets
+            .iter()
+            .flat_map(|(wallet_id, light_wallet)| light_wallet.pq_receiver_entries(*wallet_id))
+    }
+
+    pub(super) fn watched_pq_receivers(&self) -> Vec<WatchedReceivers> {
+        self.wallets
+            .iter()
+            .filter(|(_, light_wallet)| !light_wallet.is_paused)
+            .map(|(wallet_id, light_wallet)| WatchedReceivers {
+                wallet_id: *wallet_id,
+                birthday: light_wallet.birthday,
+                receivers: light_wallet.pq_receiver_entries(*wallet_id).collect(),
+                without_keys: light_wallet.unified_key_store.is_empty(),
+            })
+            .filter(|watched| !watched.receivers.is_empty())
+            .collect()
+    }
+
+    /// Whether the wallet has `account_id`, with keys or with only post-quantum transparent receivers.
+    fn has_account(&self, account_id: WalletAccountId) -> bool {
+        self.account_keys(account_id).is_some() || !self.pq_receivers(account_id).is_empty()
+    }
+
+    /// The address for post-quantum transparent payments to `account_id`. It is always the one at key index 0,
     /// because the initial restrictions of ZIP 333 permit no other.
     ///
     /// Payments to it are publicly linked. ZIP 333 permits an app to show it again only after the
@@ -117,14 +161,15 @@ impl LightWallet {
     /// must do this. A payment to the address also counts as shown, see
     /// [`PqReceiveAddress::is_used`].
     ///
-    /// Fails before NU8, and in a wallet without a seed before [`Self::import_pq_viewing_key`].
-    /// A payment is found only if the server has post-quantum data. [`PqBalance::scanned_height`]
+    /// Fails before NU8, and in a wallet without a seed before [`Self::import_pq_receivers`].
+    /// A payment is found only if the server has post-quantum transparent data. [`PqBalance::scanned_height`]
     /// stays below the chain tip if it has none.
     pub fn pq_receive_address(
         &mut self,
-        account_id: AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<PqReceiveAddress, PqKeyError> {
-        if !self.unified_key_store.contains_key(&account_id) {
+        let account_id = account_id.into();
+        if !self.has_account(account_id) {
             return Err(PqKeyError::NoAccountKeys);
         }
         if !self.is_nu8_active() {
@@ -146,6 +191,7 @@ impl LightWallet {
             key_id,
             address: receiver.address(),
             is_used: self
+                .chain
                 .pq_ledger
                 .coins()
                 .values()
@@ -153,7 +199,7 @@ impl LightWallet {
         })
     }
 
-    fn is_nu8_active(&self) -> bool {
+    pub(crate) fn is_nu8_active(&self) -> bool {
         self.chain_type
             .is_nu_active(NetworkUpgrade::Nu8, self.next_height())
     }
@@ -162,95 +208,122 @@ impl LightWallet {
     pub(super) fn pq_addresses(
         &self,
     ) -> impl Iterator<Item = (WalletUnifiedAddressId, WalletUnifiedAddress)> {
-        self.pq_ledger
-            .receivers()
-            .iter()
+        self.pq_receiver_entries()
             .filter(|_| self.is_nu8_active())
-            .flat_map(|(account_id, receivers)| {
-                (0..).zip(receivers).map(|(key_index, receiver)| {
-                    let key_id = PqKeyId {
-                        account_id: *account_id,
-                        key_index,
-                    };
-                    (
-                        WalletUnifiedAddressId::PqTransparent(key_id),
-                        // Revision 0 has no post-quantum receiver.
-                        WalletUnifiedAddress::new(receiver.address(), Revision::R2),
-                    )
-                })
+            .map(|(key_id, receiver)| {
+                (
+                    WalletUnifiedAddressId::PqTransparent(key_id),
+                    // Revision 0 has no post-quantum transparent receiver.
+                    WalletUnifiedAddress::new(receiver.address(), Revision::R2),
+                )
             })
     }
 
-    /// The key that the post-quantum receiver of `address` belongs to, if the wallet watches it.
+    /// The key that the post-quantum transparent receiver of `address` belongs to, if the wallet watches it.
     pub(super) fn pq_key_id(&self, address: &UnifiedAddress) -> Option<PqKeyId> {
         let (scheme, commitment) = address.pq_transparent()?;
-        self.pq_ledger
-            .receivers()
-            .iter()
-            .find_map(|(account_id, receivers)| {
-                let key_index = receivers.iter().position(|receiver| {
-                    receiver.parameters.address_scheme() == scheme
-                        && receiver.commitment == *commitment
-                })?;
-                Some(PqKeyId {
-                    account_id: *account_id,
-                    key_index: key_index as u32,
-                })
-            })
+        self.pq_receiver_entries().find_map(|(key_id, receiver)| {
+            (receiver.parameters.address_scheme() == scheme && receiver.commitment == *commitment)
+                .then_some(key_id)
+        })
     }
 
-    /// Encodes the watched receivers of `account_id` as a unified incoming viewing key, for
-    /// [`Self::import_pq_viewing_key`] in a wallet without the seed.
-    pub fn export_pq_viewing_key(&self, account_id: AccountId) -> Result<String, PqKeyError> {
+    /// Encodes the watched receivers of `account_id` as a receiver list, for
+    /// [`Self::import_pq_receivers`] in a wallet without the seed.
+    pub fn export_pq_receivers(
+        &self,
+        account_id: impl Into<WalletAccountId>,
+    ) -> Result<String, PqKeyError> {
         let receivers = self.pq_receivers(account_id);
         if receivers.is_empty() {
             return Err(PqKeyError::NoReceivers);
         }
-        Ok(encode_viewing_key(self.chain_type, receivers)?)
+        Ok(encode_receivers(self.chain_type, receivers)?)
     }
 
-    /// Watches the post-quantum receivers in `viewing_key`, a Revision 2 unified incoming viewing
-    /// key, for `account_id`. A unified full viewing key cannot derive them. Other items of the
-    /// key are not used.
+    /// Watches the post-quantum transparent receivers in `receiver_list` for `account_id`.
     ///
-    /// A later key can only add receivers. It fails with [`PqKeyError::ChangedReceiver`] if it
-    /// changes one that the wallet watches. The next sync scans for new receivers from the NU8 activation or the birthday.
-    pub fn import_pq_viewing_key(
+    /// The list is not a key. Only the seed derives these receivers, and a unified full viewing key
+    /// cannot. The list has the receivers themselves, in a Revision 2 unified incoming viewing key
+    /// as its container. Other items of the container are not used. So the wallet cannot check
+    /// that the receivers belong to the account, and it watches any valid list.
+    ///
+    /// A later list can only add receivers. It fails with [`PqKeyError::ChangedReceiver`] if it
+    /// changes one that the wallet watches. The next sync scans for new receivers from the NU8
+    /// activation or the birthday.
+    ///
+    /// Give only a list from the wallet that has the seed of the account. To watch an unrelated address, use
+    /// [`Self::import_pq_address`].
+    pub fn import_pq_receivers(
         &mut self,
-        account_id: AccountId,
-        viewing_key: &str,
+        account_id: impl Into<WalletAccountId>,
+        receiver_list: &str,
     ) -> Result<(), PqKeyError> {
-        if self.mnemonic.is_some() {
-            return Err(PqKeyError::DerivedFromSeed);
-        }
-        if !self.unified_key_store.contains_key(&account_id) {
+        let account_id = account_id.into();
+        if !self.has_account(account_id) {
             return Err(PqKeyError::NoAccountKeys);
         }
-        let receivers = decode_viewing_key(self.chain_type, viewing_key)?;
-        self.pq_ledger.import_receivers(account_id, receivers)?;
+        let receivers = decode_receivers(self.chain_type, receiver_list)?;
+        if let Some((key_id, _)) = self.pq_receiver_entries().find(|(key_id, receiver)| {
+            key_id.account_id != account_id && receivers.contains(receiver)
+        }) {
+            return Err(PqKeyError::AlreadyWatched(key_id.account_id));
+        }
+        let light_wallet = self
+            .wallets
+            .get_mut(&account_id.wallet_id)
+            .ok_or(PqKeyError::NoAccountKeys)?;
+        if light_wallet.mnemonic.is_some() {
+            return Err(PqKeyError::DerivedFromSeed);
+        }
+        let watched = light_wallet
+            .pq_receivers
+            .entry(account_id.account_id)
+            .or_default();
+        if append_receivers(watched, receivers)? {
+            // the new receivers can have earlier payments
+            self.chain.pq_ledger.clear_wallet(account_id.wallet_id);
+        }
         self.mark_dirty();
         Ok(())
     }
 
-    /// Watches the receivers in [`EXTERNAL_WINDOW`] of each account that has none. A wallet without
-    /// a seed keeps its receivers.
+    /// [`Self::import_wallet`] of [`LightWallet::from_pq_address`]. The next sync finds the payments
+    /// from the NU8 activation or `birthday`.
+    pub fn import_pq_address(
+        &mut self,
+        address: &str,
+        birthday: BlockHeight,
+    ) -> Result<WalletId, WalletImportError> {
+        self.import_wallet(LightWallet::from_pq_address(
+            self.chain_type,
+            address,
+            birthday,
+        )?)
+    }
+
+    /// Watches the receivers in [`EXTERNAL_WINDOW`] of each account of the seed that has none. A
+    /// wallet without a seed keeps its receivers.
     pub(super) fn derive_pq_receivers(&mut self) -> Result<(), PqReceiverError> {
-        let is_scheduled = self
-            .chain_type
-            .activation_height(NetworkUpgrade::Nu8)
-            .is_some();
-        let Some(mnemonic) = self.mnemonic.as_ref().filter(|_| is_scheduled) else {
+        let chain_type = self.chain_type;
+        if chain_type.activation_height(NetworkUpgrade::Nu8).is_none() {
             return Ok(());
-        };
-        let mut seed = None;
-        for account_id in self.unified_key_store.keys() {
-            if !self.pq_receivers(*account_id).is_empty() {
+        }
+        for (wallet_id, light_wallet) in &mut self.wallets {
+            let Some(mnemonic) = &light_wallet.mnemonic else {
                 continue;
+            };
+            let mut seed = None;
+            for account_id in light_wallet.unified_key_store.keys() {
+                if light_wallet.pq_receivers.contains_key(account_id) {
+                    continue;
+                }
+                let seed =
+                    seed.get_or_insert_with(|| SecretVec::new(mnemonic.to_seed("").to_vec()));
+                let receivers = external_receivers(chain_type, seed, *account_id, EXTERNAL_WINDOW)?;
+                light_wallet.pq_receivers.insert(*account_id, receivers);
+                self.chain.pq_ledger.clear_wallet(*wallet_id);
             }
-            let seed = seed.get_or_insert_with(|| SecretVec::new(mnemonic.to_seed("").to_vec()));
-            let receivers =
-                external_receivers(self.chain_type, seed, *account_id, EXTERNAL_WINDOW)?;
-            self.pq_ledger.set_receivers(*account_id, receivers);
         }
         Ok(())
     }
@@ -258,7 +331,8 @@ impl LightWallet {
     /// The post-quantum transparent coins. [`Self::coin_summaries`] does not include them.
     #[must_use]
     pub fn pq_coin_summaries(&self, include_spent_coins: bool) -> Vec<PqCoinSummary> {
-        self.pq_ledger
+        self.chain
+            .pq_ledger
             .coins()
             .iter()
             .filter(|(_, coin)| include_spent_coins || coin.spend.is_none())
@@ -273,7 +347,7 @@ impl LightWallet {
             .collect()
     }
 
-    /// The post-quantum outputs of `transaction` that do not pay the wallet.
+    /// The post-quantum transparent outputs of `transaction` that do not pay the wallet.
     pub(super) fn outgoing_pq_coins(
         &self,
         transaction: &WalletTransaction,
@@ -293,7 +367,7 @@ impl LightWallet {
             .iter()
             .enumerate()
             .filter_map(|(pq_index, output)| {
-                // Post-quantum outputs follow the legacy outputs in one index space.
+                // Post-quantum transparent outputs follow the legacy outputs in one index space.
                 let output_index = pq_output_index(transparent_output_count, pq_index)
                     .expect("output index should be valid u32");
                 (!is_own(output_index)).then(|| OutgoingPqCoinSummary {
@@ -315,7 +389,7 @@ impl LightWallet {
     ) -> impl Iterator<Item = (&OutputId, &PqCoin)> {
         let txid = transaction.txid();
         let all = OutputId::new(txid, 0)..=OutputId::new(txid, u32::MAX);
-        self.pq_ledger.coins().range(all)
+        self.chain.pq_ledger.coins().range(all)
     }
 
     pub(super) fn pq_value_received(&self, transaction: &WalletTransaction) -> u64 {
@@ -325,13 +399,14 @@ impl LightWallet {
     }
 
     pub(super) fn spends_pq_coins(&self, txid: TxId) -> bool {
-        self.pq_ledger
+        self.chain
+            .pq_ledger
             .coins()
             .values()
             .any(|coin| coin.spend.is_some_and(|spend| spend.txid == txid))
     }
 
-    /// Whether `transaction` has a post-quantum output that does not pay the wallet.
+    /// Whether `transaction` has a post-quantum transparent output that does not pay the wallet.
     pub(super) fn pays_other_pq_receivers(&self, transaction: &WalletTransaction) -> bool {
         let outputs = transaction
             .transaction()

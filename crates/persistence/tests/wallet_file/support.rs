@@ -1,7 +1,7 @@
 //! Shared helpers for the `ekdromos-persistence` integration tests: building a fresh wallet
 //! deterministically, serializing it, and running a corrupted-byte read sweep against it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -12,18 +12,15 @@ use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::AccountId;
 
 use ekdromos_common::chain::ChainType;
-use ekdromos_common::keys::TransparentAddressId;
 use ekdromos_common::keys::{
-    DEFAULT_ADDRESS_REVISION, TransparentScope, UnifiedAddressId, UnifiedAddressSpec,
-    UnifiedKeyStore,
+    DEFAULT_ADDRESS_REVISION, TransparentScope, UnifiedAddressSpec, UnifiedKeyStore, WalletId,
 };
-use ekdromos_common::pq::PqLedger;
 use ekdromos_common::price::PriceList;
-use ekdromos_common::sync::SyncState;
-use ekdromos_common::wallet::{NullifierMap, ShardTrees};
 
 use ekdromos_persistence::encryption::{Argon2Params, EncryptionConfig, EncryptionSession};
-use ekdromos_persistence::{WalletFile, WalletFileRef, WalletSettings};
+use ekdromos_persistence::{
+    AccountRecord, ChainState, WalletFile, WalletFileRef, WalletRecord, WalletSettings,
+};
 
 /// How long a single mutated read is allowed to run before it counts as a hang.
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
@@ -70,40 +67,50 @@ pub fn mnemonic(seed: u8) -> Mnemonic {
 pub fn fresh(chain_type: ChainType, seed: u8) -> WalletFile {
     let phrase = mnemonic(seed);
     let keys = UnifiedKeyStore::new_from_mnemonic(chain_type, &phrase, AccountId::ZERO).unwrap();
-    let mut unified_addresses = BTreeMap::new();
-    unified_addresses.insert(
-        UnifiedAddressId {
-            account_id: AccountId::ZERO,
-            address_index: 0,
-        },
-        UnifiedAddressSpec {
-            receivers: keys.default_receivers().unwrap(),
-            revision: DEFAULT_ADDRESS_REVISION,
-        },
-    );
-    let transparent_addresses = BTreeSet::from([TransparentAddressId::new(
-        AccountId::ZERO,
-        TransparentScope::External,
-        NonHardenedChildIndex::ZERO,
-    )]);
+    let spec = UnifiedAddressSpec {
+        receivers: keys.default_receivers().unwrap(),
+        revision: DEFAULT_ADDRESS_REVISION,
+    };
+    let account = AccountRecord {
+        keys,
+        unified_addresses: BTreeMap::from([(0, spec)]),
+        transparent_addresses: BTreeSet::from([(
+            TransparentScope::External,
+            NonHardenedChildIndex::ZERO,
+        )]),
+        pq_receivers: Vec::new(),
+        watched_transparent: Vec::new(),
+    };
+    let light_wallet = WalletRecord {
+        name: String::new(),
+        mnemonic: Some(phrase),
+        birthday: BlockHeight::from_u32(2_000_000),
+        is_paused: false,
+        accounts: BTreeMap::from([(AccountId::ZERO, account)]),
+    };
     WalletFile {
         read_version: WalletFile::VERSION,
         chain_type,
-        mnemonic: Some(phrase),
-        birthday: BlockHeight::from_u32(2_000_000),
-        unified_key_store: BTreeMap::from([(AccountId::ZERO, keys)]),
-        unified_addresses,
-        transparent_addresses,
-        wallet_blocks: BTreeMap::new(),
-        wallet_transactions: HashMap::new(),
-        nullifier_map: NullifierMap::new(),
-        outpoint_map: BTreeMap::new(),
-        shard_trees: ShardTrees::new(),
-        sync_state: SyncState::new(),
+        wallets: BTreeMap::from([(WalletId::FIRST, light_wallet)]),
+        chain: ChainState::new(),
         wallet_settings: WalletSettings::default(),
         price_list: PriceList::new(),
-        pq_ledger: PqLedger::default(),
     }
+}
+
+/// The account `index` of the first wallet.
+pub fn account(file: &WalletFile, index: u32) -> &AccountRecord {
+    &file.wallets[&WalletId::FIRST].accounts[&AccountId::try_from(index).unwrap()]
+}
+
+/// The account `index` of the first wallet.
+pub fn account_mut(file: &mut WalletFile, index: u32) -> &mut AccountRecord {
+    file.wallets
+        .get_mut(&WalletId::FIRST)
+        .unwrap()
+        .accounts
+        .get_mut(&AccountId::try_from(index).unwrap())
+        .unwrap()
 }
 
 /// Serializes `file` the way it would be saved to disk.

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{RwLock, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::keys::WalletAccountId;
 use chain_router::{
     SourceSet, WalletIdentifier,
     chain::{BlockId, RawTransaction},
@@ -20,7 +21,6 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::{self, BlockHeight};
-use zip32::AccountId;
 
 use ekdromos_common::status::ConfirmationStatus;
 
@@ -60,7 +60,10 @@ use chain_router::{SourceError, chain::SubtreeRoot};
 pub(crate) mod transparent;
 
 #[cfg(not(feature = "darkside_test"))]
+mod behind;
+#[cfg(not(feature = "darkside_test"))]
 mod pq;
+mod wallets;
 
 pub(crate) mod spend;
 pub(crate) mod state;
@@ -115,6 +118,18 @@ pub struct SyncResult {
     pub sapling_outputs_scanned: u32,
     pub orchard_outputs_scanned: u32,
     pub ironwood_outputs_scanned: u32,
+}
+
+#[cfg(not(feature = "darkside_test"))]
+impl SyncResult {
+    /// Adds the counts of a later scan in the same sync.
+    fn add(&mut self, later: &Self) {
+        self.sync_end_height = later.sync_end_height;
+        self.blocks_scanned += later.blocks_scanned;
+        self.sapling_outputs_scanned += later.sapling_outputs_scanned;
+        self.orchard_outputs_scanned += later.orchard_outputs_scanned;
+        self.ironwood_outputs_scanned += later.ironwood_outputs_scanned;
+    }
 }
 
 impl std::fmt::Display for SyncResult {
@@ -207,6 +222,13 @@ where
     if *sync_mode.borrow() != SyncMode::NotRunning {
         return Err(SyncModeError::SyncAlreadyRunning.into());
     }
+    #[cfg(not(feature = "darkside_test"))]
+    {
+        let unmet = wallets::unmet_need(&*wallet.read().await, &sources, &config);
+        if let Some((wallet_id, need)) = unmet.map_err(SyncError::WalletError)? {
+            return Err(SyncError::WalletNeeds { wallet_id, need });
+        }
+    }
     if let Some(identifier) = needed_identifiers(&config)
         .into_iter()
         .find(|identifier| !sources.allows(*identifier))
@@ -218,11 +240,88 @@ where
         return Err(ServerError::RequestFailed(not_allowed).into());
     }
     sync_mode.send_replace(SyncMode::Running);
-    let mut sync_mode_changes = sync_mode.subscribe();
 
     tracing::info!("Starting sync...");
 
+    #[cfg_attr(feature = "darkside_test", allow(unused_mut))]
+    let mut total = sync_active_wallets(
+        sources.clone(),
+        consensus_parameters,
+        wallet.clone(),
+        &sync_mode,
+        &config,
+        events.clone(),
+        policy,
+    )
+    .await?;
+    #[cfg(not(feature = "darkside_test"))]
+    {
+        let mut is_changed_again = false;
+        while *sync_mode.borrow() != SyncMode::Shutdown {
+            let (fetch_request_sender, fetcher_handle) = create_fetcher(&sources, policy);
+            let outcome = behind::BehindScan {
+                consensus_parameters,
+                wallet: &*wallet,
+                fetch_request_sender,
+                config: &config,
+                events: &events,
+            }
+            .run(sync_mode.subscribe())
+            .await;
+            fetcher_handle.abort();
+            match outcome? {
+                behind::Outcome::Complete | behind::Outcome::Stopped => break,
+                behind::Outcome::TipMoved => is_changed_again = false,
+                // the normal scan did not find the replaced block
+                behind::Outcome::ChainChanged if is_changed_again => {
+                    return Err(ServerError::ChainVerificationError.into());
+                }
+                behind::Outcome::ChainChanged => is_changed_again = true,
+            }
+            let round = sync_active_wallets(
+                sources.clone(),
+                consensus_parameters,
+                wallet.clone(),
+                &sync_mode,
+                &config,
+                events.clone(),
+                policy,
+            )
+            .await?;
+            total.add(&round);
+        }
+    }
+    Ok(total)
+}
+
+/// Syncs the wallets that are not behind to the chain tip, see [`wallets`].
+async fn sync_active_wallets<P, W>(
+    sources: Arc<SourceSet>,
+    consensus_parameters: &P,
+    wallet: Arc<RwLock<W>>,
+    sync_mode: &watch::Sender<SyncMode>,
+    config: &SyncConfig,
+    events: SyncEmitter,
+    policy: Policy,
+) -> Result<SyncResult, SyncError<W::Error>>
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+    W: SyncWallet
+        + SyncBlocks
+        + SyncTransactions
+        + SyncNullifiers
+        + SyncOutPoints
+        + SyncShardTrees
+        + Send,
+{
+    let mut sync_mode_changes = sync_mode.subscribe();
     let (mut fetch_request_sender, mut fetcher_handle) = create_fetcher(&sources, policy);
+
+    {
+        let mut wallet = wallet.write().await;
+        remove_unrecorded_data(&mut *wallet)?;
+        wallets::select_active(&mut *wallet).map_err(SyncError::WalletError)?;
+    }
 
     let (mempool_transaction_sender, mut mempool_transaction_receiver) = mpsc::channel(100);
     let shutdown_mempool = CancellationToken::new();
@@ -241,7 +340,6 @@ where
     });
 
     let mut wallet_guard = wallet.write().await;
-    remove_unrecorded_data(&mut *wallet_guard)?;
 
     let mut intervals = tip::REPETITION_INTERVALS.iter();
     let chain_tip = loop {
@@ -293,13 +391,19 @@ where
         let sync_state = wallet_guard
             .get_sync_state_mut()
             .map_err(SyncError::WalletError)?;
-        add_scan_targets(sync_state, &targets);
+        let first_height = sync_state
+            .wallet_birthday()
+            .unwrap_or(last_known_chain_height + 1);
+        sync_state.add_scan_targets(
+            targets
+                .iter()
+                .filter(|target| target.block_height >= first_height)
+                .copied(),
+        );
         targets
     };
 
-    let ufvks = wallet_guard
-        .get_unified_full_viewing_keys()
-        .map_err(SyncError::WalletError)?;
+    let ufvks = wallets::active_ufvks(&*wallet_guard).map_err(SyncError::WalletError)?;
 
     #[cfg(not(feature = "darkside_test"))]
     transparent::update_addresses_and_scan_targets(
@@ -309,7 +413,7 @@ where
         &ufvks,
         last_known_chain_height,
         chain_height,
-        config.transparent_address_discovery,
+        &config.transparent_address_discovery,
     )
     .await?;
 
@@ -711,7 +815,7 @@ type ScanResultsReceiver = mpsc::UnboundedReceiver<(ScanRange, Result<ScanResult
 fn create_scanner<P>(
     consensus_parameters: &P,
     fetch_request_sender: &mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     events: &SyncEmitter,
     performance_level: PerformanceLevel,
 ) -> (Scanner<P>, ScanResultsReceiver)
@@ -985,7 +1089,7 @@ where
 /// Panics if `status` is of `Confirmed` variant.
 pub fn scan_pending_transaction<W>(
     consensus_parameters: &impl consensus::Parameters,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     wallet: &mut W,
     txid: TxId,
     transaction: ChainTransaction,
@@ -1001,11 +1105,13 @@ where
 
     let mut pending_transaction_nullifiers = NullifierMap::new();
     let mut pending_transaction_outpoints = BTreeMap::new();
+    let active = wallets::active_ids(wallet).map_err(SyncError::WalletError)?;
     let transparent_addresses: HashMap<String, TransparentAddressId> = wallet
         .get_transparent_addresses()
         .map_err(SyncError::WalletError)?
-        .iter()
-        .map(|(id, address)| (address.clone(), *id))
+        .into_iter()
+        .filter(|(id, _)| active.contains(&id.account_id().wallet_id))
+        .map(|(id, address)| (address, id))
         .collect();
     let (transaction, unrecognized) = transaction.into_parts();
     let pending_transaction = scan_transaction(
@@ -1025,13 +1131,14 @@ where
     let wallet_transactions = wallet
         .get_wallet_transactions()
         .map_err(SyncError::WalletError)?;
-    let transparent_output_ids = spend::collect_transparent_output_ids(wallet_transactions);
+    let transparent_output_ids =
+        spend::collect_transparent_output_ids(wallet_transactions, &active);
     let transparent_spend_scan_targets = spend::detect_transparent_spends(
         &mut pending_transaction_outpoints,
         transparent_output_ids,
     );
     let (sapling_derived_nullifiers, orchard_derived_nullifiers, ironwood_derived_nullifiers) =
-        spend::collect_derived_nullifiers(wallet_transactions);
+        spend::collect_derived_nullifiers(wallet_transactions, ufvks);
     let (sapling_spend_scan_targets, orchard_spend_scan_targets, ironwood_spend_scan_targets) =
         spend::detect_shielded_spends(
             &mut pending_transaction_nullifiers,
@@ -1184,7 +1291,7 @@ async fn process_scan_results<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     scan_range: ScanRange,
     scan_results: Result<ScanResults, ScanError>,
     previous_chain_height: BlockHeight,
@@ -1450,8 +1557,10 @@ where
                 commit_timing.checkpoints += shard_tree_timing.checkpoints;
                 commit_timing.frontiers += shard_tree_timing.frontiers;
                 commit_timing.insert_tree += shard_tree_timing.insert_tree;
+                let active = wallets::active_ids(wallet).map_err(SyncError::WalletError)?;
                 spend::update_transparent_spends(
                     wallet,
+                    &active,
                     if map_outpoints {
                         None
                     } else {
@@ -1563,7 +1672,7 @@ where
 /// Scans a mempool transaction under the wallet lock and announces a discovery once the lock is released.
 async fn scan_mempool_transaction<P, W>(
     consensus_parameters: &P,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     wallet: &RwLock<W>,
     events: &SyncEmitter,
     raw_transaction: RawTransaction,
@@ -1595,7 +1704,7 @@ where
 /// if the transaction is not relevant to the wallet.
 async fn process_mempool_transaction<W>(
     consensus_parameters: &impl consensus::Parameters,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     wallet: &mut W,
     raw_transaction: RawTransaction,
 ) -> Result<Option<SyncEvent>, SyncError<W::Error>>
@@ -1689,9 +1798,9 @@ where
         return Ok(());
     }
     let shard_trees = wallet.get_shard_trees().map_err(SyncError::WalletError)?;
-    if !witness::is_ahead(&shard_trees.sapling, highest_scanned_height)
-        && !witness::is_ahead(&shard_trees.orchard, highest_scanned_height)
-        && !witness::is_ahead(&shard_trees.ironwood, highest_scanned_height)
+    if !crate::witness::is_ahead(&shard_trees.sapling, highest_scanned_height)
+        && !crate::witness::is_ahead(&shard_trees.orchard, highest_scanned_height)
+        && !crate::witness::is_ahead(&shard_trees.ironwood, highest_scanned_height)
     {
         return Ok(());
     }
@@ -1733,6 +1842,7 @@ where
         return Ok(());
     }
 
+    wallets::rewind(wallet, checked_truncate_height).map_err(SyncError::WalletError)?;
     wallet
         .truncate_wallet_blocks(checked_truncate_height)
         .map_err(SyncError::WalletError)?;
@@ -1790,6 +1900,7 @@ where
         .get_sync_state_mut()
         .map_err(SyncError::WalletError)?;
     add_scan_targets(sync_state, &scan_targets);
+    wallets::reset(wallet).map_err(SyncError::WalletError)?;
     wallet
         .get_pq_ledger_mut()
         .map_err(SyncError::WalletError)?
@@ -1805,7 +1916,7 @@ async fn update_wallet_data<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     scan_range: &ScanRange,
     chain_height: BlockHeight,
     nullifiers: Option<&mut NullifierMap>,
@@ -1904,7 +2015,7 @@ where
 
 fn discover_unified_addresses<W>(
     wallet: &mut W,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     transaction: &WalletTransaction,
 ) -> Result<(), W::Error>
 where

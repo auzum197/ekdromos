@@ -278,8 +278,9 @@ async fn net_with_a_commitment_in_each_block() -> (MockNet, LightClient, String)
 
 async fn assert_ironwood_root_at_the_tip(net: &MockNet, wallet: &LightClient) {
     let chain = net.chain.read().await;
-    let wallet = wallet.wallet().read().await;
+    let wallet = wallet.db().read().await;
     let root = wallet
+        .chain
         .shard_trees
         .ironwood
         .root_at_checkpoint_id(&BlockHeight::from_u32(chain.tip()))
@@ -311,10 +312,10 @@ async fn nullifiers_are_removed_when_all_blocks_are_scanned() {
     for _ in 0..2 {
         net.generate_blocks(20).await;
         wallet.sync_and_await().await.unwrap();
-        let wallet = wallet.wallet().read().await;
-        assert_eq!(wallet.nullifier_map.sapling.len(), 0);
-        assert_eq!(wallet.nullifier_map.orchard.len(), 0);
-        assert_eq!(wallet.nullifier_map.ironwood.len(), 0);
+        let wallet = wallet.db().read().await;
+        assert_eq!(wallet.chain.nullifier_map.sapling.len(), 0);
+        assert_eq!(wallet.chain.nullifier_map.orchard.len(), 0);
+        assert_eq!(wallet.chain.nullifier_map.ironwood.len(), 0);
     }
 }
 
@@ -345,8 +346,8 @@ async fn tip_replaced_at_the_start_of_a_sync_leaves_no_old_commitments() {
     wallet.sync_and_await().await.unwrap();
     replacement.await.unwrap();
     {
-        let wallet = wallet.wallet().read().await;
-        let tree = &wallet.shard_trees.ironwood;
+        let wallet = wallet.db().read().await;
+        let tree = &wallet.chain.shard_trees.ironwood;
         let tip = BlockHeight::from_u32(net.chain_height().await);
         let checkpoint = tree.store().get_checkpoint(&tip).unwrap().unwrap();
         assert_eq!(tree.max_leaf_position(None).unwrap(), checkpoint.position());

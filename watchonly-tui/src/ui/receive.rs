@@ -23,7 +23,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
             ReceiveKind::Unified => "No unified address yet. Press n to make one.",
             ReceiveKind::Transparent => "No transparent address yet. Press n to make one.",
             ReceiveKind::PqTransparent => {
-                "No post-quantum address. It needs NU8 and a post-quantum viewing key. Press n to import the key."
+                "No post-quantum transparent address. It needs NU8 and the receiver list of the wallet with the seed. Press n to import the list."
             }
         };
         note(frame, area, msg, t);
@@ -45,10 +45,10 @@ pub fn draw_if_agreed(
         return;
     }
     let lines = vec![
-        Line::styled("Show the post-quantum address?", t.title),
+        Line::styled("Show the post-quantum transparent address?", t.title),
         Line::from(""),
         Line::styled(
-            "Each account has one post-quantum address. Anyone can see the payments to it and link them to each other.",
+            "Each account has one post-quantum transparent address. Anyone can see the payments to it and link them to each other.",
             t.warning,
         ),
         Line::styled(
@@ -67,7 +67,7 @@ pub fn draw_if_agreed(
     );
 }
 
-/// The field for a post-quantum viewing key.
+/// The field for a list of post-quantum transparent receivers.
 pub fn draw_pq_import(
     frame: &mut Frame,
     area: Rect,
@@ -76,10 +76,10 @@ pub fn draw_pq_import(
     message: Option<&str>,
 ) {
     let mut lines = vec![
-        Line::styled("Import a post-quantum viewing key", t.title),
+        Line::styled("Import post-quantum transparent receivers", t.title),
         Line::from(""),
         Line::styled(
-            "The viewing key of this wallet cannot derive post-quantum addresses. Export their key from the wallet that has the seed.",
+            "The viewing key of this wallet cannot derive post-quantum transparent addresses. Export their receiver list from the wallet that has the seed.",
             t.text,
         ),
         Line::styled(
@@ -187,7 +187,7 @@ fn address_text(state: &State, t: &Theme, address: &AddressRow, width: u16) -> V
     }
     if let AddressKind::PqTransparent { scanned: false, .. } = address.kind {
         text.push(Line::styled(
-            "Not scanned yet: payments do not show until the server gives post-quantum data.",
+            "Not scanned yet: payments do not show until the server gives post-quantum transparent data.",
             t.warning,
         ));
     }

@@ -27,6 +27,7 @@ use tokio::sync::broadcast;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
 
+use crate::keys::WalletId;
 use crate::sync::{ScanPriority, ScanRange};
 
 /// Wall-clock cost of the commit phase, split into its sub-phases for tuning. The sub-phases
@@ -131,6 +132,18 @@ pub enum SyncEvent {
         already_scanned_ironwood_outputs: u32,
         /// Blocks scanned in previous sessions.
         already_scanned_blocks: u32,
+    },
+    /// A batch of blocks was scanned for a wallet that is behind the others, because it was imported
+    /// or paused. The totals of [`Self::SessionStarted`] do not include these blocks. If there are new
+    /// blocks, the normal scan runs again with another [`Self::SessionStarted`], and this scan then
+    /// continues.
+    WalletScanned {
+        /// The wallet.
+        wallet_id: WalletId,
+        /// The last block that was scanned for it.
+        scanned_height: BlockHeight,
+        /// The last block to scan.
+        end_height: BlockHeight,
     },
     /// A complete snapshot of the scheduler's current chain ranges. This is advisory and is
     /// replaced by the next snapshot after a lagged stream or a later scheduler change.

@@ -247,7 +247,7 @@ mod fast {
         for address_id in [orchard_only_id, sapling_only_id, all_shielded_id] {
             assert!(
                 !recipient
-                    .wallet()
+                    .db()
                     .read()
                     .await
                     .unified_addresses()
@@ -260,7 +260,7 @@ mod fast {
         recipient.sync_and_await().await.unwrap();
         assert_eq!(
             recipient
-                .wallet()
+                .db()
                 .read()
                 .await
                 .unified_addresses()
@@ -271,7 +271,7 @@ mod fast {
         );
         assert_eq!(
             recipient
-                .wallet()
+                .db()
                 .read()
                 .await
                 .unified_addresses()
@@ -282,7 +282,7 @@ mod fast {
         );
         assert_eq!(
             recipient
-                .wallet()
+                .db()
                 .read()
                 .await
                 .unified_addresses()
@@ -300,7 +300,7 @@ mod fast {
 
         assert_eq!(
             recipient
-                .wallet()
+                .db()
                 .read()
                 .await
                 .spendable_balance::<IronwoodNote>(zip32::AccountId::ZERO, false)
@@ -626,7 +626,7 @@ mod fast {
     }
 
     pub mod tex {
-        use ekdromos::{testutils, wallet::LightWallet};
+        use ekdromos::{testutils, wallet::WalletDb};
         use pepper_sync::keys::decode_address;
         use zcash_client_backend::address::Address;
         use zcash_primitives::transaction::TxId;
@@ -634,8 +634,9 @@ mod fast {
 
         use super::*;
 
-        fn first_taddr_to_tex(wallet: &LightWallet) -> ZcashAddress {
-            let taddr = wallet.transparent_addresses().values().next().unwrap();
+        fn first_taddr_to_tex(wallet: &WalletDb) -> ZcashAddress {
+            let taddrs = wallet.transparent_addresses();
+            let taddr = taddrs.values().next().unwrap();
             let Address::Transparent(taddr) =
                 decode_address(&wallet.chain_type(), taddr.as_str()).unwrap()
             else {
@@ -656,7 +657,7 @@ mod fast {
             let (ref local_net, ref faucet, mut sender, _txid) =
                 scenarios::faucet_funded_recipient_default(5_000_000).await;
 
-            let tex_addr_from_first = first_taddr_to_tex(&*faucet.wallet().read().await);
+            let tex_addr_from_first = first_taddr_to_tex(&*faucet.db().read().await);
             let payment = vec![Payment::without_memo(
                 tex_addr_from_first.clone(),
                 Zatoshis::from_u64(100_000).unwrap(),
@@ -672,20 +673,17 @@ mod fast {
             let _sent_txids_according_to_broadcast =
                 sender.send_stored_proposal(true).await.unwrap();
             let _txids = sender
-                .wallet()
+                .db()
                 .read()
                 .await
-                .wallet_transactions
+                .wallet_transactions()
                 .keys()
                 .copied()
                 .collect::<Vec<TxId>>();
             increase_height_and_wait_for_client(local_net, &mut sender, 1)
                 .await
                 .unwrap();
-            assert_eq!(
-                sender.wallet().read().await.wallet_transactions.len(),
-                3usize
-            );
+            assert_eq!(sender.db().read().await.wallet_transactions().len(), 3usize);
         }
     }
 
@@ -753,7 +751,7 @@ mod fast {
         increase_height_and_wait_for_client(&local_net, &mut recipient, 1)
             .await
             .unwrap();
-        let wallet = recipient.wallet().read().await;
+        let wallet = recipient.db().read().await;
         let preshield_utxos = wallet
             .wallet_outputs::<TransparentCoin>()
             .into_iter()
@@ -775,7 +773,7 @@ mod fast {
             .await
             .unwrap();
 
-        let wallet = recipient.wallet().read().await;
+        let wallet = recipient.db().read().await;
         let postshield_utxos = wallet.wallet_outputs::<TransparentCoin>();
         assert_eq!(postshield_utxos.len(), 1);
         assert!(
@@ -876,7 +874,7 @@ mod fast {
         assert_eq!(
             new_address_id,
             UnifiedAddressId {
-                account_id: zip32::AccountId::ZERO,
+                account_id: zip32::AccountId::ZERO.into(),
                 address_index: 5
             }
         );
@@ -901,7 +899,7 @@ s8ldntck2ku9huggr2wnmfj4uv75lwk3tlwkppqmq0n59d6t33ryla5eaply7dwu45"
         assert_eq!(
             sapling_address_id,
             UnifiedAddressId {
-                account_id: zip32::AccountId::ZERO,
+                account_id: zip32::AccountId::ZERO.into(),
                 address_index: 6
             }
         );
@@ -921,7 +919,7 @@ uregtest1y94pplhf0lkgdy8ae7062h454qv6038rhd6mgw7x74muy8hqcqz02qvg8pal79kel2089t9
         assert_eq!(
             taddress_id,
             TransparentAddressId::new(
-                zip32::AccountId::ZERO,
+                zip32::AccountId::ZERO.into(),
                 TransparentScope::External,
                 NonHardenedChildIndex::from_index(1).unwrap()
             )
@@ -984,7 +982,7 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
             scenarios::faucet_recipient(PoolType::Transparent, REGTEST_NETWORK).await;
 
         let unconfirmed_balance = faucet
-            .wallet()
+            .db()
             .read()
             .await
             .get_filtered_balance_mut::<TransparentCoin, _>(|_, _| true, AccountId::ZERO)
@@ -998,7 +996,7 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
 
         assert_eq!(
             faucet
-                .wallet()
+                .db()
                 .read()
                 .await
                 .get_filtered_balance_mut::<TransparentCoin, _>(|_, _| true, AccountId::ZERO)
@@ -1183,7 +1181,7 @@ mod slow {
             .await
             .unwrap();
 
-        let recipient_wallet = recipient.wallet().read().await;
+        let recipient_wallet = recipient.db().read().await;
         let transparent_coins = recipient_wallet.wallet_outputs::<TransparentCoin>();
         assert_eq!(transparent_coins.len(), 0);
         let sapling_notes = recipient_wallet.wallet_outputs::<SaplingNote>();
@@ -1300,11 +1298,10 @@ mod slow {
         original_recipient.rescan_and_await().await.unwrap();
         check_client_balances!(original_recipient, i: sent_o_value o: 0 s: sent_s_value t: sent_t_value);
 
-        let original_wallet = original_recipient.wallet().read().await;
+        let original_wallet = original_recipient.db().read().await;
         let [o_fvk, s_fvk, t_fvk] = build_fvks_from_unified_keystore(
             original_wallet
-                .unified_key_store
-                .get(&zip32::AccountId::ZERO)
+                .account_keys(zip32::AccountId::ZERO)
                 .unwrap(),
         );
         let fvks_sets = [
@@ -1355,17 +1352,14 @@ mod slow {
                 .await
                 .unwrap();
             {
-                let watch_wallet = watch_client.wallet().read().await;
+                let watch_wallet = watch_client.db().read().await;
                 let orchard_notes = watch_wallet.note_summaries::<IronwoodNote>(true);
                 let sapling_notes = watch_wallet.note_summaries::<SaplingNote>(true);
                 let transparent_coin = watch_wallet.coin_summaries(true);
 
                 check_view_capability_bounds(
                     &balance,
-                    watch_wallet
-                        .unified_key_store
-                        .get(&zip32::AccountId::ZERO)
-                        .unwrap(),
+                    watch_wallet.account_keys(zip32::AccountId::ZERO).unwrap(),
                     fvks,
                     &o_fvk,
                     &s_fvk,
@@ -1411,7 +1405,7 @@ mod slow {
 
         // 3. Test the list
         let transaction = recipient
-            .wallet()
+            .db()
             .read()
             .await
             .transaction_summaries(false)
@@ -1576,7 +1570,7 @@ mod slow {
                  memo: None,
                  recipient: "zregtestsapling1sa4rckrf4zs6ny3l3ljnezupacvxfnjjn90lpeaa4ddtjeyww2ypzqr3jxfsta3t8dn3jk8cm4f".to_string(),
                  recipient_unified_address: Some(ekdromos::testutils::history_form(recipient.chain_type(), "uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht")),
-                 account_id: AccountId::ZERO,
+                 account_id: AccountId::ZERO.into(),
                  scope: summary::data::Scope::from(zip32::Scope::External),
              }],
             outgoing_transparent_coins: vec![],
@@ -1646,7 +1640,7 @@ mod slow {
             - (3 * u64::from(MARGINAL_FEE));
 
         {
-            let recipient_wallet = recipient.wallet().read().await;
+            let recipient_wallet = recipient.db().read().await;
             assert_eq!(
                 recipient_wallet
                     .unconfirmed_balance::<IronwoodNote>(zip32::AccountId::ZERO)
@@ -1785,7 +1779,7 @@ TransactionSummary {
                 memo: None,
                  recipient: "zregtestsapling1sa4rckrf4zs6ny3l3ljnezupacvxfnjjn90lpeaa4ddtjeyww2ypzqr3jxfsta3t8dn3jk8cm4f".to_string(),
                  recipient_unified_address: Some(ekdromos::testutils::history_form(recipient.chain_type(), "uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht")),
-                 account_id: AccountId::ZERO,
+                 account_id: AccountId::ZERO.into(),
                  scope: summary::data::Scope::from(zip32::Scope::External),
             }],
             outgoing_transparent_coins: vec![],
@@ -1865,7 +1859,7 @@ TransactionSummary {
             - (5 * u64::from(MINIMUM_FEE));
         assert_eq!(
             recipient
-                .wallet()
+                .db()
                 .read()
                 .await
                 .confirmed_balance::<IronwoodNote>(zip32::AccountId::ZERO)
@@ -1882,10 +1876,10 @@ TransactionSummary {
         // check start state
         faucet.sync_and_await().await.unwrap();
         let wallet_fully_scanned_height = faucet
-            .wallet()
+            .db()
             .read()
             .await
-            .sync_state
+            .sync_state()
             .fully_scanned_height()
             .unwrap();
         assert_eq!(wallet_fully_scanned_height, BASE_HEIGHT.into());
@@ -2062,7 +2056,7 @@ TransactionSummary {
             .unwrap();
 
         let transactions = recipient
-            .wallet()
+            .db()
             .read()
             .await
             .transaction_summaries(false)
@@ -2122,10 +2116,10 @@ TransactionSummary {
 
         assert_eq!(
             recipient
-                .wallet()
+                .db()
                 .read()
                 .await
-                .sync_state
+                .sync_state()
                 .fully_scanned_height()
                 .unwrap(),
             4.into()
@@ -2142,14 +2136,14 @@ TransactionSummary {
 
         {
             let recipient_sapling_address = *recipient
-                .wallet()
+                .db()
                 .read()
                 .await
                 .unified_addresses()
                 .get(
                     &UnifiedAddressId {
                         address_index: 1,
-                        account_id: zip32::AccountId::ZERO,
+                        account_id: zip32::AccountId::ZERO.into(),
                     }
                     .into(),
                 )
@@ -2157,7 +2151,8 @@ TransactionSummary {
                 .address()
                 .sapling()
                 .unwrap();
-            let transactions = &recipient.wallet().read().await.wallet_transactions;
+            let wallet = recipient.db().read().await;
+            let transactions = wallet.wallet_transactions();
             assert_eq!(transactions.len(), 1);
             let received_transaction = transactions
                 .get(&txid_from_hex_encoded_str(&faucet_funding_txid).unwrap())
@@ -2203,14 +2198,14 @@ TransactionSummary {
         // 5.1 Check notes
 
         let sapling_notes = recipient
-            .wallet()
+            .db()
             .read()
             .await
             .note_summaries::<SaplingNote>(true);
 
         assert_eq!(
             recipient
-                .wallet()
+                .db()
                 .read()
                 .await
                 .wallet_outputs::<IronwoodNote>()
@@ -2246,7 +2241,8 @@ TransactionSummary {
         }
 
         {
-            let transactions = &recipient.wallet().read().await.wallet_transactions;
+            let wallet = recipient.db().read().await;
+            let transactions = wallet.wallet_transactions();
             assert_eq!(transactions.len(), 2);
             let sent_transaction = transactions
                 .get(&txid_from_hex_encoded_str(&sent_transaction_id).unwrap())
@@ -2258,14 +2254,14 @@ TransactionSummary {
             assert_eq!(sent_transaction.status().get_height(), 5.into());
 
             let faucet_sapling_address = faucet
-                .wallet()
+                .db()
                 .read()
                 .await
                 .unified_addresses()
                 .get(
                     &UnifiedAddressId {
                         address_index: 1,
-                        account_id: zip32::AccountId::ZERO,
+                        account_id: zip32::AccountId::ZERO.into(),
                     }
                     .into(),
                 )
@@ -2293,7 +2289,8 @@ TransactionSummary {
             .unwrap();
 
         {
-            let transactions = &recipient.wallet().read().await.wallet_transactions;
+            let wallet = recipient.db().read().await;
+            let transactions = wallet.wallet_transactions();
             let sent_transaction = transactions
                 .get(&txid_from_hex_encoded_str(&sent_transaction_id).unwrap())
                 .unwrap();
@@ -2306,7 +2303,7 @@ TransactionSummary {
 
         // 7. Check the notes to see that we have one spent sapling note and one unspent sapling note (change)
         // Which is immediately spendable.
-        let recipient_wallet = recipient.wallet().read().await;
+        let recipient_wallet = recipient.db().read().await;
         let sapling_notes = recipient_wallet.note_summaries::<SaplingNote>(true);
         let orchard_notes = recipient_wallet.note_summaries::<OrchardNote>(true);
 
@@ -2336,7 +2333,7 @@ TransactionSummary {
             assert_eq!(txid.to_string(), sent_transaction_id);
             assert_eq!(
                 recipient_wallet
-                    .wallet_transactions
+                    .wallet_transactions()
                     .get(&txid)
                     .unwrap()
                     .status()
@@ -2965,10 +2962,10 @@ TransactionSummary {
 
         let sent_txid = txid_from_hex_encoded_str(&sent_transaction_id).unwrap();
         let orchard_note = recipient
-            .wallet()
+            .db()
             .read()
             .await
-            .wallet_transactions
+            .wallet_transactions()
             .get(&sent_txid)
             .unwrap()
             .ironwood_notes()
@@ -2989,7 +2986,7 @@ TransactionSummary {
         .unwrap();
         recipient.sync_and_await().await.unwrap();
         {
-            let recipient_wallet = recipient.wallet().read().await;
+            let recipient_wallet = recipient.db().read().await;
             let sapling_notes = recipient_wallet.wallet_outputs::<SaplingNote>();
             assert_eq!(sapling_notes.len(), 0);
             let orchard_notes = recipient_wallet.wallet_outputs::<IronwoodNote>();
@@ -3033,7 +3030,7 @@ TransactionSummary {
             .await
             .unwrap();
         {
-            let recipient_wallet = recipient.wallet().read().await;
+            let recipient_wallet = recipient.db().read().await;
             let sapling_notes = recipient_wallet.wallet_outputs::<SaplingNote>();
             assert_eq!(sapling_notes.len(), 0);
             let orchard_notes = recipient_wallet.wallet_outputs::<IronwoodNote>();
@@ -3132,7 +3129,7 @@ async fn mine_to_transparent_coinbase_maturity() {
     // Balance should be 0 because coinbase needs 100 confirmations
     assert_eq!(
         faucet
-            .wallet()
+            .db()
             .read()
             .await
             .confirmed_balance_excluding_dust::<TransparentCoin>(zip32::AccountId::ZERO)
@@ -3146,7 +3143,7 @@ async fn mine_to_transparent_coinbase_maturity() {
         .unwrap();
 
     let mature_balance = faucet
-        .wallet()
+        .db()
         .read()
         .await
         .confirmed_balance_excluding_dust::<TransparentCoin>(zip32::AccountId::ZERO)
@@ -3228,7 +3225,7 @@ mod send_all {
 
         assert_eq!(
             recipient
-                .wallet()
+                .db()
                 .read()
                 .await
                 .confirmed_balance_excluding_dust::<SaplingNote>(zip32::AccountId::ZERO)
@@ -3238,7 +3235,7 @@ mod send_all {
         );
         assert_eq!(
             recipient
-                .wallet()
+                .db()
                 .read()
                 .await
                 .confirmed_balance_excluding_dust::<OrchardNote>(zip32::AccountId::ZERO)
@@ -3337,7 +3334,7 @@ mod testnet_test {
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             interval.tick().await;
-            while sync_status(&*lightclient.wallet().read().await)
+            while sync_status(&*lightclient.db().read().await)
                 .await
                 .unwrap()
                 .total_blocks_scanned

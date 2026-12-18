@@ -30,7 +30,9 @@ use zcash_protocol::{
 use zcash_transparent::address::Script;
 
 use crate::{
-    keys::{KeyId, TransparentAddressId, TransparentScope, decode_unified_address},
+    keys::{
+        KeyId, TransparentAddressId, TransparentScope, WalletAccountId, decode_unified_address,
+    },
     serialization::{ReadableWriteable, check_oldest_version, collect_unique, invalid_data},
     status::ConfirmationStatus,
     transaction::{ChainTransaction, UnrecognizedParts},
@@ -80,13 +82,7 @@ impl OutputId {
 impl KeyId {
     /// Unversioned: the account id followed by the scope tag.
     pub fn read<R: Read>(mut reader: R) -> std::io::Result<Self> {
-        let account_id =
-            zip32::AccountId::try_from(reader.read_u32::<LittleEndian>()?).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("failed to read account id. {e}"),
-                )
-            })?;
+        let account_id = WalletAccountId::read(&mut reader)?;
         let scope = match reader.read_u8()? {
             0 => Ok(zip32::Scope::External),
             1 => Ok(zip32::Scope::Internal),
@@ -100,7 +96,7 @@ impl KeyId {
 
     /// Serialize into `writer`
     pub fn write<W: Write>(&self, mut writer: W) -> std::io::Result<()> {
-        writer.write_u32::<LittleEndian>(self.account_id.into())?;
+        self.account_id.write(&mut writer)?;
         writer.write_u8(self.scope as u8)
     }
 }
@@ -108,13 +104,7 @@ impl KeyId {
 impl TransparentAddressId {
     /// Unversioned: the account id, the scope tag, then the address index.
     pub fn read<R: Read>(mut reader: R) -> std::io::Result<Self> {
-        let account_id =
-            zip32::AccountId::try_from(reader.read_u32::<LittleEndian>()?).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("failed to read account id. {e}"),
-                )
-            })?;
+        let account_id = WalletAccountId::read(&mut reader)?;
         let scope = TransparentScope::try_from(reader.read_u8()?)?;
         let address_index = NonHardenedChildIndex::from_index(reader.read_u32::<LittleEndian>()?)
             .ok_or_else(|| {
@@ -128,7 +118,7 @@ impl TransparentAddressId {
 
     /// Serialize into `writer`
     pub fn write<W: Write>(&self, mut writer: W) -> std::io::Result<()> {
-        writer.write_u32::<LittleEndian>(self.account_id().into())?;
+        self.account_id().write(&mut writer)?;
         writer.write_u8(self.scope() as u8)?;
         writer.write_u32::<LittleEndian>(self.address_index().index())
     }
@@ -1378,7 +1368,7 @@ mod tests {
             .write(&mut out)
             .unwrap();
         TransparentAddressId::new(
-            zip32::AccountId::ZERO,
+            zip32::AccountId::ZERO.into(),
             TransparentScope::External,
             NonHardenedChildIndex::ZERO,
         )
@@ -1427,7 +1417,7 @@ mod tests {
             .write(&mut out)
             .unwrap();
         KeyId {
-            account_id: zip32::AccountId::ZERO,
+            account_id: zip32::AccountId::ZERO.into(),
             scope: zip32::Scope::External,
         }
         .write(&mut out)

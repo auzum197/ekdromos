@@ -41,8 +41,7 @@ use ekdromos_common::config::{
 use ekdromos_common::keys::KeyId;
 use ekdromos_common::keys::TransparentAddressId;
 use ekdromos_common::keys::{
-    ReceiverSelection, Revision, TransparentScope, UnifiedAddressId, UnifiedAddressSpec,
-    UnifiedKeyStore,
+    ReceiverSelection, Revision, TransparentScope, UnifiedAddressSpec, UnifiedKeyStore,
 };
 use ekdromos_common::price::{Price, PriceList};
 use ekdromos_common::serialization::ReadableWriteable;
@@ -54,10 +53,10 @@ use ekdromos_common::wallet::{
     OutputId, OutputInterface, SaplingNote, ScanTarget, ShardTrees, TransparentCoin, WalletBlock,
     WalletNote, WalletTransaction,
 };
-use ekdromos_persistence::{WalletFile, WalletSettings};
+use ekdromos_persistence::{TransparentPath, WalletFile, WalletSettings};
 use pepper_sync::keys::transparent::encode_address;
 
-use super::support::{bytes, fast_session, fresh};
+use super::support::{account, account_mut, bytes, fast_session, fresh};
 
 const PASSPHRASE: &str = "conformance";
 
@@ -123,30 +122,8 @@ fn unified_address_spec_strategy() -> impl Strategy<Value = UnifiedAddressSpec> 
         })
 }
 
-fn unified_addresses_strategy()
--> impl Strategy<Value = BTreeMap<UnifiedAddressId, UnifiedAddressSpec>> {
-    prop::collection::vec(
-        (
-            Just(AccountId::ZERO),
-            any::<u32>(),
-            unified_address_spec_strategy(),
-        ),
-        0..8,
-    )
-    .prop_map(|entries| {
-        entries
-            .into_iter()
-            .map(|(account_id, address_index, spec)| {
-                (
-                    UnifiedAddressId {
-                        account_id,
-                        address_index,
-                    },
-                    spec,
-                )
-            })
-            .collect()
-    })
+fn unified_addresses_strategy() -> impl Strategy<Value = BTreeMap<u32, UnifiedAddressSpec>> {
+    prop::collection::btree_map(any::<u32>(), unified_address_spec_strategy(), 0..8)
 }
 
 fn transparent_scope_strategy() -> impl Strategy<Value = TransparentScope> {
@@ -157,27 +134,10 @@ fn transparent_scope_strategy() -> impl Strategy<Value = TransparentScope> {
     ]
 }
 
-fn transparent_addresses_strategy() -> impl Strategy<Value = BTreeSet<TransparentAddressId>> {
-    prop::collection::vec(
-        (
-            Just(AccountId::ZERO),
-            transparent_scope_strategy(),
-            0u32..=0x7FFF_FFFF,
-        ),
-        0..8,
-    )
-    .prop_map(|entries| {
-        entries
-            .into_iter()
-            .map(|(account_id, scope, index)| {
-                TransparentAddressId::new(
-                    account_id,
-                    scope,
-                    NonHardenedChildIndex::from_index(index).unwrap(),
-                )
-            })
-            .collect()
-    })
+fn transparent_addresses_strategy() -> impl Strategy<Value = BTreeSet<TransparentPath>> {
+    let index =
+        (0u32..=0x7FFF_FFFF).prop_map(|index| NonHardenedChildIndex::from_index(index).unwrap());
+    prop::collection::btree_set((transparent_scope_strategy(), index), 0..8)
 }
 
 fn performance_level_strategy() -> impl Strategy<Value = PerformanceLevel> {
@@ -395,12 +355,13 @@ proptest! {
         outpoint_map in outpoint_map_strategy(),
     ) {
         let mut file = fresh(chain_type, BASE_SEED);
-        file.unified_addresses = unified_addresses;
-        file.transparent_addresses = transparent_addresses;
+        let account = account_mut(&mut file, 0);
+        account.unified_addresses = unified_addresses;
+        account.transparent_addresses = transparent_addresses;
         file.wallet_settings = wallet_settings;
         file.price_list = price_list;
-        file.sync_state = sync_state;
-        file.outpoint_map = outpoint_map;
+        file.chain.sync_state = sync_state;
+        file.chain.outpoint_map = outpoint_map;
 
         let written = bytes(&file);
 
@@ -820,7 +781,7 @@ where
 {
     let mut wallet_note = WalletNote::new_for_test(
         OutputId::new(txid, spec.output_index),
-        AccountId::ZERO,
+        AccountId::ZERO.into(),
         spec.scope,
         note,
         spec.memo.clone(),
@@ -841,7 +802,7 @@ fn outgoing_record(spec: &OutgoingSpec, txid: TxId, note: &[u8], to_self: &str) 
         .write(&mut out)
         .unwrap();
     KeyId {
-        account_id: AccountId::ZERO,
+        account_id: AccountId::ZERO.into(),
         scope: spec.scope,
     }
     .write(&mut out)
@@ -905,7 +866,7 @@ fn coin(
         .unwrap();
     let mut coin = TransparentCoin::new_for_test(
         OutputId::new(txid, spec.output_index),
-        TransparentAddressId::new(AccountId::ZERO, spec.scope, index),
+        TransparentAddressId::new(AccountId::ZERO.into(), spec.scope, index),
         encode_address(chain_type, address),
         TransparentAddress::script(&address).into(),
         Zatoshis::from_u64(spec.value).unwrap(),
@@ -1038,32 +999,32 @@ proptest! {
         ironwood_leaves in leaves_strategy(),
     ) {
         let mut file = fresh(chain_type, BASE_SEED);
-        let keys = &file.unified_key_store[&AccountId::ZERO];
+        let keys = &account(&file, 0).keys;
         let receivers = receivers(keys, &chain_type);
         let transactions = transactions
             .iter()
             .map(|spec| transaction(spec, keys, &receivers, &chain_type))
             .map(|transaction| (transaction.txid(), transaction))
             .collect();
-        file.wallet_transactions = transactions;
-        file.wallet_blocks = blocks
+        file.chain.wallet_transactions = transactions;
+        file.chain.wallet_blocks = blocks
             .iter()
             .map(build_block)
             .map(|block| (block.block_height(), block))
             .collect();
-        file.nullifier_map.sapling = sapling_nullifiers
+        file.chain.nullifier_map.sapling = sapling_nullifiers
             .into_iter()
             .map(|(nullifier, target)| (sapling_crypto::Nullifier(nullifier), target))
             .collect();
-        file.nullifier_map.orchard = orchard_nullifiers
+        file.chain.nullifier_map.orchard = orchard_nullifiers
             .into_iter()
             .map(|(seed, target)| (orchard_nullifier(seed), target))
             .collect();
-        file.nullifier_map.ironwood = ironwood_nullifiers
+        file.chain.nullifier_map.ironwood = ironwood_nullifiers
             .into_iter()
             .map(|(seed, target)| (orchard_nullifier(seed), target))
             .collect();
-        file.shard_trees = build_trees(&sapling_leaves, &orchard_leaves, &ironwood_leaves);
+        file.chain.shard_trees = build_trees(&sapling_leaves, &orchard_leaves, &ironwood_leaves);
 
         let written = bytes(&file);
 

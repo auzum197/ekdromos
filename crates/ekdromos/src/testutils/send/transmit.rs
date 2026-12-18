@@ -12,11 +12,12 @@ use zcash_protocol::consensus::Parameters as _;
 
 use chain_router::SourceError;
 use ekdromos_common::status::ConfirmationStatus;
+use pepper_sync::keys::WalletAccountId;
 
 use super::error::{CalculateTransactionError, SendError, TransmissionError};
 use super::proposal::StoredProposal;
 use crate::lightclient::LightClient;
-use crate::wallet::LightWallet;
+use crate::wallet::WalletDb;
 use crate::wallet::error::{KeyError, WalletError};
 use crate::wallet::output::OutputRef;
 
@@ -39,13 +40,14 @@ fn read_sapling_params() -> Result<(Vec<u8>, Vec<u8>), String> {
     ))
 }
 
-impl LightWallet {
+impl WalletDb {
     /// Creates and stores transaction from the given `proposal`, returning the txids for each calculated transaction.
     pub(crate) async fn calculate_transactions<NoteRef>(
         &mut self,
         proposal: Proposal<zip317::FeeRule, NoteRef>,
-        sending_account: zip32::AccountId,
+        sending_account: impl Into<WalletAccountId>,
     ) -> Result<NonEmpty<TxId>, CalculateTransactionError<NoteRef>> {
+        let sending_account = sending_account.into();
         let calculated_txids = match proposal.steps().len() {
             1 => {
                 self.create_proposed_transactions(proposal, sending_account)
@@ -81,12 +83,12 @@ impl LightWallet {
     async fn create_proposed_transactions<NoteRef>(
         &mut self,
         proposal: Proposal<zcash_primitives::transaction::fees::zip317::FeeRule, NoteRef>,
-        sending_account: zip32::AccountId,
+        sending_account: impl Into<WalletAccountId>,
     ) -> Result<NonEmpty<TxId>, CalculateTransactionError<NoteRef>> {
+        let sending_account = sending_account.into();
         let chain_type = self.chain_type();
         let usk: zcash_keys::keys::UnifiedSpendingKey = self
-            .unified_key_store
-            .get(&sending_account)
+            .account_keys(sending_account)
             .ok_or(KeyError::NoAccountKeys)?
             .try_into()?;
 
@@ -113,10 +115,11 @@ impl LightClient {
     async fn send(
         &mut self,
         proposal: Proposal<zip317::FeeRule, OutputRef>,
-        sending_account: zip32::AccountId,
+        sending_account: impl Into<WalletAccountId>,
     ) -> Result<NonEmpty<TxId>, SendError> {
+        let sending_account = sending_account.into();
         let calculated_txids = self
-            .wallet()
+            .db()
             .write()
             .await
             .calculate_transactions(proposal, sending_account)
@@ -129,10 +132,11 @@ impl LightClient {
     async fn shield(
         &mut self,
         proposal: Proposal<zip317::FeeRule, Infallible>,
-        shielding_account: zip32::AccountId,
+        shielding_account: impl Into<WalletAccountId>,
     ) -> Result<NonEmpty<TxId>, SendError> {
+        let shielding_account = shielding_account.into();
         let calculated_txids = self
-            .wallet()
+            .db()
             .write()
             .await
             .calculate_transactions(proposal, shielding_account)
@@ -149,7 +153,7 @@ impl LightClient {
         &mut self,
         resume_sync: bool,
     ) -> Result<NonEmpty<TxId>, SendError> {
-        let opt_proposal = self.wallet().write().await.take_proposal();
+        let opt_proposal = self.db().write().await.take_proposal();
         if let Some(proposal) = opt_proposal {
             let txids = match proposal {
                 StoredProposal::Send {
@@ -178,12 +182,13 @@ impl LightClient {
     pub async fn quick_send(
         &mut self,
         request: TransactionRequest,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
         resume_sync: bool,
     ) -> Result<NonEmpty<TxId>, SendError> {
+        let account_id = account_id.into();
         let _ignore_error = self.pause_sync();
         let proposal = self
-            .wallet()
+            .db()
             .write()
             .await
             .create_send_proposal(request, account_id)
@@ -199,10 +204,11 @@ impl LightClient {
     /// Shields all transparent funds skipping proposal confirmation.
     pub async fn quick_shield(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<NonEmpty<TxId>, SendError> {
+        let account_id = account_id.into();
         let proposal = self
-            .wallet()
+            .db()
             .write()
             .await
             .create_shield_proposal(account_id)
@@ -220,9 +226,10 @@ impl LightClient {
         &mut self,
         calculated_txids: NonEmpty<TxId>,
     ) -> Result<NonEmpty<TxId>, SendError> {
-        let mut wallet = self.wallet().write().await;
+        let mut wallet = self.db().write().await;
         for txid in calculated_txids.iter() {
             let calculated_transaction = wallet
+                .chain
                 .wallet_transactions
                 .get(txid)
                 .ok_or(WalletError::TransactionNotFound(*txid))?;
@@ -243,7 +250,7 @@ impl LightClient {
                 .write(&mut transaction_bytes)
                 .map_err(|e| {
                     pepper_sync::set_transactions_failed(
-                        &mut wallet.wallet_transactions,
+                        &mut wallet.chain.wallet_transactions,
                         vec![*txid],
                     );
                     wallet.mark_dirty();
@@ -259,7 +266,7 @@ impl LightClient {
                 {
                     Err(SourceError::NoSource | SourceError::IdentifierNotAllowed(_)) => {
                         pepper_sync::set_transactions_failed(
-                            &mut wallet.wallet_transactions,
+                            &mut wallet.chain.wallet_transactions,
                             vec![*txid],
                         );
                         wallet.mark_dirty();
@@ -277,6 +284,7 @@ impl LightClient {
             // reply is an error. Sync sets the status from the mempool and the chain, and sets
             // `Failed` if the transaction is not in a block at its expiry height.
             wallet
+                .chain
                 .wallet_transactions
                 .get_mut(txid)
                 .ok_or(WalletError::TransactionNotFound(*txid))?

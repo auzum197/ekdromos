@@ -42,11 +42,11 @@ use zcash_protocol::{
 use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::bundle::{OutPoint, TxOut};
 use zcash_transparent::keys::TransparentKeyScope;
-use zip32::{AccountId, DiversifierIndex, fingerprint::SeedFingerprint};
+use zip32::{DiversifierIndex, fingerprint::SeedFingerprint};
 
 use super::{
-    LightWallet,
-    error::WalletError,
+    WalletDb,
+    error::{KeyError, WalletError},
     keys::unified::UnifiedKeyStore,
     locks::{LockTier, OutputLock},
     output::OutputRef,
@@ -56,7 +56,7 @@ use ekdromos_common::status::ConfirmationStatus;
 use pepper_sync::{
     error::SyncError,
     keys::{
-        KeyId,
+        KeyId, WalletAccountId,
         transparent::{self, TransparentScope},
     },
     wallet::{
@@ -68,14 +68,14 @@ use pepper_sync::{
 };
 
 pub struct EkdromosAccount {
-    id: zip32::AccountId,
+    id: WalletAccountId,
     ufvk: UnifiedFullViewingKey,
     birthday: BlockHeight,
     source: AccountSource,
 }
 
 impl Account for EkdromosAccount {
-    type AccountId = zip32::AccountId;
+    type AccountId = WalletAccountId;
 
     fn id(&self) -> Self::AccountId {
         self.id
@@ -128,7 +128,7 @@ fn wallet_output_ref(output: &zcash_client_backend::wallet::OutputRef) -> Output
 
 fn external_sent_values<'a, Outgoing, Incoming>(
     transaction: &'a WalletTransaction,
-    account: zip32::AccountId,
+    account: WalletAccountId,
 ) -> impl Iterator<Item = u64> + 'a
 where
     Outgoing: OutgoingNoteInterface + 'a,
@@ -161,19 +161,23 @@ fn ntile_maxima(sorted: &[u64], buckets: usize) -> Vec<u64> {
         .collect()
 }
 
-impl LightWallet {
+impl WalletDb {
     fn account(
         &self,
-        account_id: zip32::AccountId,
+        account_id: WalletAccountId,
         key_store: &UnifiedKeyStore,
     ) -> Result<EkdromosAccount, WalletError> {
         let ufvk = UnifiedFullViewingKey::try_from(key_store)?;
-        let source = match self.mnemonic() {
+        let light_wallet = self
+            .wallets
+            .get(&account_id.wallet_id)
+            .ok_or(KeyError::NoAccountKeys)?;
+        let source = match &light_wallet.mnemonic {
             Some(mnemonic) => AccountSource::Derived {
                 derivation: Zip32Derivation::new(
                     SeedFingerprint::from_seed(&mnemonic.to_seed(""))
                         .expect("a BIP 39 seed is 64 bytes"),
-                    account_id,
+                    account_id.account_id,
                 ),
                 key_source: None,
             },
@@ -190,7 +194,7 @@ impl LightWallet {
         Ok(EkdromosAccount {
             id: account_id,
             ufvk,
-            birthday: self.birthday,
+            birthday: light_wallet.birthday,
             source,
         })
     }
@@ -202,16 +206,16 @@ impl LightWallet {
     }
 
     /// The account owning `output` and the transaction spending it, if the wallet holds it.
-    fn output_info(&self, output: &OutputRef) -> Option<(zip32::AccountId, Option<TxId>)> {
+    fn output_info(&self, output: &OutputRef) -> Option<(WalletAccountId, Option<TxId>)> {
         fn info<Op: OutputInterface>(
             transaction: &WalletTransaction,
             output_id: OutputId,
-        ) -> Option<(zip32::AccountId, Option<TxId>)> {
+        ) -> Option<(WalletAccountId, Option<TxId>)> {
             find_output::<Op>(transaction, output_id)
                 .map(|output| (output.key_id().account_id(), output.spending_transaction()))
         }
 
-        let transaction = self.wallet_transactions.get(&output.txid())?;
+        let transaction = self.chain.wallet_transactions.get(&output.txid())?;
         let output_id = output.output_id();
         match output.pool_type() {
             PoolType::Transparent => info::<TransparentCoin>(transaction, output_id),
@@ -227,7 +231,7 @@ impl LightWallet {
         }
     }
 
-    fn output_account(&self, output: &OutputRef) -> Option<zip32::AccountId> {
+    fn output_account(&self, output: &OutputRef) -> Option<WalletAccountId> {
         self.output_info(output).map(|(account, _)| account)
     }
 
@@ -249,10 +253,11 @@ impl LightWallet {
     /// transaction.
     fn confirmed_unspent_notes<N: NoteInterface>(
         &self,
-        account: zip32::AccountId,
+        account: WalletAccountId,
         target_height: BlockHeight,
     ) -> Vec<&N> {
-        self.wallet_transactions
+        self.chain
+            .wallet_transactions
             .values()
             .filter(|transaction| transaction.status().is_confirmed_before(&target_height))
             .flat_map(|transaction| {
@@ -270,7 +275,7 @@ impl LightWallet {
         target_height: BlockHeight,
         lock_filter: LockFilter<'_>,
     ) -> Option<&N> {
-        let transaction = self.wallet_transactions.get(&output_id.txid())?;
+        let transaction = self.chain.wallet_transactions.get(&output_id.txid())?;
         let note = find_output::<N>(transaction, output_id)?;
         let output = OutputRef::new(output_id, PoolType::Shielded(N::SHIELDED_PROTOCOL));
         (transaction.status().is_confirmed_before(&target_height)
@@ -313,7 +318,7 @@ impl LightWallet {
     /// behind the preferred tier.
     fn lock_exclusions<N: NoteInterface>(
         &self,
-        account: zip32::AccountId,
+        account: WalletAccountId,
         target_height: BlockHeight,
         lock_filter: LockFilter<'_>,
     ) -> (Vec<OutputId>, Vec<OutputId>) {
@@ -335,7 +340,7 @@ impl LightWallet {
 
     fn unspent_received_notes<N, Z>(
         &self,
-        account: zip32::AccountId,
+        account: WalletAccountId,
         target_height: BlockHeight,
         exclude: &[OutputRef],
         lock_filter: LockFilter<'_>,
@@ -361,7 +366,7 @@ impl LightWallet {
 
     fn pool_meta<N: NoteInterface>(
         &self,
-        account: zip32::AccountId,
+        account: WalletAccountId,
         min_value: Zatoshis,
         target_height: BlockHeight,
         exclude: &[OutputRef],
@@ -390,7 +395,7 @@ impl LightWallet {
     /// against the wallet's history.
     fn note_filter_min_value(
         &self,
-        account: zip32::AccountId,
+        account: WalletAccountId,
         filter: &NoteFilter,
         target_height: BlockHeight,
     ) -> Result<Option<Zatoshis>, WalletError> {
@@ -398,6 +403,7 @@ impl LightWallet {
             NoteFilter::ExceedsMinValue(value) => Some(*value),
             NoteFilter::ExceedsPriorSendPercentile(percentile) => {
                 let mut sent = self
+                    .chain
                     .wallet_transactions
                     .values()
                     .filter(|transaction| transaction.status().is_confirmed())
@@ -476,21 +482,20 @@ impl LightWallet {
     }
 }
 
-impl WalletRead for LightWallet {
+impl WalletRead for WalletDb {
     type Error = WalletError;
-    type AccountId = zip32::AccountId;
+    type AccountId = WalletAccountId;
     type Account = EkdromosAccount;
 
     fn get_account_ids(&self) -> Result<Vec<Self::AccountId>, Self::Error> {
-        Ok(self.unified_key_store.keys().copied().collect())
+        Ok(self.accounts().map(|(account_id, _)| account_id).collect())
     }
 
     fn get_account(
         &self,
         account_id: Self::AccountId,
     ) -> Result<Option<Self::Account>, Self::Error> {
-        self.unified_key_store
-            .get(&account_id)
+        self.account_keys(account_id)
             .map(|key_store| self.account(account_id, key_store))
             .transpose()
     }
@@ -521,8 +526,7 @@ impl WalletRead for LightWallet {
         &self,
         ufvk: &UnifiedFullViewingKey,
     ) -> Result<Option<Self::Account>, Self::Error> {
-        self.unified_key_store
-            .iter()
+        self.accounts()
             .find(|(_, unified_key)| {
                 UnifiedFullViewingKey::try_from(*unified_key).is_ok_and(|account_ufvk| {
                     matches!(
@@ -534,14 +538,13 @@ impl WalletRead for LightWallet {
                     )
                 })
             })
-            .map(|(account_id, key_store)| self.account(*account_id, key_store))
+            .map(|(account_id, key_store)| self.account(account_id, key_store))
             .transpose()
     }
 
     fn list_addresses(&self, account: Self::AccountId) -> Result<Vec<AddressInfo>, Self::Error> {
         let unified = self
-            .unified_addresses
-            .iter()
+            .shielded_addresses()
             .filter(|(address_id, _)| address_id.account_id == account)
             .filter_map(|(address_id, address)| {
                 AddressInfo::from_parts(
@@ -553,8 +556,7 @@ impl WalletRead for LightWallet {
                 )
             });
         let transparent = self
-            .transparent_addresses
-            .iter()
+            .transparent_address_entries()
             .filter(|(address_id, _)| address_id.account_id() == account)
             .map(|(address_id, encoded_address)| {
                 Ok(AddressInfo::from_parts(
@@ -600,7 +602,7 @@ impl WalletRead for LightWallet {
     }
 
     fn chain_height(&self) -> Result<Option<BlockHeight>, Self::Error> {
-        Ok(self.sync_state.last_known_chain_height())
+        Ok(self.chain.sync_state.last_known_chain_height())
     }
 
     fn get_block_hash(&self, _block_height: BlockHeight) -> Result<Option<BlockHash>, Self::Error> {
@@ -633,13 +635,14 @@ impl WalletRead for LightWallet {
         &self,
         min_confirmations: NonZeroU32,
     ) -> Result<Option<(TargetHeight, BlockHeight)>, Self::Error> {
-        let target_height = if let Some(height) = self.sync_state.last_known_chain_height() {
+        let target_height = if let Some(height) = self.chain.sync_state.last_known_chain_height() {
             height + 1
         } else {
             return Ok(None);
         };
 
         let max_checkpoint_height = self
+            .chain
             .shard_trees
             .sapling
             .store()
@@ -660,6 +663,7 @@ impl WalletRead for LightWallet {
 
     fn get_tx_height(&self, txid: TxId) -> Result<Option<BlockHeight>, Self::Error> {
         Ok(self
+            .chain
             .wallet_transactions
             .get(&txid)
             .and_then(|transaction| transaction.status().get_confirmed_height()))
@@ -707,8 +711,7 @@ impl WalletRead for LightWallet {
         _include_change: bool,
         _include_standalone_receivers: bool,
     ) -> Result<HashMap<TransparentAddress, TransparentAddressMetadata>, Self::Error> {
-        self.transparent_addresses
-            .iter()
+        self.transparent_address_entries()
             .filter(|(address_id, _)| {
                 address_id.account_id() == account && address_id.scope() != TransparentScope::Refund
             })
@@ -732,8 +735,7 @@ impl WalletRead for LightWallet {
         _exposure_depth: u32,
         _exclude_used: bool,
     ) -> Result<HashMap<TransparentAddress, TransparentAddressMetadata>, Self::Error> {
-        self.transparent_addresses
-            .iter()
+        self.transparent_address_entries()
             .filter(|(address_id, _)| {
                 address_id.account_id() == account && address_id.scope() == TransparentScope::Refund
             })
@@ -808,9 +810,9 @@ impl WalletRead for LightWallet {
     }
 }
 
-impl OutputLockStore for LightWallet {
+impl OutputLockStore for WalletDb {
     type Error = WalletError;
-    type AccountId = zip32::AccountId;
+    type AccountId = WalletAccountId;
 
     fn lock_outputs(
         &mut self,
@@ -818,7 +820,7 @@ impl OutputLockStore for LightWallet {
         owner: LockOwner,
         lock_expiry_height: BlockHeight,
     ) -> Result<usize, LockError<WalletError>> {
-        let chain_tip = self.sync_state.last_known_chain_height();
+        let chain_tip = self.chain.sync_state.last_known_chain_height();
         let lockable = outputs
             .iter()
             .map(|output| {
@@ -854,7 +856,7 @@ impl OutputLockStore for LightWallet {
         Ok(self.output_locks.release(&wallet_output_ref(output), owner))
     }
 
-    fn clear_locked_outputs(&mut self, account: zip32::AccountId) -> Result<usize, WalletError> {
+    fn clear_locked_outputs(&mut self, account: WalletAccountId) -> Result<usize, WalletError> {
         let owned = self
             .output_locks
             .iter()
@@ -869,9 +871,9 @@ impl OutputLockStore for LightWallet {
 
     fn get_locked_outputs(
         &self,
-        account: zip32::AccountId,
+        account: WalletAccountId,
     ) -> Result<Vec<zcash_client_backend::wallet::OutputRef>, WalletError> {
-        let chain_tip = self.sync_state.last_known_chain_height();
+        let chain_tip = self.chain.sync_state.last_known_chain_height();
 
         Ok(self
             .output_locks
@@ -885,7 +887,7 @@ impl OutputLockStore for LightWallet {
     }
 }
 
-impl WalletWrite for LightWallet {
+impl WalletWrite for WalletDb {
     type UtxoRef = u32;
 
     fn create_account(
@@ -894,7 +896,7 @@ impl WalletWrite for LightWallet {
         _seed: &SecretVec<u8>,
         _birthday: &AccountBirthday,
         _key_source: Option<&str>,
-    ) -> Result<(zip32::AccountId, zcash_keys::keys::UnifiedSpendingKey), WalletError> {
+    ) -> Result<(WalletAccountId, zcash_keys::keys::UnifiedSpendingKey), WalletError> {
         unimplemented!()
     }
 
@@ -920,13 +922,13 @@ impl WalletWrite for LightWallet {
         unimplemented!()
     }
 
-    fn delete_account(&mut self, _account: zip32::AccountId) -> Result<(), WalletError> {
+    fn delete_account(&mut self, _account: WalletAccountId) -> Result<(), WalletError> {
         unimplemented!()
     }
 
     fn get_next_available_address(
         &mut self,
-        _account: zip32::AccountId,
+        _account: WalletAccountId,
         _request: zcash_keys::keys::UnifiedAddressRequest,
     ) -> Result<Option<(UnifiedAddress, zip32::DiversifierIndex)>, WalletError> {
         unimplemented!()
@@ -934,7 +936,7 @@ impl WalletWrite for LightWallet {
 
     fn get_address_for_index(
         &mut self,
-        _account: zip32::AccountId,
+        _account: WalletAccountId,
         _diversifier_index: zip32::DiversifierIndex,
         _request: zcash_keys::keys::UnifiedAddressRequest,
     ) -> Result<Option<UnifiedAddress>, WalletError> {
@@ -948,7 +950,7 @@ impl WalletWrite for LightWallet {
     fn put_blocks(
         &mut self,
         _from_state: &zcash_client_backend::data_api::chain::ChainState,
-        _blocks: Vec<zcash_client_backend::data_api::ScannedBlock<zip32::AccountId>>,
+        _blocks: Vec<zcash_client_backend::data_api::ScannedBlock<WalletAccountId>>,
     ) -> Result<(), WalletError> {
         unimplemented!()
     }
@@ -963,17 +965,17 @@ impl WalletWrite for LightWallet {
 
     fn put_received_transparent_utxo(
         &mut self,
-        _output: &WalletTransparentOutput<AccountId>,
+        _output: &WalletTransparentOutput<WalletAccountId>,
     ) -> Result<Self::UtxoRef, WalletError> {
         unimplemented!()
     }
 
     fn store_decrypted_tx(
         &mut self,
-        received_tx: DecryptedTransaction<Transaction, zip32::AccountId>,
+        received_tx: DecryptedTransaction<Transaction, WalletAccountId>,
     ) -> Result<(), WalletError> {
         let txid = received_tx.tx().txid();
-        if self.wallet_transactions.contains_key(&txid) {
+        if self.chain.wallet_transactions.contains_key(&txid) {
             return Ok(());
         }
         if received_tx.mined_height().is_some() {
@@ -982,6 +984,7 @@ impl WalletWrite for LightWallet {
 
         let chain_type = self.chain_type;
         let target_height = self
+            .chain
             .sync_state
             .last_known_chain_height()
             .ok_or(WalletError::NoSyncData)?
@@ -1025,7 +1028,7 @@ impl WalletWrite for LightWallet {
 
     fn store_transactions_to_be_sent(
         &mut self,
-        transactions: &[zcash_client_backend::data_api::SentTransaction<zip32::AccountId>],
+        transactions: &[zcash_client_backend::data_api::SentTransaction<WalletAccountId>],
     ) -> Result<(), WalletError> {
         let chain_type = self.chain_type;
 
@@ -1077,7 +1080,7 @@ impl WalletWrite for LightWallet {
 
     fn reserve_next_n_ephemeral_addresses(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: WalletAccountId,
         n: usize,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, WalletError> {
         Ok(self
@@ -1120,14 +1123,14 @@ impl WalletWrite for LightWallet {
     fn rewind_to_chain_state(
         &mut self,
         _chain_state: ChainState,
-        _reset_account_birthdays: std::collections::HashSet<zip32::AccountId>,
-    ) -> Result<(), zcash_client_backend::data_api::error::RewindError<zip32::AccountId, WalletError>>
+        _reset_account_birthdays: std::collections::HashSet<WalletAccountId>,
+    ) -> Result<(), zcash_client_backend::data_api::error::RewindError<WalletAccountId, WalletError>>
     {
         unimplemented!()
     }
 }
 
-impl WalletCommitmentTrees for LightWallet {
+impl WalletCommitmentTrees for WalletDb {
     type Error = Infallible;
     type SaplingShardStore<'a> = SaplingShardStore;
     type OrchardShardStore<'a> = OrchardShardStore;
@@ -1143,7 +1146,7 @@ impl WalletCommitmentTrees for LightWallet {
         ) -> Result<A, E>,
         E: From<ShardTreeError<Self::Error>>,
     {
-        callback(&mut self.shard_trees.sapling)
+        callback(&mut self.chain.shard_trees.sapling)
     }
 
     fn put_sapling_subtree_roots(
@@ -1172,6 +1175,7 @@ impl WalletCommitmentTrees for LightWallet {
         let root_addr =
             incrementalmerkletree::Address::from_parts(SAPLING_SHARD_HEIGHT.into(), index);
         Ok(self
+            .chain
             .shard_trees
             .sapling
             .store()
@@ -1191,7 +1195,7 @@ impl WalletCommitmentTrees for LightWallet {
         ) -> Result<A, E>,
         E: From<ShardTreeError<Self::Error>>,
     {
-        callback(&mut self.shard_trees.orchard)
+        callback(&mut self.chain.shard_trees.orchard)
     }
 
     fn put_orchard_subtree_roots(
@@ -1220,6 +1224,7 @@ impl WalletCommitmentTrees for LightWallet {
         let root_addr =
             incrementalmerkletree::Address::from_parts(ORCHARD_SHARD_HEIGHT.into(), index);
         Ok(self
+            .chain
             .shard_trees
             .orchard
             .store()
@@ -1243,14 +1248,14 @@ impl WalletCommitmentTrees for LightWallet {
         ) -> Result<A, E>,
         E: From<ShardTreeError<Self::Error>>,
     {
-        let max_checkpoints = self.shard_trees.ironwood.max_checkpoints();
+        let max_checkpoints = self.chain.shard_trees.ironwood.max_checkpoints();
         let ironwood = std::mem::replace(
-            &mut self.shard_trees.ironwood,
+            &mut self.chain.shard_trees.ironwood,
             ShardTree::new(IronwoodShardStore::empty(), max_checkpoints),
         );
         let mut tree = ShardTree::new(ironwood.into_store().into_inner(), max_checkpoints);
         let answer = callback(&mut tree);
-        self.shard_trees.ironwood = ShardTree::new(tree.into_store().into(), max_checkpoints);
+        self.chain.shard_trees.ironwood = ShardTree::new(tree.into_store().into(), max_checkpoints);
         answer.map(Some)
     }
 
@@ -1261,6 +1266,7 @@ impl WalletCommitmentTrees for LightWallet {
         let root_addr =
             incrementalmerkletree::Address::from_parts(ORCHARD_SHARD_HEIGHT.into(), index);
         Ok(self
+            .chain
             .shard_trees
             .ironwood
             .store()
@@ -1270,9 +1276,9 @@ impl WalletCommitmentTrees for LightWallet {
     }
 }
 
-impl InputSource for LightWallet {
+impl InputSource for WalletDb {
     type Error = WalletError;
-    type AccountId = zip32::AccountId;
+    type AccountId = WalletAccountId;
     type NoteRef = OutputRef;
 
     fn get_spendable_note(
@@ -1572,7 +1578,7 @@ impl InputSource for LightWallet {
     ) -> Result<Option<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
         let output_id = OutputId::from(outpoint);
         let target_height = BlockHeight::from(target_height);
-        let Some(transaction) = self.wallet_transactions.get(&output_id.txid()) else {
+        let Some(transaction) = self.chain.wallet_transactions.get(&output_id.txid()) else {
             return Ok(None);
         };
         let Some(coin) = find_output::<TransparentCoin>(transaction, output_id) else {

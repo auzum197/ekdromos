@@ -1,5 +1,6 @@
-//! Balance methods and types for `crate::wallet::LightWallet`.
+//! Balance methods and types for `crate::wallet::WalletDb`.
 
+use pepper_sync::keys::WalletAccountId;
 use pepper_sync::wallet::{
     IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OutputInterface, SaplingNote,
     TransparentCoin, WalletTransaction,
@@ -11,7 +12,7 @@ use zcash_protocol::{PoolType, value::Zatoshis};
 use crate::utils;
 
 use super::{
-    LightWallet,
+    WalletDb,
     error::{BalanceError, KeyError},
     keys::unified::UnifiedKeyStore,
 };
@@ -141,7 +142,7 @@ fn format_zatoshis(zatoshis: Zatoshis) -> String {
     formatted.chars().rev().collect()
 }
 
-impl LightWallet {
+impl WalletDb {
     /// Checks if a transparent output has reached coinbase maturity.
     ///
     /// Returns `true` if the output can be included in balance calculations:
@@ -164,9 +165,10 @@ impl LightWallet {
 
         if is_coinbase {
             let current_height = self
+                .chain
                 .sync_state
                 .last_known_chain_height()
-                .unwrap_or(self.birthday);
+                .unwrap_or(self.birthday());
             let tx_height = transaction.status().get_height();
 
             let current_height_u32: u32 = current_height.into();
@@ -185,8 +187,9 @@ impl LightWallet {
 
     pub fn account_balance(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<AccountBalance, BalanceError> {
+        let account_id = account_id.into();
         let confirmed_orchard_balance =
             match self.confirmed_balance_excluding_dust::<OrchardNote>(account_id) {
                 Ok(zats) => Some(zats),
@@ -263,6 +266,36 @@ impl LightWallet {
         })
     }
 
+    /// Fails if the keys of `account_id` cannot view the pool of `Op`. An account that only watches
+    /// transparent addresses has no keys and can view the transparent pool.
+    fn check_view_capability<Op: OutputInterface>(
+        &self,
+        account_id: WalletAccountId,
+    ) -> Result<(), KeyError> {
+        let has_capability = match self.account_keys(account_id) {
+            Some(UnifiedKeyStore::Spend(_)) => true,
+            Some(UnifiedKeyStore::View(ufvk)) => match Op::POOL_TYPE {
+                PoolType::Transparent => ufvk.p2pkh().is_some(),
+                PoolType::SAPLING => ufvk.sapling().is_some(),
+                // Ironwood outputs are viewed with the orchard key material.
+                PoolType::ORCHARD | PoolType::IRONWOOD => ufvk.orchard().is_some(),
+            },
+            Some(UnifiedKeyStore::Empty) => false,
+            None if !self.watches_transparent_addresses(account_id) => {
+                return Err(KeyError::NoAccountKeys);
+            }
+            None => Op::POOL_TYPE == PoolType::Transparent,
+        };
+        has_capability
+            .then_some(())
+            .ok_or(KeyError::NoViewCapability)
+    }
+
+    fn watches_transparent_addresses(&self, account_id: WalletAccountId) -> bool {
+        let mut addresses = self.transparent_address_entries();
+        addresses.any(|(id, _)| id.account_id() == account_id)
+    }
+
     /// Returns the total balance of the all unspent outputs of a given pool type and `account_id` matching the output
     /// and transaction criteria specified by the `filter_function`.
     ///
@@ -275,46 +308,18 @@ impl LightWallet {
     pub fn get_filtered_balance<Op, F>(
         &self,
         filter_function: F,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
         F: Fn(&Op, &WalletTransaction) -> bool,
     {
-        match &self
-            .unified_key_store
-            .get(&account_id)
-            .ok_or(KeyError::NoAccountKeys)?
-        {
-            UnifiedKeyStore::Spend(_) => (),
-            UnifiedKeyStore::View(ufvk) => match Op::POOL_TYPE {
-                PoolType::Transparent => {
-                    if ufvk.transparent().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                PoolType::SAPLING => {
-                    if ufvk.sapling().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                PoolType::ORCHARD => {
-                    if ufvk.orchard().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                // Ironwood outputs are viewed with the orchard key material.
-                PoolType::IRONWOOD => {
-                    if ufvk.orchard().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-            },
-            UnifiedKeyStore::Empty => return Err(KeyError::NoViewCapability.into()),
-        }
+        let account_id = account_id.into();
+        self.check_view_capability::<Op>(account_id)?;
 
         Ok(utils::conversion::zatoshis_from_u64(
-            self.wallet_transactions
+            self.chain
+                .wallet_transactions
                 .values()
                 .fold(0, |acc, transaction| {
                     acc + Op::transaction_outputs(transaction)
@@ -342,46 +347,18 @@ impl LightWallet {
     pub fn get_filtered_balance_mut<Op, F>(
         &self,
         mut filter_function: F,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
         F: FnMut(&Op, &WalletTransaction) -> bool,
     {
-        match &self
-            .unified_key_store
-            .get(&account_id)
-            .ok_or(KeyError::NoAccountKeys)?
-        {
-            UnifiedKeyStore::Spend(_) => (),
-            UnifiedKeyStore::View(ufvk) => match Op::POOL_TYPE {
-                PoolType::Transparent => {
-                    if ufvk.transparent().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                PoolType::SAPLING => {
-                    if ufvk.sapling().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                PoolType::ORCHARD => {
-                    if ufvk.orchard().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                // Ironwood outputs are viewed with the orchard key material.
-                PoolType::IRONWOOD => {
-                    if ufvk.orchard().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-            },
-            UnifiedKeyStore::Empty => return Err(KeyError::NoViewCapability.into()),
-        }
+        let account_id = account_id.into();
+        self.check_view_capability::<Op>(account_id)?;
 
         Ok(utils::conversion::zatoshis_from_u64(
-            self.wallet_transactions
+            self.chain
+                .wallet_transactions
                 .values()
                 .fold(0, |acc, transaction| {
                     acc + Op::transaction_outputs(transaction)
@@ -407,11 +384,12 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn confirmed_balance<Op>(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
     {
+        let account_id = account_id.into();
         self.get_filtered_balance::<Op, _>(
             |_output, transaction: &WalletTransaction| {
                 transaction.status().is_confirmed()
@@ -432,11 +410,12 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn confirmed_balance_excluding_dust<Op>(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
     {
+        let account_id = account_id.into();
         self.get_filtered_balance::<Op, _>(
             |output, transaction: &WalletTransaction| {
                 Op::value(output) > MARGINAL_FEE.into_u64()
@@ -458,11 +437,12 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn unconfirmed_balance<Op>(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
     {
+        let account_id = account_id.into();
         self.get_filtered_balance::<Op, _>(
             |_, transaction: &WalletTransaction| transaction.status().is_pending(),
             account_id,
@@ -480,11 +460,12 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn unconfirmed_balance_excluding_dust<Op>(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
     {
+        let account_id = account_id.into();
         self.get_filtered_balance::<Op, _>(
             |note, transaction: &WalletTransaction| {
                 Op::value(note) > MARGINAL_FEE.into_u64() && transaction.status().is_pending()
@@ -513,12 +494,13 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn spendable_balance<N>(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
         include_potentially_spent_notes: bool,
     ) -> Result<Zatoshis, BalanceError>
     where
         N: NoteInterface,
     {
+        let account_id = account_id.into();
         let Some(spend_horizon) = self.spend_horizon(false) else {
             return Ok(Zatoshis::ZERO);
         };
@@ -538,6 +520,7 @@ impl LightWallet {
                     && self.can_build_witness::<N>(transaction.status().get_height(), anchor_height)
                     && (include_potentially_spent_notes
                         || self.note_spends_confirmed(
+                            account_id.wallet_id,
                             transaction.status().get_height(),
                             spend_horizon,
                             note.refetch_nullifier_ranges(),
@@ -560,9 +543,10 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn shielded_spendable_balance(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
         include_potentially_spent_notes: bool,
     ) -> Result<Zatoshis, BalanceError> {
+        let account_id = account_id.into();
         let orchard_balance = match self
             .spendable_balance::<OrchardNote>(account_id, include_potentially_spent_notes)
         {

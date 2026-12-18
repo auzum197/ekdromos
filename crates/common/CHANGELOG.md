@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `keys::WalletId` and `keys::WalletAccountId`: a wallet of a client, and an account of it.
+- `pq::WatchedReceivers` and `pq::append_receivers`. `WatchedReceivers::without_keys` tells whether
+  the wallet of the receivers has no viewing key.
+- `keys::UnifiedKeyStore` implements `Clone`.
+- `wallet::WalletTransaction::with_outputs_of` and `has_outputs_of`: the coins and notes of selected
+  accounts.
+- `engine::SyncStateOps::extend_to_birthday` and `engine::WalletTransactionOps::add_outputs_of`.
 
 - `address_signature`, behind the `address-signatures` feature: off-chain signatures that bind a
   message to an Orchard address, with spend authority or receive authority. `AddressSigner`
@@ -58,13 +65,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bytes, which the wallet file keeps for a later build.
 - `pq`: post-quantum transparent receivers and coins. `external_receivers` derives the ZIP 333
   receivers from the seed. `EXTERNAL_WINDOW` has the key indices that a wallet watches. `PqLedger` holds the watched receivers, the coins and the last scanned
-  block. `encode_viewing_key` and `decode_viewing_key` convert receivers to and from a Revision 2
-  unified incoming viewing key.
+  block. `encode_receivers` and `decode_receivers` convert receivers to and from a receiver list,
+  which has a Revision 2 unified incoming viewing key as its container.
 - `wallet::WalletTransaction::zip233_amount`: the amount a v7 transaction removes from
   circulation.
 
 ### Changed
-
+- `account_id` of `keys::KeyId`, `keys::UnifiedAddressId`, `keys::TransparentAddressId`, `pq::PqKeyId`
+  and `wallet::KeyIdInterface` is a `keys::WalletAccountId`. The encoding of an account of the first
+  wallet is the same.
+- `pq::PqLedger` has the coins and the scanned block of each wallet, but no receivers. The wallet
+  file stores its parts, so it does not implement `ReadableWriteable`. `read_with_receivers` reads the
+  ledger of the wallet file layouts 42 and 43.
 - `wallet::OutgoingNoteInterface::encoded_recipient`, for an Orchard receiver, and
   `encoded_recipient_full_unified_address` give a Revision 2 address, `zu` or `tu`.
 - `wallet::WalletTransaction::total_value_sent` counts the post-quantum transparent outputs of a

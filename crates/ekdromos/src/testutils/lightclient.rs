@@ -112,10 +112,11 @@ pub async fn lookup_statuses(
     client: &LightClient,
     txids: nonempty::NonEmpty<TxId>,
 ) -> nonempty::NonEmpty<Option<ekdromos_common::status::ConfirmationStatus>> {
-    let wallet = client.wallet().read().await;
+    let wallet = client.db().read().await;
 
     txids.map(|txid| {
         wallet
+            .chain
             .wallet_transactions
             .get(&txid)
             .map(pepper_sync::wallet::WalletTransaction::status)

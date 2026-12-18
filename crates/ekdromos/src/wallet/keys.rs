@@ -1,4 +1,4 @@
-//! [`crate::wallet::LightWallet`] methods associated with keys and address derivation.
+//! Keys and address derivation of the wallets of a client.
 
 use ekdromos_common::pq::PqKeyId;
 use pepper_sync::{
@@ -15,8 +15,10 @@ use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::DiversifierIndex;
 
-use super::{LightWallet, error::KeyError};
+use super::{WalletDb, error::KeyError};
 use crate::address_signature::{AddressSigner, SignError};
+
+pub use pepper_sync::keys::{WalletAccountId, WalletId};
 
 /// Re-exported from `ekdromos_common::keys`.
 pub mod unified {
@@ -29,12 +31,12 @@ pub mod unified {
     use zcash_protocol::consensus::Parameters;
 
     /// The derivation identifier of an address in
-    /// [`LightWallet::unified_addresses`](crate::wallet::LightWallet::unified_addresses).
+    /// [`LightClient::unified_addresses`](crate::lightclient::LightClient::unified_addresses).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub enum WalletUnifiedAddressId {
         /// An address with shielded receivers, derived at a diversifier index.
         Shielded(UnifiedAddressId),
-        /// A `tu` address. Its only receiver is post-quantum, derived at a key index.
+        /// A `tu` address. Its only receiver is post-quantum transparent, derived at a key index.
         PqTransparent(PqKeyId),
     }
 
@@ -52,7 +54,7 @@ pub mod unified {
     }
 
     impl WalletUnifiedAddress {
-        /// `revision` must be able to encode `address`. Revision 0 cannot encode a post-quantum
+        /// `revision` must be able to encode `address`. Revision 0 cannot encode a post-quantum transparent
         /// receiver.
         pub(crate) fn new(address: UnifiedAddress, revision: Revision) -> Self {
             Self { address, revision }
@@ -90,7 +92,7 @@ pub enum WalletAddressRef {
         encoded_address: String,
     },
     Unified {
-        account_id: zip32::AccountId,
+        account_id: WalletAccountId,
         address_index: Option<u32>,
         has_orchard: bool,
         has_sapling: bool,
@@ -98,24 +100,24 @@ pub enum WalletAddressRef {
         encoded_address: String,
     },
     OrchardInternal {
-        account_id: zip32::AccountId,
+        account_id: WalletAccountId,
         diversifier_index: DiversifierIndex,
         encoded_address: String,
     },
     SaplingExternal {
-        account_id: zip32::AccountId,
+        account_id: WalletAccountId,
         diversifier_index: DiversifierIndex,
         encoded_address: String,
     },
     Transparent {
-        account_id: zip32::AccountId,
+        account_id: WalletAccountId,
         scope: TransparentScope,
         address_index: NonHardenedChildIndex,
         encoded_address: String,
     },
 }
 
-impl LightWallet {
+impl WalletDb {
     /// Returns a new unified address for the given `receivers` and `account_id`, adding this new unified address to
     /// the wallet. The wallet file keeps `revision` with the address.
     ///
@@ -125,8 +127,9 @@ impl LightWallet {
         &mut self,
         receivers: ReceiverSelection,
         revision: Revision,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<(UnifiedAddressId, WalletUnifiedAddress), KeyError> {
+        let account_id = account_id.into();
         if receivers.sapling
             && self
                 .chain_type
@@ -135,14 +138,12 @@ impl LightWallet {
             return Err(KeyError::SaplingClosedToDeposits);
         }
         let key_store = self
-            .unified_key_store
-            .get(&account_id)
+            .account_keys(account_id)
             .ok_or(KeyError::NoAccountKeys)?;
         let unused_index = self
-            .unified_addresses
-            .keys()
-            .filter(|&address_id| address_id.account_id == account_id)
-            .map(|&address_id| address_id.address_index)
+            .shielded_addresses()
+            .filter(|(address_id, _)| address_id.account_id == account_id)
+            .map(|(address_id, _)| address_id.address_index)
             .max()
             .map_or(0, |address_index| address_index + 1);
         let (address_index, unified_address) =
@@ -152,8 +153,7 @@ impl LightWallet {
             account_id,
             address_index,
         };
-        self.unified_addresses
-            .insert(address_id, unified_address.clone());
+        self.insert_shielded_address(address_id, unified_address.clone());
         self.mark_dirty();
 
         Ok((address_id, unified_address))
@@ -161,9 +161,10 @@ impl LightWallet {
 
     /// The height of the next block. Before the first sync it is the block after the birthday.
     pub(super) fn next_height(&self) -> BlockHeight {
-        self.sync_state
+        self.chain
+            .sync_state
             .last_known_chain_height()
-            .unwrap_or(self.birthday)
+            .unwrap_or(self.birthday())
             + 1
     }
 
@@ -173,12 +174,12 @@ impl LightWallet {
     /// If `enforce_no_gap` is `true`, an error is returned if the latest transparent address has not received funds.
     pub fn generate_transparent_address(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
         enforce_no_gap: bool,
     ) -> Result<(TransparentAddressId, TransparentAddress), KeyError> {
+        let account_id = account_id.into();
         let latest_address = self
-            .transparent_addresses
-            .iter()
+            .transparent_address_entries()
             .filter(|(address_id, _)| {
                 address_id.scope() == TransparentScope::External
                     && address_id.account_id() == account_id
@@ -204,11 +205,10 @@ impl LightWallet {
         let address_id =
             TransparentAddressId::new(account_id, TransparentScope::External, address_index);
         let external_address = self
-            .unified_key_store
-            .get(&account_id)
+            .account_keys(account_id)
             .ok_or(KeyError::NoAccountKeys)?
             .generate_transparent_address(address_id.address_index(), address_id.scope())?;
-        self.transparent_addresses.insert(
+        self.insert_transparent_address(
             address_id,
             transparent::encode_address(&self.chain_type, external_address),
         );
@@ -222,12 +222,13 @@ impl LightWallet {
     pub fn generate_refund_addresses(
         &mut self,
         n: usize,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Vec<(TransparentAddressId, TransparentAddress)>, KeyError> {
+        let account_id = account_id.into();
         let first_index = self
-            .transparent_addresses
-            .keys()
-            .filter(|&address_id| {
+            .transparent_address_entries()
+            .map(|(address_id, _)| address_id)
+            .filter(|address_id| {
                 address_id.scope() == TransparentScope::Refund
                     && address_id.account_id() == account_id
             })
@@ -249,12 +250,11 @@ impl LightWallet {
                         .ok_or(KeyError::InvalidNonHardenedChildIndex)?,
                 );
                 let refund_address = self
-                    .unified_key_store
-                    .get(&account_id)
+                    .account_keys(account_id)
                     .ok_or(KeyError::NoAccountKeys)?
                     .generate_transparent_address(address_id.address_index(), address_id.scope())?;
 
-                self.transparent_addresses.insert(
+                self.insert_transparent_address(
                     address_id,
                     transparent::encode_address(&self.chain_type, refund_address),
                 );
@@ -270,9 +270,8 @@ impl LightWallet {
     /// Returns a signer for `address`, with the keys of the account that derives it in the
     /// external or the internal scope.
     pub fn address_signer(&self, address: &orchard::Address) -> Result<AddressSigner, SignError> {
-        self.unified_key_store
-            .values()
-            .find_map(|keys| AddressSigner::new(self.chain_type, keys, *address).ok())
+        self.accounts()
+            .find_map(|(_, keys)| AddressSigner::new(self.chain_type, keys, *address).ok())
             .ok_or(SignError::AddressNotFromKeys)
     }
 
@@ -386,18 +385,17 @@ impl LightWallet {
                         // a unified address index will not be assigned if it does not match the address in the wallet
                         let address_index = u32::try_from(orchard_diversifier_index).ok().and_then(
                             |address_index| {
-                                self.unified_addresses
-                                    .get(&UnifiedAddressId {
-                                        account_id,
-                                        address_index,
-                                    })
-                                    .and_then(|unified_address| {
-                                        if *unified_address.address() == *address {
-                                            Some(address_index)
-                                        } else {
-                                            None
-                                        }
-                                    })
+                                self.shielded_address(UnifiedAddressId {
+                                    account_id,
+                                    address_index,
+                                })
+                                .and_then(|unified_address| {
+                                    if *unified_address.address() == *address {
+                                        Some(address_index)
+                                    } else {
+                                        None
+                                    }
+                                })
                             },
                         );
                         Some(WalletAddressRef::Unified {
@@ -423,18 +421,17 @@ impl LightWallet {
                         u32::try_from(diversifier_index)
                             .ok()
                             .and_then(|address_index| {
-                                self.unified_addresses
-                                    .get(&UnifiedAddressId {
-                                        account_id,
-                                        address_index,
-                                    })
-                                    .and_then(|unified_address| {
-                                        if *unified_address.address() == *address {
-                                            Some(address_index)
-                                        } else {
-                                            None
-                                        }
-                                    })
+                                self.shielded_address(UnifiedAddressId {
+                                    account_id,
+                                    address_index,
+                                })
+                                .and_then(|unified_address| {
+                                    if *unified_address.address() == *address {
+                                        Some(address_index)
+                                    } else {
+                                        None
+                                    }
+                                })
                             });
 
                     Some(WalletAddressRef::Unified {
@@ -482,8 +479,7 @@ impl LightWallet {
     ) -> Option<TransparentAddressId> {
         let encoded_address = transparent::encode_address(&self.chain_type, *address);
 
-        self.transparent_addresses
-            .iter()
+        self.transparent_address_entries()
             .find(|(_, wallet_address)| **wallet_address == encoded_address)
             .map(|(address_id, _)| *address_id)
     }
@@ -495,14 +491,14 @@ impl LightWallet {
     pub fn is_sapling_address_derived_from_fvks(
         &self,
         address: &sapling_crypto::PaymentAddress,
-    ) -> Option<(zip32::AccountId, DiversifierIndex)> {
-        for (account_id, unified_key) in &self.unified_key_store {
+    ) -> Option<(WalletAccountId, DiversifierIndex)> {
+        for (account_id, unified_key) in self.accounts() {
             if let Some((diversifier_index, _)) =
                 sapling_crypto::zip32::DiversifiableFullViewingKey::try_from(unified_key)
                     .ok()
                     .and_then(|fvk| fvk.decrypt_diversifier(address))
             {
-                return Some((*account_id, diversifier_index));
+                return Some((account_id, diversifier_index));
             }
         }
 
@@ -516,14 +512,14 @@ impl LightWallet {
     pub fn is_orchard_address_derived_from_fvks(
         &self,
         address: &orchard::Address,
-    ) -> Option<(zip32::AccountId, zip32::Scope, DiversifierIndex)> {
-        for (account_id, unified_key) in &self.unified_key_store {
+    ) -> Option<(WalletAccountId, zip32::Scope, DiversifierIndex)> {
+        for (account_id, unified_key) in self.accounts() {
             let Ok(fvk) = orchard::keys::FullViewingKey::try_from(unified_key) else {
                 continue;
             };
             for scope in [zip32::Scope::External, zip32::Scope::Internal] {
                 if let Some(diversifier_index) = fvk.to_ivk(scope).diversifier_index(address) {
-                    return Some((*account_id, scope, diversifier_index));
+                    return Some((account_id, scope, diversifier_index));
                 }
             }
         }
@@ -537,8 +533,7 @@ impl LightWallet {
         &self,
         address: &sapling_crypto::PaymentAddress,
     ) -> Option<(UnifiedAddressId, UnifiedAddress)> {
-        self.unified_addresses
-            .iter()
+        self.shielded_addresses()
             .find(|(_, unified_address)| unified_address.address().sapling() == Some(address))
             .map(|(id, unified_address)| (*id, unified_address.address().clone()))
     }
@@ -549,8 +544,7 @@ impl LightWallet {
         &self,
         address: &orchard::Address,
     ) -> Option<(UnifiedAddressId, UnifiedAddress)> {
-        self.unified_addresses
-            .iter()
+        self.shielded_addresses()
             .find(|(_, unified_address)| unified_address.address().orchard() == Some(address))
             .map(|(id, unified_address)| (*id, unified_address.address().clone()))
     }
@@ -560,11 +554,11 @@ impl LightWallet {
 mod test {
     use zcash_protocol::PoolType;
 
-    use crate::wallet::LightWallet;
+    use crate::wallet::WalletDb;
 
     use super::unified::UnifiedAddressId;
 
-    impl LightWallet {
+    impl WalletDb {
         /// Returns an encoded address for a given `pool`.
         ///
         /// Ekdromos test framework generates a second UA with a sapling only receiver for use when `pool` is set to sapling.
@@ -573,29 +567,35 @@ mod test {
         pub fn get_address(&self, pool: PoolType) -> String {
             match pool {
                 PoolType::ORCHARD | PoolType::IRONWOOD => self
+                    .first_wallet()
                     .unified_addresses
                     .get(&UnifiedAddressId {
                         address_index: 0,
-                        account_id: zip32::AccountId::ZERO,
+                        account_id: zip32::AccountId::ZERO.into(),
                     })
                     .unwrap()
                     .address()
                     .encode(&self.chain_type),
                 // The second UA sits at the first index after 0 that has a sapling address.
                 PoolType::SAPLING => self
+                    .first_wallet()
                     .unified_addresses
                     .iter()
                     .find(|(address_id, _)| {
-                        address_id.account_id == zip32::AccountId::ZERO
+                        address_id.account_id == zip32::AccountId::ZERO.into()
                             && address_id.address_index > 0
                     })
                     .unwrap()
                     .1
                     .address()
                     .encode(&self.chain_type),
-                PoolType::Transparent => {
-                    self.transparent_addresses.values().next().unwrap().clone()
-                }
+                PoolType::Transparent => self
+                    .first_wallet()
+                    .transparent_addresses
+                    .values()
+                    .next()
+                    .unwrap()
+                    .clone(),
             }
         }
     }

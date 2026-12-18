@@ -19,7 +19,7 @@ use crate::{
     keys::transparent::TransparentAddressId,
     scan::task::ScanTask,
     wallet::{
-        TreeBounds,
+        KeyIdInterface as _, TreeBounds,
         traits::{
             SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees, SyncTransactions, SyncWallet,
         },
@@ -109,11 +109,13 @@ where
         .get_sync_state()
         .map_err(SyncError::WalletError)?
         .find_scan_targets(selected_range.block_range());
+    let active = super::wallets::active_ids(wallet).map_err(SyncError::WalletError)?;
     let transparent_addresses: HashMap<String, TransparentAddressId> = wallet
         .get_transparent_addresses()
         .map_err(SyncError::WalletError)?
-        .iter()
-        .map(|(id, address)| (address.clone(), *id))
+        .into_iter()
+        .filter(|(id, _)| active.contains(&id.account_id().wallet_id))
+        .map(|(id, address)| (address, id))
         .collect();
 
     let known_transactions = wallet

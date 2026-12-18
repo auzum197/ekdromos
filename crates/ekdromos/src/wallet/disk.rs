@@ -1,47 +1,9 @@
-//! Reading and writing a [`LightWallet`] through the wallet file layout in
+//! Reading and writing the wallets of a client through the wallet file layout in
 //! `ekdromos_persistence`.
 //!
-//! ## Encrypted wallets
-//!
-//! Build an encrypted wallet, save it, and reload it. The passphrase is a plain `String`, so
-//! callers don't depend on the `secrecy` crate.
-//!
-//! ```no_run
-//! use std::io::Cursor;
-//!
-//! use ekdromos::config::{ChainType, WalletConfig};
-//! use ekdromos::wallet::LightWallet;
-//! use ekdromos::wallet::encryption::{self, EncryptionConfig};
-//!
-//! # fn demo(chain_type: ChainType, wallet_config: WalletConfig) -> Result<(), Box<dyn std::error::Error>> {
-//! let passphrase = "a strong passphrase".to_string();
-//!
-//! // Encryption is a construction input. Argon2id runs once during construction, and the
-//! // derived key is cached so each later save only pays for the fast symmetric step. For a
-//! // constrained device, use `EncryptionConfig::with_params(passphrase,
-//! // encryption::Argon2Params::with_memory_mib(32))` instead.
-//! let mut wallet = LightWallet::new(
-//!     chain_type,
-//!     wallet_config,
-//!     Some(EncryptionConfig::new(passphrase.clone())),
-//! )?;
-//!
-//! // `save` returns an encrypted envelope, or `None` when nothing changed since the last save.
-//! // Persist these bytes wherever the wallet file lives.
-//! let Some(encrypted) = wallet.save()? else { return Ok(()) };
-//! assert!(encryption::is_encrypted(&encrypted));
-//!
-//! // Later, reload from those bytes with the same passphrase. A wrong or missing passphrase
-//! // returns an error rather than a corrupt wallet.
-//! let reloaded =
-//!     LightWallet::read_encrypted(Cursor::new(&encrypted), chain_type, Some(passphrase))?;
-//! assert!(reloaded.is_encrypted());
-//! # Ok(())
-//! # }
-//! ```
-//!
-//! To encrypt an already-open wallet or rotate the passphrase, use
-//! [`LightWallet::set_passphrase`].
+//! A [`crate::lightclient::LightClient`] encrypts the file if it was created with
+//! [`crate::lightclient::Encryption::Passphrase`], or after
+//! [`crate::lightclient::LightClient::set_passphrase`].
 
 use std::{
     collections::BTreeMap,
@@ -49,21 +11,21 @@ use std::{
 };
 
 use zcash_protocol::consensus;
-use zip32::AccountId;
 
-use ekdromos_common::{
-    chain::ChainType,
-    keys::{KeyError, ReceiverSelection, UnifiedAddressId, UnifiedAddressSpec},
-};
+use ekdromos_common::{chain::ChainType, keys::KeyError};
 pub use ekdromos_persistence::{WalletFile, WalletFileRef};
+#[cfg(any(test, feature = "testutils"))]
+pub use serializer::WalletSerializer;
+#[cfg(not(any(test, feature = "testutils")))]
+pub(crate) use serializer::WalletSerializer;
 
-use super::LightWallet;
-use super::error::WalletError;
-use super::keys::unified::WalletUnifiedAddress;
-use super::locks::OutputLocks;
-use pepper_sync::{keys::transparent, wallet::KeyIdInterface};
+use super::{
+    WalletDb,
+    error::{ViewOnlyExportError, WalletError},
+    light_wallet::LightWallet,
+};
 
-impl LightWallet {
+impl WalletDb {
     #[must_use]
     pub const fn serialized_version() -> u64 {
         WalletFile::VERSION
@@ -76,152 +38,77 @@ impl LightWallet {
     ) -> io::Result<()> {
         WalletFileRef {
             chain_type: self.chain_type,
-            mnemonic: self.mnemonic.as_ref(),
-            birthday: self.birthday,
-            unified_key_store: &self.unified_key_store,
-            unified_addresses: self
-                .unified_addresses
+            wallets: self
+                .wallets
                 .iter()
-                .map(|(address_id, unified_address)| {
-                    let address = unified_address.address();
-                    (
-                        *address_id,
-                        UnifiedAddressSpec {
-                            receivers: ReceiverSelection {
-                                orchard: address.orchard().is_some(),
-                                sapling: address.sapling().is_some(),
-                            },
-                            revision: unified_address.revision(),
-                        },
-                    )
-                })
+                .map(|(wallet_id, light_wallet)| (*wallet_id, light_wallet.to_record()))
                 .collect(),
-            transparent_addresses: self.transparent_addresses.keys().copied().collect(),
-            wallet_blocks: &self.wallet_blocks,
-            wallet_transactions: &self.wallet_transactions,
-            nullifier_map: &self.nullifier_map,
-            outpoint_map: &self.outpoint_map,
-            shard_trees: &self.shard_trees,
-            sync_state: &self.sync_state,
+            chain: &self.chain,
             wallet_settings: &self.wallet_settings,
             price_list: &self.price_list,
-            pq_ledger: &self.pq_ledger,
         }
         .write(writer, consensus_parameters)
     }
 
-    /// Derives the wallet's addresses from the keys and address ids held in `file`.
-    pub(crate) fn from_file(file: WalletFile) -> Result<Self, KeyError> {
-        let WalletFile {
-            read_version,
-            chain_type,
-            mnemonic,
-            birthday,
-            unified_key_store,
-            unified_addresses,
-            transparent_addresses,
-            wallet_blocks,
-            wallet_transactions,
-            nullifier_map,
-            outpoint_map,
-            shard_trees,
-            sync_state,
-            wallet_settings,
-            price_list,
-            pq_ledger,
-        } = file;
-
-        let key_store = |account_id: AccountId| {
-            unified_key_store
-                .get(&account_id)
-                .ok_or(KeyError::NoAccountKeys)
-        };
-
-        // Files written before unified addresses shared one diversifier index across receivers can hold a sapling
-        // receiver at an index with no sapling address. Those entries move up to the next index that has one,
-        // which keeps a sapling-only first address unchanged.
-        let mut specs_by_id = BTreeMap::<UnifiedAddressId, UnifiedAddressSpec>::new();
-        for (mut address_id, spec) in unified_addresses {
-            (address_id.address_index, _) = key_store(address_id.account_id)?
-                .find_unified_address(address_id.address_index, spec.receivers)?;
-            specs_by_id
-                .entry(address_id)
-                .and_modify(|merged| {
-                    merged.receivers.orchard |= spec.receivers.orchard;
-                    merged.receivers.sapling |= spec.receivers.sapling;
-                })
-                .or_insert(spec);
-        }
-        let unified_addresses = specs_by_id
-            .into_iter()
-            .map(|(address_id, spec)| {
-                let address = key_store(address_id.account_id)?
-                    .generate_unified_address(address_id.address_index, spec.receivers)?;
-                Ok((
-                    address_id,
-                    WalletUnifiedAddress::new(address, spec.revision),
-                ))
-            })
+    /// Writes the database without the seeds and the spending keys. The copy has all wallets and all
+    /// scanned data, so it needs no rescan.
+    ///
+    /// A wallet with a seed first derives its post-quantum transparent receivers, which the copy cannot derive.
+    pub fn write_view_only<W: Write>(&mut self, writer: W) -> Result<(), ViewOnlyExportError> {
+        self.derive_pq_receivers()?;
+        let wallets = self
+            .wallets
+            .iter()
+            .map(|(wallet_id, light_wallet)| Ok((*wallet_id, light_wallet.to_view_only()?)))
             .collect::<Result<BTreeMap<_, _>, KeyError>>()?;
-
-        let mut encoded_transparent_addresses = BTreeMap::new();
-        for address_id in transparent_addresses {
-            match key_store(address_id.account_id())?
-                .generate_transparent_address(address_id.address_index(), address_id.scope())
-            {
-                Ok(address) => {
-                    encoded_transparent_addresses.insert(
-                        address_id,
-                        transparent::encode_address(&chain_type, address),
-                    );
-                }
-                Err(KeyError::NoViewCapability) => (),
-                Err(e) => return Err(e),
-            }
+        WalletFileRef {
+            chain_type: self.chain_type,
+            wallets: wallets
+                .iter()
+                .map(|(wallet_id, light_wallet)| (*wallet_id, light_wallet.to_record()))
+                .collect(),
+            chain: &self.chain,
+            wallet_settings: &self.wallet_settings,
+            price_list: &self.price_list,
         }
+        .write(writer, &self.chain_type)?;
+        Ok(())
+    }
 
-        Ok(Self {
-            current_version: Self::serialized_version(),
-            read_version,
+    /// Derives the wallet's addresses from the keys and address indices held in `file`.
+    pub(crate) fn from_file(file: WalletFile) -> Result<Self, KeyError> {
+        let chain_type = file.chain_type;
+        let wallets = file
+            .wallets
+            .into_iter()
+            .map(|(wallet_id, record)| {
+                let light_wallet = LightWallet::from_record(chain_type, wallet_id, record)?;
+                Ok((wallet_id, light_wallet))
+            })
+            .collect::<Result<_, KeyError>>()?;
+        Ok(Self::from_parts(
             chain_type,
-            mnemonic,
-            birthday,
-            unified_key_store,
-            unified_addresses,
-            transparent_addresses: encoded_transparent_addresses,
-            wallet_blocks,
-            wallet_transactions,
-            nullifier_map,
-            outpoint_map,
-            shard_trees,
-            sync_state,
-            wallet_settings,
-            price_list,
-            pq_ledger,
-            #[cfg(any(test, feature = "testutils"))]
-            send_proposal: None,
-            output_locks: OutputLocks::default(),
-            changes: tokio::sync::watch::Sender::new(0),
-            saved: 0,
-            encryption: None,
-        })
+            wallets,
+            file.chain,
+            file.wallet_settings,
+            file.price_list,
+        ))
     }
 
     /// Read a wallet, transparently decrypting it first if the file is an encrypted envelope.
     ///
-    /// If the file begins with the encryption magic, `passphrase` is required and is used to
-    /// derive the key and decrypt the payload. The derived key is cached on the returned
-    /// wallet so subsequent saves re-encrypt with the same passphrase. Otherwise the file is
-    /// read as a plaintext wallet and `passphrase` is ignored.
+    /// If the file begins with the encryption magic, `passphrase` is required. The returned
+    /// serializer keeps the key, so it encrypts later saves with the same passphrase. Otherwise the
+    /// file is read as a plaintext wallet and `passphrase` is ignored.
     pub fn read_encrypted<R: Read>(
         reader: R,
         chain_type: ChainType,
         passphrase: Option<String>,
-    ) -> Result<Self, WalletError> {
+    ) -> Result<(Self, WalletSerializer), WalletError> {
         let (file, session) = WalletFile::read_encrypted(reader, chain_type, passphrase)?;
-        let mut wallet = Self::from_file(file)?;
-        wallet.encryption = session;
-        Ok(wallet)
+        let wallet = Self::from_file(file)?;
+        let serializer = WalletSerializer::for_stored(session, &wallet.subscribe_changes());
+        Ok((wallet, serializer))
     }
 
     pub fn read<R: Read>(reader: R, chain_type: ChainType) -> Result<Self, WalletError> {
@@ -229,5 +116,6 @@ impl LightWallet {
     }
 }
 
+mod serializer;
 #[cfg(any(test, feature = "testutils"))]
 pub mod testing;

@@ -1,4 +1,4 @@
-//! Module for configuration and construction of [`crate::wallet::LightWallet`].
+//! Configuration for the creation of the first wallet of a [`crate::lightclient::LightClient`].
 
 use std::{collections::BTreeMap, num::NonZeroU32};
 
@@ -29,7 +29,7 @@ pub enum Birthday {
     SaplingActivation,
 }
 
-/// Configuration data for the construction of a [`crate::wallet::LightWallet`].
+/// The keys, the birthday and the settings of the first wallet of a new client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WalletConfig {
     /// Generate a wallet with a new seed for a number of accounts.
@@ -124,7 +124,6 @@ impl WalletConfig {
                     mnemonic: Some(mnemonic),
                     birthday: birthday.height(chain_type)?,
                     wallet_settings,
-                    encryption: None,
                 })
             }
             WalletConfig::Ufvk {
@@ -142,7 +141,6 @@ impl WalletConfig {
                     mnemonic: None,
                     birthday: birthday.height(chain_type)?,
                     wallet_settings,
-                    encryption: None,
                 })
             }
             WalletConfig::Usk {
@@ -160,7 +158,6 @@ impl WalletConfig {
                     mnemonic: None,
                     birthday: birthday.height(chain_type)?,
                     wallet_settings,
-                    encryption: None,
                 })
             }
         }

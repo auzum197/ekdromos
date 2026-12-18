@@ -409,6 +409,16 @@ impl SyncStateOps for SyncState {
             .retain(|scan_target| scan_target.block_height > fully_scanned_height);
     }
 
+    fn extend_to_birthday(&mut self, birthday: BlockHeight) {
+        if let Some(first) = self.wallet_birthday().filter(|first| birthday < *first) {
+            self.scan_ranges.insert(
+                0,
+                ScanRange::from_parts(birthday..first, ScanPriority::Scanned),
+            );
+            self.merge_scan_ranges(ScanPriority::Scanned);
+        }
+    }
+
     fn reset_scan_ranges(&mut self) {
         for scan_range in &mut self.scan_ranges {
             match scan_range.priority() {
@@ -1499,6 +1509,22 @@ mod tests {
 
         assert_eq!(sync_state.sapling_shard_ranges(), &shard_ranges[..2]);
         assert_eq!(sync_state.orchard_shard_ranges(), &shard_ranges[..2]);
+    }
+
+    #[test]
+    fn older_birthday_extends_the_scanned_blocks() {
+        let mut sync_state = SyncState::new_for_test(vec![
+            range(100, 150, ScanPriority::Scanned),
+            range(150, 200, ScanPriority::Historic),
+        ]);
+        sync_state.extend_to_birthday(h(120));
+        assert_eq!(sync_state.wallet_birthday(), Some(h(100)));
+        sync_state.extend_to_birthday(h(40));
+        let expected = [
+            range(40, 150, ScanPriority::Scanned),
+            range(150, 200, ScanPriority::Historic),
+        ];
+        assert_plan(&sync_state, 40, 199, &expected);
     }
 
     #[test]

@@ -279,7 +279,7 @@ mod tests {
         assert!(!read.can_have_txid(known().txid()));
     }
 
-    /// The transaction pays a post-quantum address in testnet block 4,732,144.
+    /// The transaction pays a post-quantum transparent address in testnet block 4,732,144.
     #[test]
     fn transaction_from_testnet_is_read_with_and_without_an_unknown_bundle() {
         let bytes = hex::decode(include_str!("transaction/testnet_4732144.hex")).unwrap();

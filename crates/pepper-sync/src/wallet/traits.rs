@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use zip32::DiversifierIndex;
 
+use crate::keys::{WalletAccountId, WalletId};
 use orchard::tree::MerkleHashOrchard;
 use shardtree::ShardTree;
 use shardtree::store::memory::MemoryShardStore;
@@ -14,12 +15,11 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::{PoolType, ShieldedPool};
-use zip32::AccountId;
 
 use crate::client::FetchRequest;
 use crate::error::{ServerError, SyncError};
 use crate::keys::transparent::TransparentAddressId;
-use crate::pq::PqLedger;
+use crate::pq::{PqLedger, WatchedReceivers};
 use crate::sync::{SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, ScanRange};
 use crate::wallet::{
     NullifierMap, OutputId, ShardTrees, SyncState, WalletBlock, WalletTransaction,
@@ -29,12 +29,27 @@ use crate::{Ironwood, Orchard, Sapling, SyncDomain, client, set_transactions_fai
 
 use super::ScanTarget;
 
+/// How far the shielded and legacy transparent outputs of a wallet are scanned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalletScanState {
+    /// The wallet.
+    pub wallet_id: WalletId,
+    /// The first block that can have an output of the wallet.
+    pub birthday: BlockHeight,
+    /// Whether the user excluded the wallet from sync.
+    pub is_paused: bool,
+    /// The first block that is not scanned for the wallet. `None` if the shared scan ranges
+    /// apply to it.
+    pub next_block: Option<BlockHeight>,
+}
+
 /// Trait for interfacing wallet with the sync engine.
 pub trait SyncWallet {
     /// Errors associated with interfacing the sync engine with wallet data
     type Error: std::fmt::Debug + std::fmt::Display + std::error::Error;
 
-    /// Returns the block height wallet was created.
+    /// Returns the first block that can have a shielded or transparent output of a wallet without
+    /// [`WalletScanState::next_block`].
     fn get_birthday(&self) -> Result<BlockHeight, Self::Error>;
 
     /// Returns a reference to wallet sync state.
@@ -43,25 +58,38 @@ pub trait SyncWallet {
     /// Returns a mutable reference to wallet sync state.
     fn get_sync_state_mut(&mut self) -> Result<&mut SyncState, Self::Error>;
 
+    /// Returns the scan state of each wallet with viewing keys.
+    fn get_wallet_scan_states(&self) -> Result<Vec<WalletScanState>, Self::Error>;
+
+    /// Sets [`WalletScanState::next_block`] of a wallet.
+    fn set_next_block(
+        &mut self,
+        wallet_id: WalletId,
+        next_block: Option<BlockHeight>,
+    ) -> Result<(), Self::Error>;
+
     /// Returns a reference to the post-quantum transparent coins of the wallet.
     fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error>;
 
     /// Returns a mutable reference to the post-quantum transparent coins of the wallet.
     fn get_pq_ledger_mut(&mut self) -> Result<&mut PqLedger, Self::Error>;
 
-    /// Watches each post-quantum receiver below the window end of its account, for the accounts
+    /// Watches each post-quantum transparent receiver below the window end of its account, for the accounts
     /// whose seed the wallet holds.
     fn add_pq_receivers(&mut self) -> Result<(), Self::Error>;
+
+    /// Returns the post-quantum transparent receivers of each wallet that has any and is not paused.
+    fn get_watched_pq_receivers(&self) -> Result<Vec<WatchedReceivers>, Self::Error>;
 
     /// Returns all unified full viewing keys known to this wallet.
     fn get_unified_full_viewing_keys(
         &self,
-    ) -> Result<HashMap<AccountId, UnifiedFullViewingKey>, Self::Error>;
+    ) -> Result<HashMap<WalletAccountId, UnifiedFullViewingKey>, Self::Error>;
 
     /// Add orchard address to wallet's unified address list.
     fn add_orchard_address(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: WalletAccountId,
         address: orchard::Address,
         diversifier_index: DiversifierIndex,
     ) -> Result<(), Self::Error>;
@@ -69,20 +97,22 @@ pub trait SyncWallet {
     /// Add sapling address to wallet's unified address list.
     fn add_sapling_address(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: WalletAccountId,
         address: sapling_crypto::PaymentAddress,
         diversifier_index: DiversifierIndex,
     ) -> Result<(), Self::Error>;
 
-    /// Returns a reference to all transparent addresses known to this wallet.
+    /// Returns all transparent addresses known to this wallet.
     fn get_transparent_addresses(
         &self,
-    ) -> Result<&BTreeMap<TransparentAddressId, String>, Self::Error>;
+    ) -> Result<BTreeMap<TransparentAddressId, String>, Self::Error>;
 
-    /// Returns a mutable reference to all transparent addresses known to this wallet.
-    fn get_transparent_addresses_mut(
+    /// Add transparent address to the wallet's transparent address list.
+    fn add_transparent_address(
         &mut self,
-    ) -> Result<&mut BTreeMap<TransparentAddressId, String>, Self::Error>;
+        address_id: TransparentAddressId,
+        address: String,
+    ) -> Result<(), Self::Error>;
 
     /// Aids in-memory wallets to only save when the wallet state has changed by setting a flag to mark that save is
     /// required.
@@ -426,7 +456,15 @@ where
             Error = std::convert::Infallible,
         >,
 {
-    for tree in located_trees {
+    for mut tree in located_trees {
+        // a checkpoint that exists also has the marks to remove when it is pruned
+        tree.checkpoints.retain(|height, position| {
+            let stored = shard_tree.store().get_checkpoint(height);
+            stored
+                .expect("infallible")
+                .and_then(|stored| stored.position())
+                != Some(*position)
+        });
         shard_tree.insert_tree(tree.subtree, tree.checkpoints)?;
     }
     Ok(())
@@ -485,10 +523,17 @@ where
         Checkpoint::from_parts(tree_state, BTreeSet::new())
     };
 
-    shard_tree
-        .store_mut()
-        .add_checkpoint(checkpoint_height, checkpoint)
-        .expect("infallible");
+    let is_stored = shard_tree
+        .store()
+        .get_checkpoint(&checkpoint_height)
+        .expect("infallible")
+        .is_some_and(|stored| stored.tree_state() == checkpoint.tree_state());
+    if !is_stored {
+        shard_tree
+            .store_mut()
+            .add_checkpoint(checkpoint_height, checkpoint)
+            .expect("infallible");
+    }
 
     Ok(frontier_fetch)
 }

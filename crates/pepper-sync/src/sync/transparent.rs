@@ -4,10 +4,10 @@ use std::ops::Range;
 
 use tokio::sync::mpsc;
 
+use crate::keys::{WalletAccountId, WalletId};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zcash_transparent::keys::NonHardenedChildIndex;
-use zip32::AccountId;
 
 use crate::client::{self, FetchRequest};
 use crate::config::TransparentAddressDiscovery;
@@ -27,19 +27,11 @@ pub(crate) async fn update_addresses_and_scan_targets<W: SyncWallet>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     last_known_chain_height: BlockHeight,
     chain_height: BlockHeight,
-    config: TransparentAddressDiscovery,
+    config: &TransparentAddressDiscovery,
 ) -> Result<(), SyncError<W::Error>> {
-    if !config.scopes.external && !config.scopes.internal && !config.scopes.refund {
-        return Ok(());
-    }
-
-    let wallet_addresses = wallet
-        .get_transparent_addresses_mut()
-        .map_err(SyncError::WalletError)?;
-    let mut scan_targets: BTreeSet<ScanTarget> = BTreeSet::new();
     let sapling_activation_height = consensus_parameters
         .activation_height(consensus::NetworkUpgrade::Sapling)
         .expect("sapling activation height should always return Some");
@@ -52,6 +44,45 @@ pub(crate) async fn update_addresses_and_scan_targets<W: SyncWallet>(
         start: checked_block_range_start,
         end: chain_height + 1,
     };
+    let wallet_ids = super::wallets::active_ids(wallet).map_err(SyncError::WalletError)?;
+    let scan_targets = find_scan_targets(
+        consensus_parameters,
+        wallet,
+        fetch_request_sender,
+        ufvks,
+        &wallet_ids,
+        block_range,
+        config,
+    )
+    .await?;
+
+    wallet
+        .get_sync_state_mut()
+        .map_err(SyncError::WalletError)?
+        .add_scan_targets(scan_targets);
+
+    Ok(())
+}
+
+/// Returns the transactions in `block_range` of the known addresses of `wallet_ids`, and of the
+/// addresses of `ufvks` that it discovers.
+pub(super) async fn find_scan_targets<W: SyncWallet>(
+    consensus_parameters: &impl consensus::Parameters,
+    wallet: &mut W,
+    fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
+    wallet_ids: &BTreeSet<WalletId>,
+    block_range: Range<BlockHeight>,
+    config: &TransparentAddressDiscovery,
+) -> Result<BTreeSet<ScanTarget>, SyncError<W::Error>> {
+    let mut scan_targets = BTreeSet::new();
+    if !config.scopes.external && !config.scopes.internal && !config.scopes.refund {
+        return Ok(scan_targets);
+    }
+    let mut wallet_addresses = wallet
+        .get_transparent_addresses()
+        .map_err(SyncError::WalletError)?;
+    wallet_addresses.retain(|id, _| wallet_ids.contains(&id.account_id().wallet_id));
 
     // find scan_targets for any new transactions relevant to known addresses
     for address in wallet_addresses.values() {
@@ -157,18 +188,15 @@ pub(crate) async fn update_addresses_and_scan_targets<W: SyncWallet>(
 
                 addresses.truncate(addresses.len() - config.gap_limit as usize);
                 for (id, address) in addresses {
-                    wallet_addresses.insert(id, address);
+                    wallet
+                        .add_transparent_address(id, address)
+                        .map_err(SyncError::WalletError)?;
                 }
             }
         }
     }
 
-    wallet
-        .get_sync_state_mut()
-        .map_err(SyncError::WalletError)?
-        .add_scan_targets(scan_targets);
-
-    Ok(())
+    Ok(scan_targets)
 }
 
 // TODO: process memo encoded address indexes.

@@ -182,7 +182,7 @@ impl Default for Argon2Params {
 }
 
 /// Encryption configuration supplied when *creating* a wallet (see
-/// `LightWallet::new`). It carries the passphrase and the KDF cost. The
+/// `WalletDb::new`). It carries the passphrase and the KDF cost. The
 /// wallet construction derives the key so the wallet is encrypted from its first save.
 ///
 /// The passphrase is taken as a plain `String` so callers don't depend on the `secrecy` crate.

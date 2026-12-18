@@ -1,4 +1,5 @@
 use crate::testutils::vectors::seeds::CHIMNEY_BETTER_SEED;
+use crate::wallet::disk::WalletSerializer;
 use bip0039::Mnemonic;
 use zcash_keys::keys::Era;
 
@@ -6,7 +7,7 @@ use crate::{
     config::{Birthday, ChainType, DEFAULT_INDEXER_URI_TESTNET, WalletConfig},
     lightclient::{Encryption, LightClient, Unlock, store::FileStore},
     testutils::default_test_wallet_settings,
-    wallet::{LightWallet, keys::unified::UnifiedKeyStore},
+    wallet::{WalletDb, keys::unified::UnifiedKeyStore},
 };
 
 #[tokio::test]
@@ -36,7 +37,7 @@ async fn reload_wallet_from_file() {
     let loaded_client = LightClient::open(store, chain_type, indexer_uri, Unlock::Plaintext)
         .await
         .unwrap();
-    let loaded_wallet = loaded_client.wallet().read().await;
+    let loaded_wallet = loaded_client.db().read().await;
 
     let expected_mnemonic = Mnemonic::from_phrase(CHIMNEY_BETTER_SEED.to_string()).unwrap();
 
@@ -44,10 +45,7 @@ async fn reload_wallet_from_file() {
         UnifiedKeyStore::new_from_mnemonic(chain_type, &expected_mnemonic, zip32::AccountId::ZERO)
             .unwrap();
 
-    let UnifiedKeyStore::Spend(usk) = &loaded_wallet
-        .unified_key_store
-        .get(&zip32::AccountId::ZERO)
-        .unwrap()
+    let UnifiedKeyStore::Spend(usk) = &loaded_wallet.account_keys(zip32::AccountId::ZERO).unwrap()
     else {
         panic!("should be spending key!")
     };
@@ -66,8 +64,8 @@ async fn reload_wallet_from_file() {
         expected_usk.transparent().to_bytes()
     );
 
-    assert_eq!(loaded_wallet.unified_addresses.len(), 1);
-    for addr in loaded_wallet.unified_addresses.values() {
+    assert_eq!(loaded_wallet.first_wallet().unified_addresses.len(), 1);
+    for addr in loaded_wallet.first_wallet().unified_addresses.values() {
         let addr = addr.address();
         assert!(addr.orchard().is_some());
         assert!(addr.sapling().is_none());
@@ -81,11 +79,8 @@ async fn reload_wallet_from_file() {
         birthday: Birthday::Height(loaded_client.birthday()),
         wallet_settings: loaded_wallet.wallet_settings.clone(),
     };
-    let view_wallet = LightWallet::new(chain_type, wallet_config, None).unwrap();
-    let UnifiedKeyStore::View(v_ufvk) = &view_wallet
-        .unified_key_store
-        .get(&zip32::AccountId::ZERO)
-        .unwrap()
+    let view_wallet = WalletDb::new(chain_type, wallet_config).unwrap();
+    let UnifiedKeyStore::View(v_ufvk) = &view_wallet.account_keys(zip32::AccountId::ZERO).unwrap()
     else {
         panic!("should be viewing key!");
     };
@@ -115,7 +110,7 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
         .unwrap()
         .into_entropy();
 
-    let mut wallet = LightWallet::new(
+    let wallet = WalletDb::new(
         network,
         WalletConfig::MnemonicPhrase {
             mnemonic_phrase: seed.to_string(),
@@ -123,23 +118,27 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
             birthday: Birthday::Height(2_800_000),
             wallet_settings: default_test_wallet_settings(),
         },
-        None,
     )
     .unwrap();
 
     // Backward compat: a plaintext save still loads with no passphrase.
-    let plaintext = wallet.save().unwrap().expect("save produced bytes");
+    let mut serializer = WalletSerializer::new(None).unwrap();
+    let plaintext = serializer
+        .serialize_changes(&wallet)
+        .unwrap()
+        .expect("save produced bytes");
     assert!(!is_encrypted(&plaintext));
     assert!(contains_subsequence(&plaintext, &seed_entropy)); // sanity: plaintext leaks the seed
-    let reloaded_plain = LightWallet::read_encrypted(plaintext.as_slice(), network, None).unwrap();
+    let (_, reloaded_plain) =
+        WalletDb::read_encrypted(plaintext.as_slice(), network, None).unwrap();
     assert!(!reloaded_plain.is_encrypted());
 
     // Encrypt an already-open wallet via the runtime setter, then save.
     let passphrase = "correct horse battery staple".to_string();
-    wallet.set_passphrase(passphrase.clone()).unwrap();
-    assert!(wallet.is_encrypted());
-    let encrypted = wallet
-        .save()
+    serializer.set_passphrase(passphrase.clone()).unwrap();
+    assert!(serializer.is_encrypted());
+    let encrypted = serializer
+        .serialize_changes(&wallet)
         .unwrap()
         .expect("encrypted save produced bytes");
     assert!(is_encrypted(&encrypted));
@@ -147,10 +146,10 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
     assert!(!contains_subsequence(&encrypted, &seed_entropy));
 
     // Round-trip with the correct passphrase. The session is carried forward.
-    let reloaded =
-        LightWallet::read_encrypted(encrypted.as_slice(), network, Some(passphrase.clone()))
+    let (reloaded, serializer) =
+        WalletDb::read_encrypted(encrypted.as_slice(), network, Some(passphrase.clone()))
             .expect("decrypt with correct passphrase");
-    assert!(reloaded.is_encrypted());
+    assert!(serializer.is_encrypted());
     assert_eq!(
         reloaded.mnemonic().unwrap().clone().into_entropy(),
         seed_entropy
@@ -158,10 +157,9 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
 
     // Wrong passphrase and missing passphrase both fail.
     assert!(
-        LightWallet::read_encrypted(encrypted.as_slice(), network, Some("nope".to_string()))
-            .is_err()
+        WalletDb::read_encrypted(encrypted.as_slice(), network, Some("nope".to_string())).is_err()
     );
-    assert!(LightWallet::read_encrypted(encrypted.as_slice(), network, None).is_err());
+    assert!(WalletDb::read_encrypted(encrypted.as_slice(), network, None).is_err());
 }
 
 /// Encryption supplied at construction with a custom KDF memory cost is honored and recorded in
@@ -179,7 +177,7 @@ fn construction_encryption_records_custom_memory_and_round_trips() {
 
     // Encrypt at construction with a non-default memory cost (32 MiB) to prove the chosen value
     // is honored.
-    let mut wallet = LightWallet::new(
+    let wallet = WalletDb::new(
         network,
         WalletConfig::MnemonicPhrase {
             mnemonic_phrase: seed.to_string(),
@@ -187,15 +185,16 @@ fn construction_encryption_records_custom_memory_and_round_trips() {
             birthday: Birthday::Height(2_800_000),
             wallet_settings: default_test_wallet_settings(),
         },
-        Some(EncryptionConfig::with_params(
-            passphrase.clone(),
-            Argon2Params::with_memory_mib(32),
-        )),
     )
     .unwrap();
+    let mut serializer = WalletSerializer::new(Some(EncryptionConfig::with_params(
+        passphrase.clone(),
+        Argon2Params::with_memory_mib(32),
+    )))
+    .unwrap();
 
-    let bytes = wallet
-        .save()
+    let bytes = serializer
+        .serialize_changes(&wallet)
         .unwrap()
         .expect("encrypted save produced bytes");
     assert!(is_encrypted(&bytes));
@@ -205,11 +204,11 @@ fn construction_encryption_records_custom_memory_and_round_trips() {
     assert_eq!(m_cost, 32 * 1024);
 
     // Reload reuses the stored params and recovers the seed. A wrong passphrase fails.
-    let reloaded = LightWallet::read_encrypted(bytes.as_slice(), network, Some(passphrase))
+    let (reloaded, _) = WalletDb::read_encrypted(bytes.as_slice(), network, Some(passphrase))
         .expect("decrypt with correct passphrase");
     assert!(reloaded.mnemonic().is_some());
     assert!(
-        LightWallet::read_encrypted(bytes.as_slice(), network, Some("wrong".to_string())).is_err()
+        WalletDb::read_encrypted(bytes.as_slice(), network, Some("wrong".to_string())).is_err()
     );
 }
 
@@ -219,11 +218,12 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
 
     use crate::wallet::{
         disk::WalletFile,
+        keys::WalletId,
         keys::unified::{ReceiverSelection, Revision, UnifiedAddressId, UnifiedAddressSpec},
     };
 
     let chain_type = ChainType::Testnet;
-    let wallet = LightWallet::new(
+    let wallet = WalletDb::new(
         chain_type,
         WalletConfig::MnemonicPhrase {
             mnemonic_phrase: CHIMNEY_BETTER_SEED.to_string(),
@@ -231,14 +231,18 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
             birthday: Birthday::Height(2_000_000),
             wallet_settings: default_test_wallet_settings(),
         },
-        None,
     )
     .unwrap();
     let mut bytes = Vec::new();
     wallet.write(&mut bytes, &chain_type).unwrap();
     let mut file = WalletFile::read(bytes.as_slice(), chain_type).unwrap();
 
-    let keys = &file.unified_key_store[&zip32::AccountId::ZERO];
+    let account = file
+        .wallets
+        .get_mut(&WalletId::FIRST)
+        .and_then(|light_wallet| light_wallet.accounts.get_mut(&zip32::AccountId::ZERO))
+        .unwrap();
+    let keys = &account.keys;
     let next_sapling = |from| {
         keys.find_unified_address(from, ReceiverSelection::sapling_only())
             .unwrap()
@@ -247,24 +251,28 @@ fn sapling_receivers_without_an_address_move_up_on_load() {
     let without_sapling = (0..).find(|&index| next_sapling(index) != index).unwrap();
     let with_sapling = next_sapling(without_sapling);
     let id = |address_index| UnifiedAddressId {
-        account_id: zip32::AccountId::ZERO,
+        account_id: zip32::AccountId::ZERO.into(),
         address_index,
     };
     let spec = |receivers| UnifiedAddressSpec {
         receivers,
         revision: Revision::R0,
     };
-    file.unified_addresses = BTreeMap::from([
-        (id(without_sapling), spec(ReceiverSelection::sapling_only())),
-        (id(with_sapling), spec(ReceiverSelection::orchard_only())),
+    account.unified_addresses = BTreeMap::from([
+        (without_sapling, spec(ReceiverSelection::sapling_only())),
+        (with_sapling, spec(ReceiverSelection::orchard_only())),
     ]);
 
-    let wallet = LightWallet::from_file(file).unwrap();
+    let wallet = WalletDb::from_file(file).unwrap();
     assert_eq!(
-        wallet.unified_addresses.keys().collect::<Vec<_>>(),
+        wallet
+            .first_wallet()
+            .unified_addresses
+            .keys()
+            .collect::<Vec<_>>(),
         [&id(with_sapling)]
     );
-    let address = &wallet.unified_addresses[&id(with_sapling)];
+    let address = &wallet.first_wallet().unified_addresses[&id(with_sapling)];
     assert!(address.address().has_orchard());
     assert!(address.address().has_sapling());
     assert_eq!(address.revision(), Revision::R0);
@@ -282,10 +290,15 @@ fn each_address_keeps_the_revision_it_was_generated_at() {
         "/../persistence/tests/wallet_file/data/pendrake-v0.0.2/addresses-settings-mainnet.dat"
     ))
     .unwrap();
-    let mut wallet = LightWallet::read(released.as_slice(), chain_type).unwrap();
-    let released_ids: Vec<_> = wallet.unified_addresses.keys().copied().collect();
+    let mut wallet = WalletDb::read(released.as_slice(), chain_type).unwrap();
+    let released_ids: Vec<_> = wallet
+        .first_wallet()
+        .unified_addresses
+        .keys()
+        .copied()
+        .collect();
     assert!(!released_ids.is_empty());
-    for address in wallet.unified_addresses.values() {
+    for address in wallet.first_wallet().unified_addresses.values() {
         assert_eq!(address.revision(), Revision::R0);
         assert!(address.encode(&chain_type).starts_with("u1"));
     }
@@ -303,13 +316,19 @@ fn each_address_keeps_the_revision_it_was_generated_at() {
 
     let mut saved = Vec::new();
     wallet.write(&mut saved, &chain_type).unwrap();
-    let reloaded = LightWallet::read(saved.as_slice(), chain_type).unwrap();
-    assert_eq!(reloaded.unified_addresses, wallet.unified_addresses);
+    let reloaded = WalletDb::read(saved.as_slice(), chain_type).unwrap();
+    assert_eq!(
+        reloaded.first_wallet().unified_addresses,
+        wallet.first_wallet().unified_addresses
+    );
     for id in released_ids {
-        assert_eq!(reloaded.unified_addresses[&id].revision(), Revision::R0);
+        assert_eq!(
+            reloaded.first_wallet().unified_addresses[&id].revision(),
+            Revision::R0
+        );
     }
     let forms = generated.map(|(id, address)| {
-        let stored: &WalletUnifiedAddress = &reloaded.unified_addresses[&id];
+        let stored: &WalletUnifiedAddress = &reloaded.first_wallet().unified_addresses[&id];
         assert_eq!(*stored, address);
         stored.encode(&chain_type)
     });

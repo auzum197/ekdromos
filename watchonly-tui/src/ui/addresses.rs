@@ -14,13 +14,15 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
         return;
     }
     let area = inset(area);
-    let fixed = 12 + 2 + 18 + 2 + 16 + 2;
+    let fixed = 24 + 2 + 18 + 2 + 16 + 2;
     let addr_width = usize::from(area.width.saturating_sub(fixed));
     let rows = state.addresses.iter().map(|a| {
         let (kind, kind_style) = match a.kind {
             AddressKind::Unified { .. } => ("unified", t.accent),
             AddressKind::Transparent { .. } => ("transparent", t.pool(Pool::Transparent)),
-            AddressKind::PqTransparent { .. } => ("post-quantum", t.pool(Pool::PqTransparent)),
+            AddressKind::PqTransparent { .. } => {
+                ("post-quantum transparent", t.pool(Pool::PqTransparent))
+            }
         };
         Row::new(vec![
             Cell::from(Span::styled(kind, kind_style)),
@@ -43,7 +45,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
     let table = Table::new(
         rows,
         [
-            Constraint::Length(12),
+            Constraint::Length(24),
             Constraint::Length(18),
             Constraint::Fill(1),
             Constraint::Length(16),

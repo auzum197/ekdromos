@@ -13,7 +13,7 @@ use pepper_sync::wallet::{
 use zcash_keys::address::Address;
 use zcash_primitives::transaction::TxId;
 
-use super::LightWallet;
+use super::WalletDb;
 use super::error::{KeyError, SummaryError};
 use super::keys::unified::WalletUnifiedAddressId;
 use data::finsight::{
@@ -28,7 +28,7 @@ use data::{
 
 pub mod data;
 
-impl LightWallet {
+impl WalletDb {
     /// Returns summaries of all transactions in the wallet, sorted by confirmation status (confirmed first), then
     /// blockheight (lowest first), then sequence in the block.
     ///
@@ -37,7 +37,7 @@ impl LightWallet {
         &self,
         reverse_sort: bool,
     ) -> Result<TransactionSummaries, SummaryError> {
-        let mut transactions = self.wallet_transactions.values().collect::<Vec<_>>();
+        let mut transactions = self.chain.wallet_transactions.values().collect::<Vec<_>>();
         transactions.sort_by_cached_key(|transaction| {
             (
                 transaction.status(),
@@ -61,7 +61,8 @@ impl LightWallet {
     fn sequence_in_status(&self, transaction: &WalletTransaction) -> usize {
         let status = transaction.status();
         if let Some(height) = status.get_confirmed_height() {
-            self.wallet_blocks
+            self.chain
+                .wallet_blocks
                 .get(&height)
                 .and_then(|block| {
                     block
@@ -76,7 +77,7 @@ impl LightWallet {
                 .transparent_bundle()
                 .into_iter()
                 .flat_map(|bundle| &bundle.vin)
-                .filter_map(|input| self.wallet_transactions.get(input.prevout().txid()))
+                .filter_map(|input| self.chain.wallet_transactions.get(input.prevout().txid()))
                 .filter(|funding| funding.status() == status)
                 .map(|funding| self.sequence_in_status(funding) + 1)
                 .max()
@@ -90,7 +91,8 @@ impl LightWallet {
         &self,
         txid: TxId,
     ) -> Result<Option<TransactionSummary>, SummaryError> {
-        self.wallet_transactions
+        self.chain
+            .wallet_transactions
             .get(&txid)
             .map(|transaction| self.build_transaction_summary(transaction))
             .transpose()
@@ -620,20 +622,18 @@ impl LightWallet {
     #[must_use]
     pub fn received_totals(&self) -> ReceivedTotals {
         let orchard_ids: HashMap<_, _> = self
-            .unified_addresses
-            .iter()
+            .shielded_addresses()
             .filter_map(|(id, address)| {
                 Some((address.address().orchard()?.to_raw_address_bytes(), *id))
             })
             .collect();
         let sapling_ids: HashMap<_, _> = self
-            .unified_addresses
-            .iter()
+            .shielded_addresses()
             .filter_map(|(id, address)| Some((address.address().sapling()?.to_bytes(), *id)))
             .collect();
 
         let mut totals = ReceivedTotals::default();
-        for transaction in self.wallet_transactions.values() {
+        for transaction in self.chain.wallet_transactions.values() {
             if transaction.status().is_failed() {
                 continue;
             }
@@ -663,7 +663,7 @@ impl LightWallet {
                 *totals.transparent.entry(coin.key_id()).or_default() += coin.value();
             }
         }
-        for coin in self.pq_ledger.coins().values() {
+        for coin in self.chain.pq_ledger.coins().values() {
             let id = WalletUnifiedAddressId::PqTransparent(coin.key_id);
             *totals.unified.entry(id).or_default() += coin.value.into_u64();
         }
@@ -796,7 +796,7 @@ impl LightWallet {
         &self,
         transaction: &TransactionSummary,
     ) -> Result<Vec<WalletEvent>, SummaryError> {
-        let Some(wallet_transaction) = self.wallet_transactions.get(&transaction.txid) else {
+        let Some(wallet_transaction) = self.chain.wallet_transactions.get(&transaction.txid) else {
             return Ok(Vec::new());
         };
         let outputs = self.self_outputs(wallet_transaction);

@@ -20,10 +20,10 @@ mod load_wallet {
         // Without sync push server forward 2 blocks
         local_net.generate_blocks(2).await;
         let client_fully_scanned_height = faucet
-            .wallet()
+            .db()
             .read()
             .await
-            .sync_state
+            .sync_state()
             .fully_scanned_height()
             .unwrap();
 

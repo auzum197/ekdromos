@@ -8,13 +8,13 @@ use orchard::tree::MerkleHashOrchard;
 use task::ScanTask;
 use tokio::sync::mpsc;
 
+use crate::keys::WalletAccountId;
 use chain_router::chain::{CompactAction, CompactBlock, CompactTx};
 use incrementalmerkletree::Position;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::{block::BlockHash, transaction::TxId};
 use zcash_protocol::consensus::{self, BlockHeight};
 use zcash_protocol::{PoolType, ShieldedPool};
-use zip32::AccountId;
 
 use crate::{
     client::{self, FetchRequest},
@@ -158,7 +158,7 @@ async fn boundary_frontiers(
 pub(crate) async fn scan<P>(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &P,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     scan_task: ScanTask,
     max_batch_outputs: usize,
 ) -> Result<ScanResults, ScanError>

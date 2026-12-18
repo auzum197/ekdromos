@@ -6,7 +6,13 @@
 
 pub mod encryption;
 mod file;
+mod flat;
 mod settings;
 
-pub use file::{WalletFile, WalletFileError, WalletFileRef};
+pub use file::{
+    AccountRecord, AccountRecordRef, ChainState, TransparentPath, WalletFile, WalletFileError,
+    WalletFileRef, WalletRecord, WalletRecordRef,
+};
+#[cfg(feature = "test-features")]
+pub use flat::write_flat;
 pub use settings::WalletSettings;

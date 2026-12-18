@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Fixed
+- The crate builds with the `darkside_test` feature again.
 - Ironwood nullifiers are removed from the wallet when all blocks up to their height are scanned, as for the
   other pools. Before, the wallet file kept each Ironwood nullifier of the chain, and they counted toward the
   limit of the nullifier map.
@@ -43,6 +44,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncation there and was cleared with a truncation error instead.
 
 ### Added
+- One client can sync more than one wallet. Sync scans the missed blocks for wallets that are behind
+  the others, because they were imported or paused. The normal scan of the other wallets runs first,
+  and again if there are new blocks. All wallets that are behind share one download, and the progress
+  is stored.
+  `events::SyncEvent::WalletScanned` reports it.
+- BREAKING: `error::SyncError::WalletNeeds` variant and `error::SyncNeed`. A wallet that has no
+  viewing key and watches a transparent address needs transparent address discovery and a source
+  that can receive the address. A wallet that has no viewing key and watches post-quantum transparent receivers needs a source with
+  post-quantum transparent block data. A sync fails at its start if a wallet that is not paused has no such
+  data. Before, it was complete and found nothing for the wallet. `SyncNeed::unmet` makes the same
+  check for an import.
 - Sync reads the known bundles of a v7 transaction with unknown bundles and stores its original
   bytes. Before, such a transaction stopped the sync, also if it was in the mempool and did not
   belong to the wallet. The ID of the transaction comes from its block and is not checked, because
@@ -86,6 +98,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `config::DEFAULT_EVENT_CHANNEL_CAPACITY`). Serialized version incremented to 2.
 
 ### Changed
+- `wallet::traits::SyncWallet`: new methods `get_wallet_scan_states`, `set_next_block`,
+  `get_watched_pq_receivers` and `add_transparent_address`, which replaces `get_transparent_addresses_mut`.
+  `get_transparent_addresses` returns the map by value. The accounts are a `keys::WalletAccountId`.
+- Post-quantum transparent coins are scanned with separate progress for each wallet.
+- A wallet can have transparent addresses and no viewing key. Sync asks a source for their
+  transactions and does not scan blocks again for such a wallet.
 - The wallet state types, the key identifiers, the scan scheduler, the scan ranges, the sync
   configuration and their codecs moved to `ekdromos-common`. Every item is re-exported from its
   original path, so `use pepper_sync::…` paths are unchanged.

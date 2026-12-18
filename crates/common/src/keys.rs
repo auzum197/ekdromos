@@ -1,7 +1,10 @@
 //! Wallet key material: the unified key store, the ids that name addresses derived from it,
 //! and the transparent scope shared with the sync engine.
 
-use std::io::{self, Read, Write};
+use std::{
+    fmt,
+    io::{self, Read, Write},
+};
 
 use bip0039::Mnemonic;
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
@@ -21,7 +24,7 @@ use zcash_transparent::keys::{IncomingViewingKey, NonHardenedChildIndex, Transpa
 use zip32::{AccountId, DiversifierIndex};
 
 use crate::chain::ChainType;
-use crate::serialization::ReadableWriteable;
+use crate::serialization::{ReadableWriteable, invalid_data};
 use crate::wallet::KeyIdInterface;
 
 /// Wallet-file tag for a key store without keys.
@@ -31,11 +34,118 @@ pub const KEY_TYPE_VIEW: u8 = 1;
 /// Wallet-file tag for a spending key store.
 pub const KEY_TYPE_SPEND: u8 = 2;
 
+/// Identifies a wallet: keys that entered a client together.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WalletId(u32);
+
+impl WalletId {
+    /// The wallet that the client was created with.
+    pub const FIRST: Self = Self(0);
+
+    /// The ID after this one, or `None` after the last.
+    #[must_use]
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+
+    /// The account `account_id` of this wallet.
+    #[must_use]
+    pub fn account(self, account_id: AccountId) -> WalletAccountId {
+        WalletAccountId {
+            wallet_id: self,
+            account_id,
+        }
+    }
+
+    /// The account of a wallet with one account.
+    #[must_use]
+    pub fn first_account(self) -> WalletAccountId {
+        self.account(AccountId::ZERO)
+    }
+}
+
+impl From<u32> for WalletId {
+    fn from(index: u32) -> Self {
+        Self(index)
+    }
+}
+
+impl From<WalletId> for u32 {
+    fn from(wallet_id: WalletId) -> Self {
+        wallet_id.0
+    }
+}
+
+impl fmt::Display for WalletId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Identifies an account of a wallet. Two wallets can have the same ZIP 32 account.
+///
+/// A bare [`AccountId`] converts to the account of [`WalletId::FIRST`].
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WalletAccountId {
+    /// The wallet that has the account.
+    pub wallet_id: WalletId,
+    /// The ZIP 32 account in the wallet.
+    pub account_id: AccountId,
+}
+
+impl WalletAccountId {
+    /// ZIP 32 accounts are below 2^31, so this bit marks an account that a wallet ID follows.
+    /// Files from before layout 44 do not have it. All their accounts are of the first wallet.
+    const WALLET_FLAG: u32 = 1 << 31;
+
+    /// Unversioned: the account, then the wallet if it is not the first.
+    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
+        let tagged = reader.read_u32::<LittleEndian>()?;
+        let account_id = AccountId::try_from(tagged & !Self::WALLET_FLAG)
+            .map_err(|e| invalid_data(format!("failed to read account id. {e}")))?;
+        let wallet_id = if tagged & Self::WALLET_FLAG == 0 {
+            WalletId::FIRST
+        } else {
+            match reader.read_u32::<LittleEndian>()? {
+                0 => return Err(invalid_data("the first wallet has the flag of a later one")),
+                index => WalletId(index),
+            }
+        };
+        Ok(wallet_id.account(account_id))
+    }
+
+    /// Serialize into `writer`
+    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
+        let account = u32::from(self.account_id);
+        if self.wallet_id == WalletId::FIRST {
+            return writer.write_u32::<LittleEndian>(account);
+        }
+        writer.write_u32::<LittleEndian>(account | Self::WALLET_FLAG)?;
+        writer.write_u32::<LittleEndian>(self.wallet_id.0)
+    }
+}
+
+impl From<AccountId> for WalletAccountId {
+    fn from(account_id: AccountId) -> Self {
+        WalletId::FIRST.account(account_id)
+    }
+}
+
+/// The ZIP 32 account, with the wallet before it if it is not the first: `0` or `1/0`.
+impl fmt::Display for WalletAccountId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.wallet_id != WalletId::FIRST {
+            write!(f, "{}/", self.wallet_id)?;
+        }
+        u32::from(self.account_id).fmt(f)
+    }
+}
+
 /// Unique ID for unified addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UnifiedAddressId {
     /// Account the address was derived for.
-    pub account_id: AccountId,
+    pub account_id: WalletAccountId,
     /// Index of the address within the account.
     pub address_index: u32,
 }
@@ -43,12 +153,7 @@ pub struct UnifiedAddressId {
 impl UnifiedAddressId {
     /// Unversioned: the account id followed by the address index.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let account_id = AccountId::try_from(reader.read_u32::<LittleEndian>()?).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("failed to read account id. {e}"),
-            )
-        })?;
+        let account_id = WalletAccountId::read(&mut reader)?;
         let address_index = reader.read_u32::<LittleEndian>()?;
         Ok(Self {
             account_id,
@@ -58,13 +163,13 @@ impl UnifiedAddressId {
 
     /// Serialize into `writer`
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
-        writer.write_u32::<LittleEndian>(self.account_id.into())?;
+        self.account_id.write(&mut writer)?;
         writer.write_u32::<LittleEndian>(self.address_index)
     }
 }
 
 /// In-memory store for wallet spending or viewing keys
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum UnifiedKeyStore {
     /// Wallet with spend capability
     Spend(Box<UnifiedSpendingKey>),
@@ -881,13 +986,13 @@ pub type AddressIndex = u32;
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct KeyId {
     /// Account ID
-    pub account_id: zip32::AccountId,
+    pub account_id: WalletAccountId,
     /// Scope
     pub scope: zip32::Scope,
 }
 
 impl KeyIdInterface for KeyId {
-    fn account_id(&self) -> zip32::AccountId {
+    fn account_id(&self) -> WalletAccountId {
         self.account_id
     }
 }
@@ -913,7 +1018,7 @@ pub const DEFAULT_ADDRESS_REVISION: Revision = Revision::R2;
 /// Revision 0 gives the prefix `u`. Revision 2 gives `zu`, or `tu` if the address has a transparent
 /// receiver. The receivers are the same in each revision.
 ///
-/// Fails if Revision 0 cannot hold the address: it has an expiry or a post-quantum receiver, or
+/// Fails if Revision 0 cannot hold the address: it has an expiry or a post-quantum transparent receiver, or
 /// its only receiver is transparent.
 pub fn encode_unified_address(
     consensus_parameters: &impl Parameters,
@@ -973,7 +1078,7 @@ pub fn decode_address(
 /// Unique ID for transparent addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TransparentAddressId {
-    account_id: zip32::AccountId,
+    account_id: WalletAccountId,
     scope: TransparentScope,
     address_index: NonHardenedChildIndex,
 }
@@ -982,7 +1087,7 @@ impl TransparentAddressId {
     /// Construct from parts
     #[must_use]
     pub fn new(
-        account_id: zip32::AccountId,
+        account_id: WalletAccountId,
         scope: TransparentScope,
         address_index: NonHardenedChildIndex,
     ) -> Self {
@@ -1007,7 +1112,30 @@ impl TransparentAddressId {
 }
 
 impl KeyIdInterface for TransparentAddressId {
-    fn account_id(&self) -> zip32::AccountId {
+    fn account_id(&self) -> WalletAccountId {
         self.account_id
+    }
+}
+
+#[cfg(test)]
+mod wallet_id_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_account_of_a_later_wallet_has_the_flag() {
+        let account_id = AccountId::try_from(5).unwrap();
+        let later = WalletId::from(3).account(account_id);
+        for (id, bytes, name) in [
+            (account_id.into(), "05000000", "5"),
+            (later, "0500008003000000", "3/5"),
+        ] {
+            let mut written = vec![];
+            id.write(&mut written).unwrap();
+            assert_eq!(hex::encode(&written), bytes);
+            assert_eq!(WalletAccountId::read(&written[..]).unwrap(), id);
+            assert_eq!(id.to_string(), name);
+        }
+        let first_with_flag = hex::decode("0500008000000000").unwrap();
+        assert!(WalletAccountId::read(&first_with_flag[..]).is_err());
     }
 }

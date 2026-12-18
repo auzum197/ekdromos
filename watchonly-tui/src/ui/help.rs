@@ -35,11 +35,11 @@ pub fn draw(frame: &mut Frame, area: Rect, t: &Theme) {
         section("Receive and addresses"),
         key(
             "n",
-            "make a new address, or import a post-quantum viewing key",
+            "make a new address, or import post-quantum transparent receivers",
         ),
         key(
             "v",
-            "switch between unified, transparent and post-quantum addresses",
+            "switch between unified, transparent and post-quantum transparent addresses",
         ),
         key("f", "switch a unified address between the zu1 and u1 forms"),
         key(

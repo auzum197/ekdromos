@@ -6,12 +6,12 @@ use pepper_sync::wallet::{
     TransparentCoin, WalletTransaction,
 };
 
-use super::LightWallet;
+use super::WalletDb;
 use super::error::{FeeError, SpendError};
 use super::summary::data::{SendType, TransactionKind, WalletPool};
 use crate::wallet::error::WalletError;
 
-impl LightWallet {
+impl WalletDb {
     /// Gets all outputs of a given type spent in the given `transaction`.
     pub(super) fn find_spends<Op: OutputInterface>(
         &self,
@@ -104,12 +104,13 @@ impl LightWallet {
     /// Returns error if transaction is not `Failed` or does not exist in the wallet.
     pub fn remove_failed_transaction(&mut self, txid: TxId) -> Result<(), WalletError> {
         match self
+            .chain
             .wallet_transactions
             .get(&txid)
             .map(|tx| tx.status().is_failed())
         {
             Some(true) => {
-                self.wallet_transactions.remove(&txid);
+                self.chain.wallet_transactions.remove(&txid);
                 self.mark_dirty();
                 Ok(())
             }
@@ -335,11 +336,11 @@ mod tests {
     use crate::{
         config::{Birthday, ChainType, WalletConfig},
         testutils::default_test_wallet_settings,
-        wallet::{LightWallet, error::WalletError},
+        wallet::{WalletDb, disk::WalletSerializer, error::WalletError},
     };
 
-    fn test_wallet() -> LightWallet {
-        LightWallet::new(
+    fn test_wallet() -> WalletDb {
+        WalletDb::new(
             ChainType::Mainnet,
             WalletConfig::MnemonicPhrase {
                 mnemonic_phrase: HOSPITAL_MUSEUM_SEED.to_string(),
@@ -347,7 +348,6 @@ mod tests {
                 birthday: Birthday::Height(419_200),
                 wallet_settings: default_test_wallet_settings(),
             },
-            None,
         )
         .unwrap()
     }
@@ -368,13 +368,14 @@ mod tests {
         let txid = TxId::from_bytes([1u8; 32]);
         let status = ConfirmationStatus::Calculated(1.into());
         wallet
+            .chain
             .wallet_transactions
             .insert(txid, WalletTransaction::new_for_test(txid, status));
 
         let result = wallet.remove_failed_transaction(txid);
 
         assert!(matches!(result, Err(WalletError::RemovalError)));
-        assert!(wallet.wallet_transactions.contains_key(&txid));
+        assert!(wallet.chain.wallet_transactions.contains_key(&txid));
     }
 
     #[test]
@@ -383,13 +384,16 @@ mod tests {
         let txid = TxId::from_bytes([2u8; 32]);
         let status = ConfirmationStatus::Failed(1.into());
         wallet
+            .chain
             .wallet_transactions
             .insert(txid, WalletTransaction::new_for_test(txid, status));
 
+        let mut serializer = WalletSerializer::new(None).unwrap();
+        serializer.serialize_changes(&wallet).unwrap();
         let result = wallet.remove_failed_transaction(txid);
 
         assert!(result.is_ok());
-        assert!(!wallet.wallet_transactions.contains_key(&txid));
-        assert!(wallet.save().unwrap().is_some());
+        assert!(!wallet.chain.wallet_transactions.contains_key(&txid));
+        assert!(serializer.serialize_changes(&wallet).unwrap().is_some());
     }
 }

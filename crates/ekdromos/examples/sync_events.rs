@@ -648,13 +648,21 @@ async fn handle_event(event: SequencedSyncEvent, view: &mut View, lc: &LightClie
         SyncEvent::TipMoved { to } => {
             view.line(&format!("tip moved to {to}"));
         }
+        SyncEvent::WalletScanned {
+            wallet_id,
+            scanned_height,
+            end_height,
+        } => {
+            view.line(&format!(
+                "wallet {wallet_id}: old blocks scanned to {scanned_height} of {end_height}"
+            ));
+        }
     }
 }
 
 /// On a lagged stream, reconcile counters against wallet state.
 async fn reconcile(view: &mut View, lc: &LightClient, skipped: u64) {
-    let wallet = lc.wallet().read().await;
-    if let Ok(status) = pepper_sync::sync_status(&*wallet).await {
+    if let Ok(status) = lc.sync_status().await {
         view.outputs_scanned = u64::from(
             status.total_sapling_outputs_scanned
                 + status.total_orchard_outputs_scanned
@@ -667,7 +675,6 @@ async fn reconcile(view: &mut View, lc: &LightClient, skipped: u64) {
         view.progress_log
             .push_back((Instant::now(), view.outputs_scanned));
     }
-    drop(wallet);
     view.line(&format!(
         "event stream lagged ({skipped} events skipped), reconciled from wallet state"
     ));

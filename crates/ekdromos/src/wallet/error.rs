@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 
-use pepper_sync::{error::ScanError, wallet::OutputId};
+use pepper_sync::{error::ScanError, keys::WalletAccountId, wallet::OutputId};
 use shardtree::error::ShardTreeError;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::{PoolType, ShieldedPool, consensus::BlockHeight};
@@ -64,8 +64,81 @@ pub enum WalletError {
     #[error("Wallet file error. {0}")]
     File(#[from] ekdromos_persistence::WalletFileError),
     /// At-rest encryption setup failed (e.g. key derivation).
+    #[error(transparent)]
+    Import(#[from] WalletImportError),
     #[error("Wallet encryption error. {0}")]
     Encryption(#[from] crate::wallet::encryption::WalletEncryptionError),
+}
+
+/// Keys were not imported as a new wallet.
+#[derive(Debug, thiserror::Error)]
+pub enum WalletImportError {
+    /// The string is not a unified address of the chain.
+    #[error("not a unified address of the chain: {0}")]
+    Address(std::io::Error),
+    /// The viewing key is not valid.
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    /// The seed phrase is not valid.
+    #[error("the seed phrase is not valid: {0}")]
+    Mnemonic(bip0039::Error),
+    /// The address is not a transparent address.
+    #[error("the address is not a transparent address")]
+    NotTransparent,
+    /// The wallet is for another network than the client.
+    #[error("the wallet is for {0}")]
+    WrongChain(crate::config::ChainType),
+    /// The list of wallets is empty.
+    #[error("there is no wallet")]
+    NoWallets,
+    /// The address has no post-quantum transparent receiver.
+    #[error("the address has no post-quantum transparent receiver")]
+    NoPqReceiver,
+    /// The scheme of the post-quantum transparent receiver is unknown.
+    #[error("the post-quantum transparent receiver has an unknown scheme")]
+    UnknownPqScheme,
+    /// An account of the wallet already has the keys.
+    #[error("account {0} of the wallet already has the keys")]
+    AlreadyInWallet(WalletAccountId),
+    /// The birthday is before the sapling activation.
+    #[error("birthday {0} is below sapling activation at {1}")]
+    BirthdayBelowSapling(BlockHeight, BlockHeight),
+    /// No wallet ID is free.
+    #[error("the client has the maximum number of wallets")]
+    TooManyWallets,
+    /// A key derives its own addresses.
+    #[error("the wallet has keys. only a wallet without keys can watch an address")]
+    HasKeys,
+    /// No index is free for the address.
+    #[error("the wallet watches the maximum number of addresses")]
+    TooManyAddresses,
+    /// The client has no such wallet.
+    #[error(transparent)]
+    UnknownWallet(#[from] super::light_wallet::UnknownWallet),
+    /// The settings or the sources of the client give no data for the wallet, so no sync can find
+    /// its transactions.
+    #[error("no sync can find the transactions of the wallet. it needs {0}")]
+    Needs(pepper_sync::error::SyncNeed),
+    /// The receivers of the wallet were not derived for the comparison.
+    #[error(transparent)]
+    PqReceiver(#[from] ekdromos_common::pq::PqReceiverError),
+}
+
+/// A copy of the wallet without spending keys was not made.
+#[derive(Debug, thiserror::Error)]
+pub enum ViewOnlyExportError {
+    /// A viewing key was not derived.
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    /// The post-quantum transparent receivers of the seed were not derived.
+    #[error(transparent)]
+    PqReceiver(#[from] ekdromos_common::pq::PqReceiverError),
+    /// The key of the passphrase was not derived, or the encryption failed.
+    #[error(transparent)]
+    Encryption(#[from] crate::wallet::encryption::WalletEncryptionError),
+    /// The wallet was not encoded.
+    #[error("the wallet was not encoded. {0}")]
+    Encoding(#[from] std::io::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -78,6 +151,8 @@ pub enum PriceError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SummaryError {
+    #[error(transparent)]
+    UnknownWallet(#[from] super::light_wallet::UnknownWallet),
     #[error("key error. {0}")]
     KeyError(#[from] KeyError),
     #[error("address parse error. {0}")]

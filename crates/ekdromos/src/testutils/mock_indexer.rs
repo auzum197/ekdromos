@@ -525,7 +525,7 @@ pub struct MockChain {
     /// The number of blocks that `GetLatestBlock` is behind the tip. The other calls serve all blocks, as an
     /// indexer does whose tip call is some seconds behind.
     pub latest_block_lag: u32,
-    /// How the indexer serves the post-quantum fields of compact transactions.
+    /// How the indexer serves the post-quantum transparent fields of compact transactions.
     pub pq_support: PqSupport,
     /// Raw transactions delivered but still in the validator's
     /// download/verification queue: present enough to reject a
@@ -1278,7 +1278,7 @@ impl MockChain {
         Ok(previous_bundle.vout.get(outpoint.n() as usize).cloned())
     }
 
-    /// Returns whether the answer to a request for `pool_types` has the post-quantum fields.
+    /// Returns whether the answer to a request for `pool_types` has the post-quantum transparent fields.
     fn pq_requested(&self, pool_types: &[i32]) -> Result<bool, Status> {
         let requested = pool_types.contains(&(ProtoPoolType::PqTransparent as i32));
         match self.pq_support {
@@ -2602,6 +2602,7 @@ pub async fn faucet_funding_transaction_for(
     assert_eq!(txids.len(), 1, "funding sends are single-step");
     let mut bytes = vec![];
     wallet
+        .chain
         .wallet_transactions
         .get(txids.first())
         .expect("the built transaction is stored")

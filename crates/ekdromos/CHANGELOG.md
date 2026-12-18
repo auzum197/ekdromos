@@ -108,8 +108,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `wallet::summary::data::SelfSendWalletEvent::PoolMove`: the wallet event for value moved
   into such a pool. Displays as `pool-move`.
 - `moved_to` in the JSON of a transaction summary: the destination pool of a pool move, or null.
+- `wallet::summary::data::NoteSummary::address_id`: the unified address of the wallet that the note
+  pays. `None` for change.
+- `wallet::summary::ReceivedNote`: the trait that finds this address for a note.
 
 ### Changed
+- `note_summaries` of `LightClient` and of the wallet also needs `ReceivedNote` for its note type.
+  `SaplingNote`, `OrchardNote` and `IronwoodNote` have it.
 - Each account of a new wallet with a seed has its first unified address and its first transparent
   address. Before, only the first account had them.
 - `LightWallet::create_new_account` is replaced by `LightWallet::add_account` and by `create_account`

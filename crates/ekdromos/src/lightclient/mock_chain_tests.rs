@@ -24,6 +24,7 @@ use crate::testutils::mock_indexer::{MockNet, faucet_funding_transaction};
 use crate::testutils::send::error::{ProposeSendError, SendError, TransmissionError};
 use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 use crate::wallet::keys::unified::{DEFAULT_ADDRESS_REVISION, ReceiverSelection};
+use crate::wallet::summary::data::NoteSummaries;
 
 /// An address belonging to no wallet on the mock net, so sends to it
 /// are external.
@@ -183,6 +184,78 @@ async fn tex_send_steps_are_summarized_in_chain_sequence() {
         summarized_steps(newest_first),
         steps.iter().rev().copied().collect::<Vec<_>>()
     );
+}
+
+/// A note summary has the unified address that the note pays, and change has none.
+#[tokio::test]
+async fn note_summaries_have_the_address_that_each_note_pays() {
+    use crate::wallet::keys::unified::WalletUnifiedAddressId;
+    use pepper_sync::wallet::SaplingNote;
+
+    let mut net = MockNet::launch().await;
+    let mut wallet = net
+        .client(crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        .await;
+    let first = get_base_address(&wallet, PoolType::Shielded(ShieldedPool::Orchard)).await;
+    let sapling = get_base_address(&wallet, PoolType::Shielded(ShieldedPool::Sapling)).await;
+    // The test wallet starts with the address at index 0 and one Sapling-only address.
+    let mut ids = wallet.unified_addresses().await.into_keys().map(|id| {
+        let WalletUnifiedAddressId::Shielded(id) = id else {
+            panic!("the test wallet has no post-quantum address")
+        };
+        id
+    });
+    let (first_id, sapling_id) = (ids.next().unwrap(), ids.next().unwrap());
+    assert_eq!(first_id.address_index, 0);
+    let (second_id, second) = wallet
+        .generate_unified_address(
+            ReceiverSelection::orchard_only(),
+            DEFAULT_ADDRESS_REVISION,
+            zip32::AccountId::ZERO,
+        )
+        .await
+        .unwrap();
+    let second = second.encode(&net.chain_type());
+
+    net.chain.write().await.mine_empty_blocks(1);
+    fund(
+        &net,
+        vec![
+            (&first, 100_000, None),
+            (&second, 30_000, None),
+            (&sapling, 50_000, None),
+        ],
+        1,
+    )
+    .await;
+    wallet.sync_and_await().await.unwrap();
+
+    let address_id = |value: u64, notes: &NoteSummaries| {
+        let note = notes.iter().find(|note| note.value == value).unwrap();
+        note.address_id
+    };
+    let ironwood = wallet.note_summaries::<IronwoodNote>(true).await;
+    assert_eq!(address_id(100_000, &ironwood), Some(first_id));
+    assert_eq!(address_id(30_000, &ironwood), Some(second_id));
+    let sapling_notes = wallet.note_summaries::<SaplingNote>(true).await;
+    assert_eq!(address_id(50_000, &sapling_notes), Some(sapling_id));
+
+    from_inputs::quick_send(
+        &mut wallet,
+        vec![(&external_address(PoolType::ORCHARD), 10_000, None)],
+    )
+    .await
+    .unwrap();
+    net.chain.write().await.mine_mempool();
+    wallet.sync_and_await().await.unwrap();
+    let change = wallet
+        .note_summaries::<IronwoodNote>(false)
+        .await
+        .iter()
+        .filter(|note| note.scope == crate::wallet::summary::data::Scope::Internal)
+        .map(|note| note.address_id)
+        .collect::<Vec<_>>();
+    assert_eq!(change, vec![None]);
 }
 
 /// Tests that max_send_value() to a shielded address

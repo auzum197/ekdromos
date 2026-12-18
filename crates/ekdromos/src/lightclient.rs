@@ -47,6 +47,7 @@ use crate::{
         },
         light_wallet::WalletSummary,
         light_wallet::{AccountCreationError, UnknownWallet, WalletRemovalError},
+        summary::ReceivedNote,
         summary::data::{
             CoinSummary, NoteSummaries, PqCoinSummary, ReceivedTotals, TransactionSummaries,
             TransactionSummary, WalletEvents,
@@ -830,7 +831,7 @@ impl LightClient {
     /// The shielded notes of one pool, of all wallets.
     pub async fn note_summaries<N>(&self, include_spent_notes: bool) -> NoteSummaries
     where
-        N: NoteInterface<KeyId = KeyId>,
+        N: NoteInterface<KeyId = KeyId> + ReceivedNote,
     {
         let db = self.db().read().await;
         db.note_summaries::<N>(include_spent_notes)

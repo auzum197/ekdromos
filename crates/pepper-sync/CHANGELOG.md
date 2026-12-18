@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Fixed
+- The crate builds with the `darkside_test` feature again.
 - Ironwood nullifiers are removed from the wallet when all blocks up to their height are scanned, as for the
   other pools. Before, the wallet file kept each Ironwood nullifier of the chain, and they counted toward the
   limit of the nullifier map.
@@ -48,6 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and again if there are new blocks. All wallets that are behind share one download, and the progress
   is stored.
   `events::SyncEvent::WalletScanned` reports it.
+- BREAKING: `error::SyncError::WalletNeeds` variant and `error::SyncNeed`. A wallet that has no
+  viewing key and watches a transparent address needs transparent address discovery and a source
+  that can receive the address. A wallet that has no viewing key and watches post-quantum receivers needs a source with
+  post-quantum block data. A sync fails at its start if a wallet that is not paused has no such
+  data. Before, it was complete and found nothing for the wallet. `SyncNeed::unmet` makes the same
+  check for an import.
 - Sync reads the known bundles of a v7 transaction with unknown bundles and stores its original
   bytes. Before, such a transaction stopped the sync, also if it was in the mempool and did not
   belong to the wallet. The ID of the transaction comes from its block and is not checked, because

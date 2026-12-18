@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `WalletFile::VERSION` is 44. `WalletFile` has the `wallets`, each a `WalletRecord` with its
   `AccountRecord`s, and a `ChainState` with the scanned data that they share. A rescan makes the
   `ChainState` again. `WalletFileRef` has borrowed views of the same records. An account without keys
-  can have `watched_transparent` addresses.
+  can have `watched_transparent` addresses, which keep their sequence. A file has one wallet or more,
+  and the wallet with the first ID can be absent.
 - Version 42 of the layout appends the post-quantum ledger, and version 43 adds the revision of each
   unified address. Layouts 41 to 43 are still read, and
   `WalletFile::read_version` gives the layout of the file.

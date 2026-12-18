@@ -16,7 +16,8 @@ use zcash_protocol::{
     value::Zatoshis,
 };
 
-use pepper_sync::keys::transparent::TransparentScope;
+use pepper_sync::keys::{WalletAccountId, transparent::TransparentScope};
+use pepper_sync::wallet::KeyIdInterface as _;
 
 use super::error::{ProposeSendError, ProposeShieldError};
 use super::proposal::{ProportionalFeeProposal, ProportionalFeeShieldProposal, StoredProposal};
@@ -30,8 +31,9 @@ impl WalletDb {
     pub(crate) fn create_send_proposal(
         &mut self,
         request: TransactionRequest,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        let account_id = account_id.into();
         let memo = self.change_memo_from_transaction_request(&request);
         let input_selector = GreedyInputSelector::new();
         let change_strategy = zcash_client_backend::fees::zip317::SingleOutputChangeStrategy::new(
@@ -54,7 +56,7 @@ impl WalletDb {
         >(
             self,
             &chain_type,
-            account_id.into(),
+            account_id,
             &input_selector,
             &change_strategy,
             request,
@@ -77,8 +79,9 @@ impl WalletDb {
     /// can be consumed without costing more in zip317 fees than is being transferred.
     pub(crate) fn create_shield_proposal(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<ProportionalFeeShieldProposal, ProposeShieldError> {
+        let account_id = account_id.into();
         let input_selector = GreedyInputSelector::new();
         let change_strategy = zcash_client_backend::fees::zip317::SingleOutputChangeStrategy::new(
             zcash_primitives::transaction::fees::zip317::FeeRule::standard(),
@@ -91,8 +94,9 @@ impl WalletDb {
         // TODO: store t addrs as concrete types instead of encoded
         let transparent_addresses = self
             .transparent_addresses()
-            .values()
-            .map(|address| {
+            .iter()
+            .filter(|(address_id, _)| address_id.account_id() == account_id)
+            .map(|(_, address)| {
                 Ok(zcash_address::ZcashAddress::try_from_encoded(address)?
                     .convert_if_network::<zcash_transparent::address::TransparentAddress>(
                         chain_type.network_type(),
@@ -117,7 +121,7 @@ impl WalletDb {
             &change_strategy,
             Zatoshis::const_from_u64(10_000),
             &transparent_addresses,
-            account_id.into(),
+            account_id,
             // TODO: replace wallet min_confirmations field with confirmation policy to unify for all proposals
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false),
             zcash_client_backend::data_api::CoinbaseFilter::AllTransparentOutputs,
@@ -201,8 +205,9 @@ impl LightClient {
     pub async fn propose_send(
         &mut self,
         request: TransactionRequest,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        let account_id = account_id.into();
         let _ignore_error = self.pause_sync();
         let mut wallet = self.db().write().await;
         let proposal = wallet.create_send_proposal(request, account_id)?;
@@ -219,8 +224,9 @@ impl LightClient {
         &mut self,
         address: ZcashAddress,
         memo: Option<zcash_protocol::memo::MemoBytes>,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        let account_id = account_id.into();
         let max_send_value = self.max_send_value(address.clone(), account_id).await?;
         if max_send_value == Zatoshis::ZERO {
             return Err(ProposeSendError::ZeroValueSendAll);
@@ -242,8 +248,9 @@ impl LightClient {
     /// Creates and stores a proposal for shielding all transparent funds..
     pub async fn propose_shield(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<ProportionalFeeShieldProposal, ProposeShieldError> {
+        let account_id = account_id.into();
         let mut wallet = self.db().write().await;
         let proposal = wallet.create_shield_proposal(account_id)?;
         wallet.store_proposal(StoredProposal::Shield {
@@ -268,8 +275,9 @@ impl LightClient {
     pub async fn max_send_value(
         &self,
         address: ZcashAddress,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, ProposeSendError> {
+        let account_id = account_id.into();
         let mut wallet = self.db().write().await;
         let confirmed_balance = wallet.shielded_spendable_balance(account_id, false)?;
         let mut spendable_balance = confirmed_balance;

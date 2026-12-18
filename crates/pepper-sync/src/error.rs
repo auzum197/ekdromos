@@ -10,6 +10,7 @@ use zcash_primitives::{
 use zcash_protocol::PoolType;
 use zcash_protocol::consensus::BlockHeight;
 
+use crate::keys::WalletId;
 use crate::wallet::OutputId;
 
 /// Top level error enumerating any error that may occur during sync
@@ -62,9 +63,64 @@ where
     /// Transparent address derivation error.
     #[error("transparent address derivation error. {0}")]
     TransparentAddressDerivationError(bip32::Error),
+    /// A wallet has no viewing key and watches addresses, and the settings or the sources give no
+    /// data for them.
+    #[error("wallet {wallet_id} cannot be synced. it needs {need}")]
+    WalletNeeds {
+        /// The wallet. Pause or remove it to sync the others.
+        wallet_id: WalletId,
+        /// What is missing.
+        need: SyncNeed,
+    },
     /// Wallet error.
     #[error("wallet error. {0}")]
     WalletError(E),
+}
+
+/// What the sync of a wallet without a viewing key needs. A block scan finds nothing for it, so
+/// the data of its watched addresses can only come from this. A wallet with a viewing key has no
+/// such need, also if it watches post-quantum receivers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SyncNeed {
+    /// Transparent address discovery is off in the sync settings.
+    #[error("transparent address discovery, which is off in the sync settings")]
+    AddressDiscovery,
+    /// No source supports address requests and can receive a transparent address.
+    #[error("a source that can receive a transparent address")]
+    AddressRequests,
+    /// No source has the post-quantum data of the blocks.
+    #[error("a source with post-quantum block data")]
+    PqBlocks,
+}
+
+impl SyncNeed {
+    /// What `sources` and `config` do not give to a wallet that watches transparent addresses
+    /// (`watches_transparent`) or post-quantum receivers (`watches_pq`), and has no viewing key.
+    #[must_use]
+    pub fn unmet(
+        sources: &chain_router::SourceSet,
+        config: &crate::config::SyncConfig,
+        watches_transparent: bool,
+        watches_pq: bool,
+    ) -> Option<Self> {
+        let scopes = &config.transparent_address_discovery.scopes;
+        let discovery = scopes.external || scopes.internal || scopes.refund;
+        let mut infos = sources.sources().iter();
+        let address_requests = |info: &chain_router::SourceInfo| {
+            let allowed = &info.allowed_identifiers;
+            info.capabilities.address_queries
+                && allowed.allows(chain_router::WalletIdentifier::TransparentAddress)
+        };
+        if watches_transparent && !discovery {
+            Some(Self::AddressDiscovery)
+        } else if watches_transparent && !infos.clone().any(address_requests) {
+            Some(Self::AddressRequests)
+        } else if watches_pq && !infos.any(|info| info.capabilities.pq_blocks) {
+            Some(Self::PqBlocks)
+        } else {
+            None
+        }
+    }
 }
 
 impl<E: std::fmt::Debug + std::fmt::Display> SyncError<E> {
@@ -88,6 +144,7 @@ impl<E: std::fmt::Debug + std::fmt::Display> SyncError<E> {
             | SyncError::ShardTreeError(_)
             | SyncError::TruncationError(..)
             | SyncError::TransparentAddressDerivationError(_)
+            | SyncError::WalletNeeds { .. }
             | SyncError::WalletError(_) => false,
         }
     }
@@ -160,6 +217,7 @@ impl<E: std::fmt::Debug + std::fmt::Display> SyncError<E> {
             | SyncError::ShardTreeError(_)
             | SyncError::TruncationError(..)
             | SyncError::TransparentAddressDerivationError(_)
+            | SyncError::WalletNeeds { .. }
             | SyncError::WalletError(_) => SyncRecoveryObservables::Abort,
         }
     }
@@ -373,6 +431,71 @@ pub enum SyncModeError {
     /// Sync is not paused.
     #[error("sync is not paused")]
     SyncNotPaused,
+}
+
+#[cfg(test)]
+mod sync_need_tests {
+    use chain_router::{
+        AllowedIdentifiers, BoxFuture, ChainSource, Integrity, Request, Response, SourceError,
+        SourceInfo, SourceSet, TransportInfo,
+    };
+
+    use super::SyncNeed;
+    use crate::config::{SyncConfig, TransparentAddressDiscovery};
+
+    struct Silent(SourceInfo);
+
+    impl ChainSource for Silent {
+        fn info(&self) -> &SourceInfo {
+            &self.0
+        }
+
+        fn execute(&self, _request: Request) -> BoxFuture<'_, Result<Response, SourceError>> {
+            Box::pin(async { Err(SourceError::NoSource) })
+        }
+    }
+
+    fn sources(change: impl FnOnce(&mut SourceInfo)) -> SourceSet {
+        let mut info = SourceInfo::new("silent", Integrity::Assumed, TransportInfo::direct());
+        info.allowed_identifiers = AllowedIdentifiers::all();
+        change(&mut info);
+        SourceSet::single(Silent(info))
+    }
+
+    #[test]
+    fn need_is_unmet_only_for_what_a_wallet_watches() {
+        let all = sources(|_| ());
+        let no_addresses = sources(|info| info.allowed_identifiers.transparent_address = false);
+        let no_address_requests = sources(|info| {
+            info.capabilities.address_queries = false;
+        });
+        let no_pq = sources(|info| {
+            info.capabilities.pq_blocks = false;
+        });
+        let on = SyncConfig::default();
+        let off = SyncConfig {
+            transparent_address_discovery: TransparentAddressDiscovery::disabled(),
+            ..SyncConfig::default()
+        };
+
+        for (sources, config) in [(&all, &on), (&no_addresses, &off), (&no_pq, &off)] {
+            assert_eq!(SyncNeed::unmet(sources, config, false, false), None);
+        }
+        assert_eq!(SyncNeed::unmet(&all, &on, true, true), None);
+        let discovery = Some(SyncNeed::AddressDiscovery);
+        assert_eq!(SyncNeed::unmet(&all, &off, true, false), discovery);
+        assert_eq!(SyncNeed::unmet(&all, &off, false, true), None);
+        let requests = Some(SyncNeed::AddressRequests);
+        assert_eq!(SyncNeed::unmet(&no_addresses, &on, true, false), requests);
+        assert_eq!(
+            SyncNeed::unmet(&no_address_requests, &on, true, false),
+            requests
+        );
+        assert_eq!(SyncNeed::unmet(&no_addresses, &on, false, true), None);
+        let pq_blocks = Some(SyncNeed::PqBlocks);
+        assert_eq!(SyncNeed::unmet(&no_pq, &on, false, true), pq_blocks);
+        assert_eq!(SyncNeed::unmet(&no_pq, &on, true, false), None);
+    }
 }
 
 #[cfg(test)]

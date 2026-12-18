@@ -142,6 +142,7 @@ impl WalletDb {
                 wallet_id: *wallet_id,
                 birthday: light_wallet.birthday,
                 receivers: light_wallet.pq_receiver_entries(*wallet_id).collect(),
+                without_keys: light_wallet.unified_key_store.is_empty(),
             })
             .filter(|watched| !watched.receivers.is_empty())
             .collect()
@@ -198,7 +199,7 @@ impl WalletDb {
         })
     }
 
-    fn is_nu8_active(&self) -> bool {
+    pub(crate) fn is_nu8_active(&self) -> bool {
         self.chain_type
             .is_nu_active(NetworkUpgrade::Nu8, self.next_height())
     }

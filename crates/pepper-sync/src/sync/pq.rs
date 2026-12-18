@@ -19,7 +19,7 @@ use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade};
 
 use crate::{
     client::{self, FetchRequest},
-    error::{ServerError, SyncError},
+    error::{ServerError, SyncError, SyncNeed},
     keys::WalletId,
     pq::{PqKeyId, PqLedger, PqSpend, WatchedReceivers},
     sync::{MAX_REORG_ALLOWANCE, ScanPriority},
@@ -34,7 +34,8 @@ const BATCH_SIZE: u32 = 1_000;
 
 /// Brings the ledger of the wallet to `chain_tip`. The wallet is not locked during a request.
 ///
-/// A source without post-quantum data leaves the ledger at its height and does not stop the sync.
+/// A source without post-quantum data leaves the ledger at its height. It stops the sync only if a
+/// wallet has no viewing key, see [`SyncNeed::PqBlocks`].
 pub(super) async fn update_ledger<P, W>(
     consensus_parameters: &P,
     wallet: &RwLock<W>,
@@ -85,6 +86,12 @@ where
             Err(ServerError::RequestFailed(
                 e @ (SourceError::Unsupported(_) | SourceError::NoSource),
             )) => {
+                if let Some(receivers) = watched.iter().find(|receivers| receivers.without_keys) {
+                    return Err(SyncError::WalletNeeds {
+                        wallet_id: receivers.wallet_id,
+                        need: SyncNeed::PqBlocks,
+                    });
+                }
                 tracing::warn!("Post-quantum transparent coins are not scanned. {e}");
                 return Ok(());
             }

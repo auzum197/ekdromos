@@ -27,7 +27,7 @@ use crate::{
     client::{self, FetchRequest},
     config::SyncConfig,
     engine::{SyncStateOps as _, WalletTransactionOps as _},
-    error::{ScanError, ServerError, SyncError},
+    error::{ScanError, ServerError, SyncError, SyncNeed},
     events::{SyncEmitter, SyncEvent},
     keys::{WalletAccountId, WalletId},
     scan::{
@@ -216,6 +216,15 @@ where
             let wallet_id = scan_state.wallet_id;
             let wallet_ids = BTreeSet::from([wallet_id]);
             let next_block = scan_state.next_block.unwrap_or(scan_state.birthday);
+            // The wallet can be imported after the check at the start of the sync. Without
+            // discovery no address is asked, and the wallet must not be recorded as scanned.
+            let scopes = &self.config.transparent_address_discovery.scopes;
+            if !scopes.external && !scopes.internal && !scopes.refund {
+                return Err(SyncError::WalletNeeds {
+                    wallet_id,
+                    need: SyncNeed::AddressDiscovery,
+                });
+            }
 
             let scan_targets = transparent::find_scan_targets(
                 self.consensus_parameters,

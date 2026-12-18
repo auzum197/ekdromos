@@ -106,6 +106,19 @@ pub enum WalletImportError {
     /// No wallet ID is free.
     #[error("the client has the maximum number of wallets")]
     TooManyWallets,
+    /// A key derives its own addresses.
+    #[error("the wallet has keys. only a wallet without keys can watch an address")]
+    HasKeys,
+    /// No index is free for the address.
+    #[error("the wallet watches the maximum number of addresses")]
+    TooManyAddresses,
+    /// The client has no such wallet.
+    #[error(transparent)]
+    UnknownWallet(#[from] super::light_wallet::UnknownWallet),
+    /// The settings or the sources of the client give no data for the wallet, so no sync can find
+    /// its transactions.
+    #[error("no sync can find the transactions of the wallet. it needs {0}")]
+    Needs(pepper_sync::error::SyncNeed),
     /// The receivers of the wallet were not derived for the comparison.
     #[error(transparent)]
     PqReceiver(#[from] ekdromos_common::pq::PqReceiverError),

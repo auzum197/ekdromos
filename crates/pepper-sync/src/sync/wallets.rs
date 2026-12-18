@@ -8,10 +8,14 @@ use std::collections::{BTreeSet, HashMap};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::BlockHeight;
 
+#[cfg(not(feature = "darkside_test"))]
+use crate::{config::SyncConfig, error::SyncNeed};
 use crate::{
     keys::{WalletAccountId, WalletId},
     wallet::traits::SyncWallet,
 };
+#[cfg(not(feature = "darkside_test"))]
+use chain_router::SourceSet;
 
 /// Selects the active wallets at the start of a session.
 pub(super) fn select_active<W: SyncWallet>(wallet: &mut W) -> Result<(), W::Error> {
@@ -90,4 +94,26 @@ pub(super) fn behind<W: SyncWallet>(
     let mut scan_states = wallet.get_wallet_scan_states()?;
     scan_states.retain(|scan_state| scan_state.next_block.is_some() && !scan_state.is_paused);
     Ok(scan_states)
+}
+
+/// The first wallet that is not paused, has no viewing key and watches a transparent address that
+/// `sources` and `config` give no data for. The post-quantum scan has its own check, because it
+/// knows whether NU8 is active.
+#[cfg(not(feature = "darkside_test"))]
+pub(super) fn unmet_need<W: SyncWallet>(
+    wallet: &W,
+    sources: &SourceSet,
+    config: &SyncConfig,
+) -> Result<Option<(WalletId, SyncNeed)>, W::Error> {
+    let ufvks = wallet.get_unified_full_viewing_keys()?;
+    let has_keys = |wallet_id| ufvks.keys().any(|account| account.wallet_id == wallet_id);
+    // a wallet without keys has a scan state only for its transparent addresses
+    let scan_states = wallet.get_wallet_scan_states()?;
+    let mut watching = scan_states
+        .iter()
+        .filter(|state| !state.is_paused && !has_keys(state.wallet_id));
+    Ok(watching.find_map(|state| {
+        let need = SyncNeed::unmet(sources, config, true, false)?;
+        Some((state.wallet_id, need))
+    }))
 }

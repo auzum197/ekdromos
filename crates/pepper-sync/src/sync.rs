@@ -222,6 +222,13 @@ where
     if *sync_mode.borrow() != SyncMode::NotRunning {
         return Err(SyncModeError::SyncAlreadyRunning.into());
     }
+    #[cfg(not(feature = "darkside_test"))]
+    {
+        let unmet = wallets::unmet_need(&*wallet.read().await, &sources, &config);
+        if let Some((wallet_id, need)) = unmet.map_err(SyncError::WalletError)? {
+            return Err(SyncError::WalletNeeds { wallet_id, need });
+        }
+    }
     if let Some(identifier) = needed_identifiers(&config)
         .into_iter()
         .find(|identifier| !sources.allows(*identifier))
@@ -236,6 +243,7 @@ where
 
     tracing::info!("Starting sync...");
 
+    #[cfg_attr(feature = "darkside_test", allow(unused_mut))]
     let mut total = sync_active_wallets(
         sources.clone(),
         consensus_parameters,
@@ -1790,9 +1798,9 @@ where
         return Ok(());
     }
     let shard_trees = wallet.get_shard_trees().map_err(SyncError::WalletError)?;
-    if !witness::is_ahead(&shard_trees.sapling, highest_scanned_height)
-        && !witness::is_ahead(&shard_trees.orchard, highest_scanned_height)
-        && !witness::is_ahead(&shard_trees.ironwood, highest_scanned_height)
+    if !crate::witness::is_ahead(&shard_trees.sapling, highest_scanned_height)
+        && !crate::witness::is_ahead(&shard_trees.orchard, highest_scanned_height)
+        && !crate::witness::is_ahead(&shard_trees.ironwood, highest_scanned_height)
     {
         return Ok(());
     }

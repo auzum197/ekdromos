@@ -76,6 +76,7 @@ zeroize = { workspace = true }
 zcash_proofs = { workspace = true, features = ["download-params", "local-prover"] }
 
 [dev-dependencies]
+ekdromos-persistence = { workspace = true, features = ["test-features"] }
 # Self dev-dependency: turns on `testutils` for the integration tests.
 ekdromos = { path = ".", features = ["testutils"] }
 itertools = { workspace = true }

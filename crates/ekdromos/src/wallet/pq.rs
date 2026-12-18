@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use ekdromos_common::pq::{
     ChangedReceiver, EXTERNAL_WINDOW, PqCoin, PqKeyId, PqLedger, PqReceiver, PqReceiverError,
-    PqReceivers, PqViewingKeyError, WatchedReceivers, append_receivers, decode_viewing_key,
-    encode_viewing_key, external_receivers,
+    PqViewingKeyError, WatchedReceivers, append_receivers, decode_viewing_key, encode_viewing_key,
+    external_receivers,
 };
 use pepper_sync::{
     keys::{KeyringAccountId, KeyringId, decode_unified_address},
@@ -129,18 +129,6 @@ impl LightWallet {
             .get(&account_id.keyring_id)
             .and_then(|keyring| keyring.pq_receivers.get(&account_id.account_id))
             .map_or(&[], Vec::as_slice)
-    }
-
-    /// The watched receivers of each account.
-    pub(super) fn pq_receiver_lists(&self) -> PqReceivers {
-        self.keyrings
-            .iter()
-            .flat_map(|(keyring_id, keyring)| {
-                keyring.pq_receivers.iter().map(|(account_id, receivers)| {
-                    (keyring_id.account(*account_id), receivers.clone())
-                })
-            })
-            .collect()
     }
 
     /// Each watched receiver with its key.

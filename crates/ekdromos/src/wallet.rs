@@ -1,6 +1,6 @@
 //! Core module, containing `crate::wallet::LightWallet` with methods for all wallet functionality.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use tokio::sync::watch;
 
@@ -9,23 +9,18 @@ use bip0039::Mnemonic;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{BlockHeight, Parameters};
 
-use ekdromos_common::{pq::PqLedger, price::PriceList};
+use ekdromos_common::price::PriceList;
 use pepper_sync::{
     keys::{KeyringId, transparent::TransparentAddressId},
-    wallet::{NullifierMap, ShardTrees, SyncState, WalletTransaction},
+    wallet::{ShardTrees, SyncState, WalletTransaction},
 };
 
 use crate::config::{ChainType, WalletConfig};
 use chain::ChainState;
 use error::{PriceError, WalletError};
 use keyring::Keyring;
-use keys::unified::{
-    DEFAULT_ADDRESS_REVISION, UnifiedAddressId, UnifiedAddressSpec, UnifiedKeyStore,
-    WalletUnifiedAddress, WalletUnifiedAddressId,
-};
+use keys::unified::{UnifiedKeyStore, WalletUnifiedAddress, WalletUnifiedAddressId};
 use locks::OutputLocks;
-use pepper_sync::keys::transparent::TransparentScope;
-use zcash_transparent::keys::NonHardenedChildIndex;
 
 pub mod error;
 pub mod utils;
@@ -50,36 +45,6 @@ pub use pepper_sync::config::{
     PerformanceLevel, SyncConfig, TransparentAddressDiscovery, TransparentAddressDiscoveryScopes,
     UnrecognizedBundlePolicy,
 };
-
-/// The address set every wallet starts with: the default unified address of account 0
-/// and its first external transparent address. Address derivation later drops the
-/// transparent entry when the keys cannot view transparent funds.
-fn first_addresses(
-    unified_key: &UnifiedKeyStore,
-) -> (
-    BTreeMap<UnifiedAddressId, UnifiedAddressSpec>,
-    BTreeSet<TransparentAddressId>,
-) {
-    let mut unified_addresses = BTreeMap::new();
-    if let Some(receivers) = unified_key.default_receivers() {
-        unified_addresses.insert(
-            UnifiedAddressId {
-                account_id: zip32::AccountId::ZERO.into(),
-                address_index: 0,
-            },
-            UnifiedAddressSpec {
-                receivers,
-                revision: DEFAULT_ADDRESS_REVISION,
-            },
-        );
-    }
-    let transparent_addresses = BTreeSet::from([TransparentAddressId::new(
-        zip32::AccountId::ZERO.into(),
-        TransparentScope::External,
-        NonHardenedChildIndex::ZERO,
-    )]);
-    (unified_addresses, transparent_addresses)
-}
 
 /// Provides necessary information to recover the wallet without the wallet file.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -174,35 +139,41 @@ impl LightWallet {
             ));
         }
 
-        let (unified_addresses, transparent_addresses) = first_addresses(
-            unified_key_store
-                .get(&zip32::AccountId::ZERO)
-                .expect("account 0 must exist"),
-        );
-
-        let wallet = Self::from_file(disk::WalletFile {
-            read_version: Self::serialized_version(),
-            chain_type,
+        let first = Keyring::new(
             mnemonic,
-            birthday: BlockHeight::from_u32(birthday.into()),
+            BlockHeight::from_u32(birthday.into()),
             unified_key_store,
-            unified_addresses,
-            transparent_addresses,
-            wallet_blocks: BTreeMap::new(),
-            wallet_transactions: HashMap::new(),
-            nullifier_map: NullifierMap::new(),
-            outpoint_map: BTreeMap::new(),
-            shard_trees: ShardTrees::new(),
-            sync_state: SyncState::new(),
+        );
+        let mut wallet = Self::from_parts(
+            chain_type,
+            BTreeMap::from([(KeyringId::FIRST, first)]),
+            ChainState::new(),
             wallet_settings,
-            price_list: PriceList::new(),
-            pq_ledger: PqLedger::default(),
-            pq_receivers: BTreeMap::new(),
-            imported_keyrings: BTreeMap::new(),
-            pending_keyrings: BTreeMap::new(),
-        })?;
+            PriceList::new(),
+        );
+        wallet.add_first_addresses(KeyringId::FIRST.first_account())?;
 
         Ok(wallet)
+    }
+
+    fn from_parts(
+        chain_type: ChainType,
+        keyrings: BTreeMap<KeyringId, Keyring>,
+        chain: ChainState,
+        wallet_settings: WalletSettings,
+        price_list: PriceList,
+    ) -> Self {
+        Self {
+            chain_type,
+            keyrings,
+            chain,
+            wallet_settings,
+            price_list,
+            #[cfg(any(test, feature = "testutils"))]
+            send_proposal: None,
+            output_locks: OutputLocks::default(),
+            changes: watch::Sender::new(0),
+        }
     }
 
     /// The birthday of the keyring that the wallet was created with.
@@ -351,7 +322,7 @@ impl LightWallet {
     /// Adds scan targets to the new sync state to prioritise scanning relevant parts of the chain on rescan.
     /// Addresses are not cleared.
     pub fn clear_all(&mut self) {
-        self.chain.clear();
+        self.chain = chain::cleared(&self.chain);
         self.price_list = PriceList::new();
         self.mark_dirty();
     }

@@ -377,7 +377,7 @@ impl LightWallet {
                                     transaction.status().get_height() >= spend_horizon
                                         && !self
                                             .chain
-                                            .pending_keyrings
+                                            .next_blocks
                                             .contains_key(&coin.key_id().account_id().keyring_id)
                                 }
                         })

@@ -2251,10 +2251,7 @@ mod nu8 {
 
     mod pq_scan {
         use crate::wallet::{
-            keys::{
-                KeyringId, WalletAddressRef,
-                unified::{ReceiverSelection, UnifiedAddressSpec, WalletUnifiedAddressId},
-            },
+            keys::{KeyringId, WalletAddressRef, unified::WalletUnifiedAddressId},
             pq::PqKeyError,
         };
         use std::num::NonZeroU32;
@@ -3059,44 +3056,14 @@ mod nu8 {
             client.sync_and_await().await.unwrap();
 
             let chain_type = net.chain_type();
-            let mut file = vec![];
-            {
+            let file = {
                 let wallet = client.wallet().read().await;
-                wallet.write(&mut file, &chain_type).unwrap();
-                // Layout 41 ends before the post-quantum data and the imported keyrings.
-                let mut later = vec![];
-                wallet.pq_ledger().write(&mut later, ()).unwrap();
-                let receivers = wallet.pq_receivers(ACCOUNT).to_vec();
-                let receivers = [(ACCOUNT.into(), receivers)].into();
-                ekdromos_common::pq::write_receivers(&mut later, &receivers).unwrap();
-                // no imported keyrings and no pending keyrings
-                later.extend([0; 2]);
-                file.truncate(file.len() - later.len());
-                file[..8].copy_from_slice(&41u64.to_le_bytes());
-
-                // Layout 41 has no revision after the receivers of an address.
-                for (id, address) in wallet.unified_addresses() {
-                    let WalletUnifiedAddressId::Shielded(id) = id else {
-                        continue;
-                    };
-                    let mut entry = vec![];
-                    id.write(&mut entry).unwrap();
-                    UnifiedAddressSpec {
-                        receivers: ReceiverSelection {
-                            orchard: address.address().has_orchard(),
-                            sapling: address.address().has_sapling(),
-                        },
-                        revision: address.revision(),
-                    }
-                    .write(&mut entry)
-                    .unwrap();
-                    let start = file
-                        .windows(entry.len())
-                        .position(|window| window == entry)
-                        .unwrap();
-                    file.remove(start + entry.len() - 1);
-                }
-            }
+                let mut current = vec![];
+                wallet.write(&mut current, &chain_type).unwrap();
+                let current =
+                    ekdromos_persistence::WalletFile::read(&current[..], chain_type).unwrap();
+                ekdromos_persistence::write_flat(&current, 41)
+            };
             let restored = crate::wallet::LightWallet::read(&file[..], chain_type).unwrap();
             assert!(restored.pq_receivers(ACCOUNT).is_empty());
             *client.wallet().write().await = restored;

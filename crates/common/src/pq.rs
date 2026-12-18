@@ -20,10 +20,7 @@ use crate::{chain::ChainType, keys::KeyringId};
 
 mod ledger;
 
-pub use ledger::{
-    PqCoin, PqKeyId, PqLedger, PqReceivers, PqScannedBlock, PqSpend, read_receivers,
-    write_receivers,
-};
+pub use ledger::{PqCoin, PqKeyId, PqLedger, PqReceivers, PqScannedBlock, PqSpend};
 
 /// The key indices that a wallet with the seed derives and watches.
 ///

@@ -9,7 +9,6 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 use ekdromos_common::chain::ChainType;
 use ekdromos_common::config::{PerformanceLevel, SyncConfig};
 use ekdromos_common::keys::{ReceiverSelection, UnifiedKeyStore};
-use ekdromos_common::pq::PqLedger;
 use ekdromos_common::price::PriceList;
 use ekdromos_common::serialization::ReadableWriteable;
 use ekdromos_common::status::ConfirmationStatus;
@@ -129,12 +128,6 @@ fn struct_versions_are_pinned() {
         <PriceList as ReadableWriteable>::VERSION,
         0,
         "PriceList::VERSION"
-    );
-
-    assert_eq!(
-        <PqLedger as ReadableWriteable>::VERSION,
-        1,
-        "PqLedger::VERSION"
     );
 
     assert_eq!(WalletFile::VERSION, 44, "WalletFile::VERSION");

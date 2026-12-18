@@ -112,7 +112,7 @@ pub enum Overlay {
     },
     RescanConfirm,
     AddressQr,
-    /// The field for a post-quantum transparent viewing key.
+    /// The field for a list of post-quantum transparent receivers.
     PqKeyImport {
         input: String,
         error: Option<String>,

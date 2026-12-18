@@ -35,7 +35,7 @@ pub fn draw(frame: &mut Frame, area: Rect, t: &Theme) {
         section("Receive and addresses"),
         key(
             "n",
-            "make a new address, or import a post-quantum transparent viewing key",
+            "make a new address, or import post-quantum transparent receivers",
         ),
         key(
             "v",

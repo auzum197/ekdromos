@@ -535,7 +535,7 @@ fn main_key(state: &mut State, key: Key) -> Vec<Command> {
                     state.overlay = Overlay::PqKeyImport {
                         input,
                         error: Some(
-                            "not a post-quantum transparent viewing key: expected a prefix of uvi1, uvitest1, or uviregtest1"
+                            "not a list of post-quantum transparent receivers: expected a prefix of uvi1, uvitest1, or uviregtest1"
                                 .into(),
                         ),
                     };
@@ -543,7 +543,7 @@ fn main_key(state: &mut State, key: Key) -> Vec<Command> {
                 }
                 Key::Enter => {
                     state.overlay = Overlay::None;
-                    return vec![Command::ImportPqViewingKey(input)];
+                    return vec![Command::ImportPqReceivers(input)];
                 }
                 Key::Backspace => {
                     input.pop();
@@ -716,7 +716,7 @@ fn agree_to_show(state: &mut State, address: Option<AddressRow>) {
 fn new_address(state: &mut State, kind: ReceiveKind) -> Vec<Command> {
     match kind {
         ReceiveKind::Transparent => return vec![Command::NewTransparentAddress],
-        // The viewing key of the wallet cannot derive a post-quantum transparent address.
+        // Only the seed derives a post-quantum transparent address.
         ReceiveKind::PqTransparent => {
             state.overlay = Overlay::PqKeyImport {
                 input: String::new(),
@@ -933,7 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn post_quantum_view_imports_a_viewing_key() {
+    fn post_quantum_view_imports_a_receiver_list() {
         let mut s = main_state();
         keys(&mut s, &[Key::Char('r'), Key::Char('v'), Key::Char('v')]);
         assert_eq!(s.receive_kind, ReceiveKind::PqTransparent);
@@ -950,7 +950,7 @@ mod tests {
         reduce(&mut s, Action::Paste("uvi1 ab\nc".into()));
         // a letter of the key, not the command to quit
         let cmds = keys(&mut s, &[Key::Char('q'), Key::Enter]);
-        assert_eq!(cmds, vec![Command::ImportPqViewingKey("uvi1abcq".into())]);
+        assert_eq!(cmds, vec![Command::ImportPqReceivers("uvi1abcq".into())]);
         assert_eq!(s.overlay, Overlay::None);
         keys(&mut s, &[Key::Char('v')]);
         assert_eq!(s.receive_kind, ReceiveKind::Unified);

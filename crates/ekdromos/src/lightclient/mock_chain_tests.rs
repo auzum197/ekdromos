@@ -2666,9 +2666,9 @@ mod nu8 {
             ));
 
             seed_client.sync_and_await().await.unwrap();
-            let viewing_key = seed_client.export_pq_viewing_key(ACCOUNT).await.unwrap();
+            let receiver_list = seed_client.export_pq_receivers(ACCOUNT).await.unwrap();
             client
-                .import_pq_viewing_key(ACCOUNT, &viewing_key)
+                .import_pq_receivers(ACCOUNT, &receiver_list)
                 .await
                 .unwrap();
             client.sync_and_await().await.unwrap();
@@ -2950,7 +2950,7 @@ mod nu8 {
             let net = net_at_activation().await;
             let mut seed = seed_client(&net).await;
             seed.sync_and_await().await.unwrap();
-            let viewing_key = seed.export_pq_viewing_key(ACCOUNT).await.unwrap();
+            let receiver_list = seed.export_pq_receivers(ACCOUNT).await.unwrap();
             let ufvk = seed.wallet(WalletId::FIRST).viewing_key(ACCOUNT).await;
 
             let transport = chain_router::TransportInfo::direct();
@@ -2974,7 +2974,7 @@ mod nu8 {
                 Err(WalletImportError::Needs(SyncNeed::PqBlocks))
             ));
             // a wallet with a viewing key has other data, so it has no such need
-            let imported = client.import_pq_viewing_key(ACCOUNT, &viewing_key).await;
+            let imported = client.import_pq_receivers(ACCOUNT, &receiver_list).await;
             assert!(imported.is_ok());
             // a wallet that is in the store has the same rule
             let wallet = crate::wallet::LightWallet::from_pq_address(
@@ -3414,20 +3414,20 @@ mod nu8 {
             let net = net_at_activation().await;
             let mut seed_client = seed_client(&net).await;
             let mut client = view_client(&net, &seed_client).await;
-            let exported = seed_client.export_pq_viewing_key(ACCOUNT).await;
+            let exported = seed_client.export_pq_receivers(ACCOUNT).await;
             assert!(matches!(exported, Err(PqKeyError::NoReceivers)));
 
             seed_client.sync_and_await().await.unwrap();
-            let viewing_key = seed_client.export_pq_viewing_key(ACCOUNT).await.unwrap();
+            let receiver_list = seed_client.export_pq_receivers(ACCOUNT).await.unwrap();
             let refused = seed_client
-                .import_pq_viewing_key(ACCOUNT, &viewing_key)
+                .import_pq_receivers(ACCOUNT, &receiver_list)
                 .await;
             assert!(matches!(refused, Err(PqKeyError::DerivedFromSeed)));
             let other = zip32::AccountId::try_from(1).unwrap();
-            let refused = client.import_pq_viewing_key(other, &viewing_key).await;
+            let refused = client.import_pq_receivers(other, &receiver_list).await;
             assert!(matches!(refused, Err(PqKeyError::NoAccountKeys)));
-            let refused = client.import_pq_viewing_key(ACCOUNT, "uivk").await;
-            assert!(matches!(refused, Err(PqKeyError::ViewingKey(_))));
+            let refused = client.import_pq_receivers(ACCOUNT, "uivk").await;
+            assert!(matches!(refused, Err(PqKeyError::ReceiverList(_))));
         }
     }
 

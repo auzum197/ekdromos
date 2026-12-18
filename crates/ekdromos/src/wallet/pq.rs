@@ -2,7 +2,7 @@
 
 use ekdromos_common::pq::{
     ChangedReceiver, EXTERNAL_WINDOW, PqCoin, PqKeyId, PqLedger, PqReceiver, PqReceiverError,
-    PqViewingKeyError, WatchedReceivers, append_receivers, decode_viewing_key, encode_viewing_key,
+    PqReceiverListError, WatchedReceivers, append_receivers, decode_receivers, encode_receivers,
     external_receivers,
 };
 use pepper_sync::{
@@ -48,7 +48,7 @@ pub struct PqReceiveAddress {
     pub is_used: bool,
 }
 
-/// A post-quantum transparent address or viewing key is not available.
+/// A post-quantum transparent address or receiver list is not available.
 #[derive(Debug, thiserror::Error)]
 pub enum PqKeyError {
     /// The wallet derives its receivers from its seed.
@@ -66,15 +66,15 @@ pub enum PqKeyError {
     /// No receiver was derived.
     #[error(transparent)]
     Receiver(#[from] PqReceiverError),
-    /// The viewing key changes a receiver that the wallet watches.
+    /// The list changes a receiver that the wallet watches.
     #[error(transparent)]
     ChangedReceiver(#[from] ChangedReceiver),
-    /// Another account of the wallet watches a receiver of the viewing key.
-    #[error("account {0} of the wallet already watches a receiver of the viewing key")]
+    /// Another account of the wallet watches a receiver of the list.
+    #[error("account {0} of the wallet already watches a receiver of the list")]
     AlreadyWatched(WalletAccountId),
     /// The encoding is wrong.
     #[error(transparent)]
-    ViewingKey(#[from] PqViewingKeyError),
+    ReceiverList(#[from] PqReceiverListError),
 }
 
 impl WalletDb {
@@ -86,7 +86,7 @@ impl WalletDb {
 
     /// The balance of `account_id`, or `None` if the wallet watches no receivers of the account.
     ///
-    /// A wallet without a seed watches receivers only after [`Self::import_pq_viewing_key`].
+    /// A wallet without a seed watches receivers only after [`Self::import_pq_receivers`].
     pub fn pq_balance(
         &self,
         account_id: impl Into<WalletAccountId>,
@@ -161,7 +161,7 @@ impl WalletDb {
     /// must do this. A payment to the address also counts as shown, see
     /// [`PqReceiveAddress::is_used`].
     ///
-    /// Fails before NU8, and in a wallet without a seed before [`Self::import_pq_viewing_key`].
+    /// Fails before NU8, and in a wallet without a seed before [`Self::import_pq_receivers`].
     /// A payment is found only if the server has post-quantum transparent data. [`PqBalance::scanned_height`]
     /// stays below the chain tip if it has none.
     pub fn pq_receive_address(
@@ -228,9 +228,9 @@ impl WalletDb {
         })
     }
 
-    /// Encodes the watched receivers of `account_id` as a unified incoming viewing key, for
-    /// [`Self::import_pq_viewing_key`] in a wallet without the seed.
-    pub fn export_pq_viewing_key(
+    /// Encodes the watched receivers of `account_id` as a receiver list, for
+    /// [`Self::import_pq_receivers`] in a wallet without the seed.
+    pub fn export_pq_receivers(
         &self,
         account_id: impl Into<WalletAccountId>,
     ) -> Result<String, PqKeyError> {
@@ -238,29 +238,32 @@ impl WalletDb {
         if receivers.is_empty() {
             return Err(PqKeyError::NoReceivers);
         }
-        Ok(encode_viewing_key(self.chain_type, receivers)?)
+        Ok(encode_receivers(self.chain_type, receivers)?)
     }
 
-    /// Watches the post-quantum transparent receivers in `viewing_key`, a Revision 2 unified incoming viewing
-    /// key, for `account_id`. A unified full viewing key cannot derive them. Other items of the
-    /// key are not used.
+    /// Watches the post-quantum transparent receivers in `receiver_list` for `account_id`.
     ///
-    /// A later key can only add receivers. It fails with [`PqKeyError::ChangedReceiver`] if it
+    /// The list is not a key. Only the seed derives these receivers, and a unified full viewing key
+    /// cannot. The list has the receivers themselves, in a Revision 2 unified incoming viewing key
+    /// as its container. Other items of the container are not used. So the wallet cannot check
+    /// that the receivers belong to the account, and it watches any valid list.
+    ///
+    /// A later list can only add receivers. It fails with [`PqKeyError::ChangedReceiver`] if it
     /// changes one that the wallet watches. The next sync scans for new receivers from the NU8
     /// activation or the birthday.
     ///
-    /// The key must belong to the same owner as the account. To watch an unrelated address, use
+    /// Give only a list from the wallet that has the seed of the account. To watch an unrelated address, use
     /// [`Self::import_pq_address`].
-    pub fn import_pq_viewing_key(
+    pub fn import_pq_receivers(
         &mut self,
         account_id: impl Into<WalletAccountId>,
-        viewing_key: &str,
+        receiver_list: &str,
     ) -> Result<(), PqKeyError> {
         let account_id = account_id.into();
         if !self.has_account(account_id) {
             return Err(PqKeyError::NoAccountKeys);
         }
-        let receivers = decode_viewing_key(self.chain_type, viewing_key)?;
+        let receivers = decode_receivers(self.chain_type, receiver_list)?;
         if let Some((key_id, _)) = self.pq_receiver_entries().find(|(key_id, receiver)| {
             key_id.account_id != account_id && receivers.contains(receiver)
         }) {

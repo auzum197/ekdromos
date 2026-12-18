@@ -246,10 +246,10 @@ impl Backend {
                     }
                 }
             }
-            Command::ImportPqViewingKey(viewing_key) => {
+            Command::ImportPqReceivers(receiver_list) => {
                 if let Some(lc) = self.lc.as_mut() {
                     match lc
-                        .import_pq_viewing_key(zip32::AccountId::ZERO, &viewing_key)
+                        .import_pq_receivers(zip32::AccountId::ZERO, &receiver_list)
                         .await
                     {
                         Ok(()) => {

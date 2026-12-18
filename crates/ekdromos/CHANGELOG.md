@@ -80,8 +80,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   this version does not know. The balance does not include funds in them, so tell the user.
 - Sync finds post-quantum transparent payments and their spends from the NU8 activation. A wallet
   with a seed derives its receivers. A wallet without one watches the receivers of
-  `import_pq_viewing_key`, which `export_pq_viewing_key` makes in a wallet with the seed.
-  A later key can add receivers, and `PqKeyError::ChangedReceiver` rejects one that changes them.
+  `import_pq_receivers`, which `export_pq_receivers` makes in a wallet with the seed.
+  A later list can add receivers, and `PqKeyError::ChangedReceiver` rejects one that changes them. These two
+  functions had the names `import_pq_viewing_key` and `export_pq_viewing_key`. The list is not a key, so the
+  wallet cannot check that its receivers belong to the account.
   `LightWallet::pq_balance` and `LightClient::pq_balance` give the balance and the height to which
   it was scanned. `LightWallet::pq_coin_summaries` lists the coins. They are not in
   `AccountBalance` or `coin_summaries`. The server must report `pqCompactSupport`.

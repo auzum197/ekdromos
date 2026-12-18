@@ -23,7 +23,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
             ReceiveKind::Unified => "No unified address yet. Press n to make one.",
             ReceiveKind::Transparent => "No transparent address yet. Press n to make one.",
             ReceiveKind::PqTransparent => {
-                "No post-quantum transparent address. It needs NU8 and a post-quantum transparent viewing key. Press n to import the key."
+                "No post-quantum transparent address. It needs NU8 and the receiver list of the wallet with the seed. Press n to import the list."
             }
         };
         note(frame, area, msg, t);
@@ -67,7 +67,7 @@ pub fn draw_if_agreed(
     );
 }
 
-/// The field for a post-quantum transparent viewing key.
+/// The field for a list of post-quantum transparent receivers.
 pub fn draw_pq_import(
     frame: &mut Frame,
     area: Rect,
@@ -76,10 +76,10 @@ pub fn draw_pq_import(
     message: Option<&str>,
 ) {
     let mut lines = vec![
-        Line::styled("Import a post-quantum transparent viewing key", t.title),
+        Line::styled("Import post-quantum transparent receivers", t.title),
         Line::from(""),
         Line::styled(
-            "The viewing key of this wallet cannot derive post-quantum transparent addresses. Export their key from the wallet that has the seed.",
+            "The viewing key of this wallet cannot derive post-quantum transparent addresses. Export their receiver list from the wallet that has the seed.",
             t.text,
         ),
         Line::styled(

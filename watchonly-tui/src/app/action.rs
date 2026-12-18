@@ -122,8 +122,8 @@ pub enum Command {
     Refresh,
     NewUnifiedAddress,
     NewTransparentAddress,
-    /// Watch the receivers in this post-quantum transparent viewing key.
-    ImportPqViewingKey(String),
+    /// Watch the receivers in this list of post-quantum transparent receivers.
+    ImportPqReceivers(String),
     PauseSync,
     ResumeSync,
     Rescan,

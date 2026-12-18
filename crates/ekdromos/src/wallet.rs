@@ -29,7 +29,7 @@ pub mod utils;
 pub mod balance;
 mod chain;
 pub mod disk;
-mod keyring;
+pub mod keyring;
 pub mod keys;
 mod locks;
 pub mod output;

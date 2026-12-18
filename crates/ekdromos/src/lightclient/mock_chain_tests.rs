@@ -2779,6 +2779,64 @@ mod nu8 {
         }
 
         #[tokio::test]
+        async fn paused_address_finds_its_payments_after_a_resume() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let address = encoded(other_receiver());
+            let imported = client.import_pq_address(&address, ACTIVATION.into()).await;
+            let imported = imported.unwrap();
+            mine(&net, vec![]).await;
+            client.sync_and_await().await.unwrap();
+
+            client.set_keyring_paused(imported, true).await.unwrap();
+            let (_, payment) =
+                pq_transaction(&[], &[(other_receiver(), VALUE), (derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            client.sync_and_await().await.unwrap();
+            let tip = net.chain_height().await;
+            assert_eq!(balance(&client).await, (VALUE, Some(tip)));
+            let paused = keyring_balance(&client, imported).await;
+            assert_eq!(paused, (0, Some(tip - 1)));
+
+            client.set_keyring_paused(imported, false).await.unwrap();
+            client.sync_and_await().await.unwrap();
+            let resumed = keyring_balance(&client, imported).await;
+            assert_eq!(resumed, (VALUE, Some(tip)));
+        }
+
+        #[tokio::test]
+        async fn removed_address_leaves_only_the_payments_of_others() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let address = encoded(other_receiver());
+            let imported = client.import_pq_address(&address, ACTIVATION.into()).await;
+            let imported = imported.unwrap();
+            let (shared, payment) =
+                pq_transaction(&[], &[(other_receiver(), VALUE), (derived(0), VALUE)]);
+            let (alone, other_payment) = pq_transaction(&[], &[(other_receiver(), 3)]);
+            mine(&net, vec![payment, other_payment]).await;
+            client.sync_and_await().await.unwrap();
+            assert_eq!(keyring_balance(&client, imported).await.0, VALUE + 3);
+
+            let list = client.keyring_transaction_summaries(imported, false).await;
+            let values: Vec<_> = list.unwrap().iter().map(|summary| summary.value).collect();
+            assert_eq!(values.len(), 2);
+            assert!(values.contains(&VALUE) && values.contains(&3));
+
+            client.remove_keyring(imported).await.unwrap();
+            for _ in 0..2 {
+                let wallet = client.wallet().read().await;
+                let txids: Vec<_> = wallet.wallet_transactions().keys().copied().collect();
+                assert_eq!(txids, [shared], "{alone} has no other payment");
+                assert_eq!(wallet.pq_balance(imported.first_account()), Ok(None));
+                assert_eq!(wallet.pq_coin_summaries(true).len(), 1);
+                drop(wallet);
+                assert_eq!(balance(&client).await.0, VALUE);
+                client.sync_and_await().await.unwrap();
+            }
+        }
+
+        #[tokio::test]
         async fn imported_address_is_stored() {
             let net = net_at_activation().await;
             let mut client = seed_client(&net).await;
@@ -2800,8 +2858,8 @@ mod nu8 {
             );
             assert_eq!(reloaded.unified_addresses(), wallet.unified_addresses());
             assert_eq!(
-                reloaded.keyring_birthdays().collect::<Vec<_>>(),
-                wallet.keyring_birthdays().collect::<Vec<_>>()
+                reloaded.keyrings().collect::<Vec<_>>(),
+                wallet.keyrings().collect::<Vec<_>>()
             );
         }
 

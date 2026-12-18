@@ -29,12 +29,27 @@ use crate::{Ironwood, Orchard, Sapling, SyncDomain, client, set_transactions_fai
 
 use super::ScanTarget;
 
+/// How far the shielded and legacy transparent outputs of a keyring are scanned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyringScanState {
+    /// The keyring.
+    pub keyring_id: KeyringId,
+    /// The first block that can have an output of the keyring.
+    pub birthday: BlockHeight,
+    /// Whether the user excluded the keyring from sync.
+    pub is_paused: bool,
+    /// The first block that is not scanned for the keyring. `None` if the scan ranges of the wallet
+    /// apply to it.
+    pub next_block: Option<BlockHeight>,
+}
+
 /// Trait for interfacing wallet with the sync engine.
 pub trait SyncWallet {
     /// Errors associated with interfacing the sync engine with wallet data
     type Error: std::fmt::Debug + std::fmt::Display + std::error::Error;
 
-    /// Returns the first block that can have a shielded or transparent output of the wallet.
+    /// Returns the first block that can have a shielded or transparent output of a keyring without
+    /// [`KeyringScanState::next_block`].
     fn get_birthday(&self) -> Result<BlockHeight, Self::Error>;
 
     /// Returns a reference to wallet sync state.
@@ -43,11 +58,15 @@ pub trait SyncWallet {
     /// Returns a mutable reference to wallet sync state.
     fn get_sync_state_mut(&mut self) -> Result<&mut SyncState, Self::Error>;
 
-    /// Returns the next block to scan for each keyring that was imported after the first sync. The
-    /// other keyrings have no entry.
-    fn get_pending_keyrings_mut(
+    /// Returns the scan state of each keyring with viewing keys.
+    fn get_keyring_scan_states(&self) -> Result<Vec<KeyringScanState>, Self::Error>;
+
+    /// Sets [`KeyringScanState::next_block`] of a keyring.
+    fn set_next_block(
         &mut self,
-    ) -> Result<&mut BTreeMap<KeyringId, BlockHeight>, Self::Error>;
+        keyring_id: KeyringId,
+        next_block: Option<BlockHeight>,
+    ) -> Result<(), Self::Error>;
 
     /// Returns a reference to the post-quantum transparent coins of the wallet.
     fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error>;
@@ -59,7 +78,7 @@ pub trait SyncWallet {
     /// whose seed the wallet holds.
     fn add_pq_receivers(&mut self) -> Result<(), Self::Error>;
 
-    /// Returns the post-quantum receivers of each keyring that has any.
+    /// Returns the post-quantum receivers of each keyring that has any and is not paused.
     fn get_watched_pq_receivers(&self) -> Result<Vec<WatchedReceivers>, Self::Error>;
 
     /// Returns all unified full viewing keys known to this wallet.
@@ -437,7 +456,15 @@ where
             Error = std::convert::Infallible,
         >,
 {
-    for tree in located_trees {
+    for mut tree in located_trees {
+        // a checkpoint that exists also has the marks to remove when it is pruned
+        tree.checkpoints.retain(|height, position| {
+            let stored = shard_tree.store().get_checkpoint(height);
+            stored
+                .expect("infallible")
+                .and_then(|stored| stored.position())
+                != Some(*position)
+        });
         shard_tree.insert_tree(tree.subtree, tree.checkpoints)?;
     }
     Ok(())
@@ -496,10 +523,17 @@ where
         Checkpoint::from_parts(tree_state, BTreeSet::new())
     };
 
-    shard_tree
-        .store_mut()
-        .add_checkpoint(checkpoint_height, checkpoint)
-        .expect("infallible");
+    let is_stored = shard_tree
+        .store()
+        .get_checkpoint(&checkpoint_height)
+        .expect("infallible")
+        .is_some_and(|stored| stored.tree_state() == checkpoint.tree_state());
+    if !is_stored {
+        shard_tree
+            .store_mut()
+            .add_checkpoint(checkpoint_height, checkpoint)
+            .expect("infallible");
+    }
 
     Ok(frontier_fetch)
 }

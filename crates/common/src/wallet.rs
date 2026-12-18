@@ -257,6 +257,64 @@ impl WalletTransaction {
         self.status
     }
 
+    /// The transaction with only the coins and notes of the accounts that `is_kept` selects.
+    #[must_use]
+    pub fn with_outputs_of(&self, is_kept: impl Fn(KeyringAccountId) -> bool) -> Self {
+        fn kept<O: Clone>(outputs: &[O], is_kept: impl Fn(&O) -> bool) -> Vec<O> {
+            outputs.iter().filter(|o| is_kept(o)).cloned().collect()
+        }
+        Self {
+            txid: self.txid,
+            status: self.status,
+            transaction: self.transaction.clone(),
+            unrecognized: self.unrecognized.clone(),
+            datetime: self.datetime,
+            transparent_coins: kept(&self.transparent_coins, |o| is_kept(o.key_id.account_id())),
+            sapling_notes: kept(&self.sapling_notes, |o| is_kept(o.key_id.account_id)),
+            orchard_notes: kept(&self.orchard_notes, |o| is_kept(o.key_id.account_id)),
+            ironwood_notes: kept(&self.ironwood_notes, |o| is_kept(o.key_id.account_id)),
+            outgoing_sapling_notes: kept(&self.outgoing_sapling_notes, |o| {
+                is_kept(o.key_id.account_id)
+            }),
+            outgoing_orchard_notes: kept(&self.outgoing_orchard_notes, |o| {
+                is_kept(o.key_id.account_id)
+            }),
+            outgoing_ironwood_notes: kept(&self.outgoing_ironwood_notes, |o| {
+                is_kept(o.key_id.account_id)
+            }),
+        }
+    }
+
+    /// Whether the transaction has a coin or a note, also an outgoing one, of an account that
+    /// `is_selected` selects.
+    #[must_use]
+    pub fn has_outputs_of(&self, is_selected: impl Fn(KeyringAccountId) -> bool) -> bool {
+        let coins = self.transparent_coins.iter().map(|o| o.key_id.account_id());
+        let sapling = self.sapling_notes.iter().map(|o| o.key_id.account_id);
+        let orchard = self.orchard_notes.iter().map(|o| o.key_id.account_id);
+        let ironwood = self.ironwood_notes.iter().map(|o| o.key_id.account_id);
+        let sent_sapling = self
+            .outgoing_sapling_notes
+            .iter()
+            .map(|o| o.key_id.account_id);
+        let sent_orchard = self
+            .outgoing_orchard_notes
+            .iter()
+            .map(|o| o.key_id.account_id);
+        let sent_ironwood = self
+            .outgoing_ironwood_notes
+            .iter()
+            .map(|o| o.key_id.account_id);
+        coins
+            .chain(sapling)
+            .chain(orchard)
+            .chain(ironwood)
+            .chain(sent_sapling)
+            .chain(sent_orchard)
+            .chain(sent_ironwood)
+            .any(is_selected)
+    }
+
     /// The parts that the build did not know when it scanned the transaction. The wallet can have
     /// funds in them that its notes and coins do not include.
     #[must_use]

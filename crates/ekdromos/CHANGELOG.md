@@ -10,14 +10,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Added
-- A wallet can have more than one keyring. Each has its own birthday, accounts, balances and scan
-  progress, and all share the blocks, transactions and note commitment trees.
-  - `import_ufvk` of `LightWallet` and `LightClient` adds a unified full viewing key. The next sync
-    first scans the blocks that the wallet has, only for the new key. `SyncEvent::KeyringScanned`
-    reports the progress. The notes of the key are not spendable until this scan is complete.
+- A wallet can have more than one keyring. Each has its own name, birthday, accounts, balances and
+  scan progress, and all share the blocks, transactions and note commitment trees.
+  - `import_ufvk` of `LightWallet` and `LightClient` adds a unified full viewing key. When the other
+    keyrings are at the chain tip, sync scans the blocks from its birthday. All keyrings that are
+    behind share one download. `SyncEvent::KeyringScanned` reports the progress. The notes of the key
+    are not spendable until this scan is complete.
   - `import_pq_address` of `LightWallet` and `LightClient` watches the post-quantum receiver of an
     address that is unrelated to the other keys.
-- `LightWallet::keyring_birthdays`, `LightWallet::accounts` and `LightWallet::account_keys`.
+  - `set_keyring_paused` of `LightWallet` and `LightClient` excludes a keyring from sync. Its data
+    stays as of one block. After a resume, the next sync scans the missed blocks. The client applies
+    a pause at once: it stops a running sync and starts it again without the keyring.
+  - `remove_keyring` of `LightWallet` and `LightClient` removes a keyring with its notes, coins,
+    addresses and the transactions that only it has. The first keyring cannot be removed.
+  - `keyring_transaction_summaries` and `keyring_wallet_events` of `LightWallet` and `LightClient`
+    give the transactions of one keyring, as a wallet with only its keys has them.
+- `LightClient::export_view_only`, `LightWallet::write_view_only` and
+  `wallet::disk::WalletEncoder::encode_view_only`: the wallet without its seed and spending keys. The
+  copy has all keyrings and all scanned data.
+  - `rename_keyring` of `LightWallet` and `LightClient` sets the name.
+  - `LightWallet::keyrings` lists the keyrings, with the last block that each balance includes.
+- `LightWallet::accounts` and `LightWallet::account_keys`.
 - `LightClient::encoded_wallet`: the wallet in the encoding of its store, for a backup.
 - `wallet::keys::unified::encode_unified_address`, `default_encoding`, `Revision` and
   `DEFAULT_ADDRESS_REVISION`,
@@ -81,8 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `remove_passphrase`. `LightWallet::new` has no encryption parameter, and
   `LightWallet::read_encrypted` also returns the encoder. For a wallet in a `LightClient`, use
   `is_encrypted`, `set_passphrase` and `remove_passphrase` of the client.
-- The wallet file layout is version 44. It appends the imported keyrings. Layouts 41 to 43 are still
-  read. Earlier releases cannot read layout 44.
+- The wallet file layout is version 44. It has a list of keyrings with their accounts, and then the
+  data that they share. Layouts 41 to 43 are still read. Earlier releases cannot read layout 44.
 - `LightWallet::unified_addresses` and `LightClient::unified_addresses` include the post-quantum
   `tu` addresses from NU8. The key is a `wallet::keys::unified::WalletUnifiedAddressId`, formerly a
   `UnifiedAddressId`, and `LightWallet` returns the map by value. The value is a

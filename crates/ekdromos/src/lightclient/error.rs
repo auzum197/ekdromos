@@ -19,6 +19,18 @@ pub enum LightClientError {
     SyncModeError(#[from] SyncModeError),
 }
 
+/// Why a change to the keyrings of a client failed.
+#[derive(Debug, thiserror::Error)]
+pub enum KeyringChangeError<E> {
+    /// The wallet refused the change.
+    #[error(transparent)]
+    Keyring(E),
+    /// The sync that ran before the change did not stop or did not start again. If it did not
+    /// start again, the change was made.
+    #[error(transparent)]
+    Sync(#[from] LightClientError),
+}
+
 /// Why the wallet could not be saved to its store.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("Wallet save failed. {0}")]

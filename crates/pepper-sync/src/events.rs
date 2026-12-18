@@ -133,14 +133,16 @@ pub enum SyncEvent {
         /// Blocks scanned in previous sessions.
         already_scanned_blocks: u32,
     },
-    /// A batch of old blocks was scanned for a keyring that was imported after the first sync. These
-    /// events come before [`Self::SessionStarted`], and its totals do not include the blocks.
+    /// A batch of blocks was scanned for a keyring that is behind the others, because it was imported
+    /// or paused. The totals of [`Self::SessionStarted`] do not include these blocks. If there are new
+    /// blocks, the normal scan runs again with another [`Self::SessionStarted`], and this scan then
+    /// continues.
     KeyringScanned {
-        /// The imported keyring.
+        /// The keyring.
         keyring_id: KeyringId,
         /// The last block that was scanned for it.
         scanned_height: BlockHeight,
-        /// The last block to scan before the normal scan starts.
+        /// The last block to scan.
         end_height: BlockHeight,
     },
     /// A complete snapshot of the scheduler's current chain ranges. This is advisory and is

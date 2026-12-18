@@ -3,16 +3,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bip0039::Mnemonic;
-use ekdromos_common::pq::{PqKeyId, PqReceiver};
+use ekdromos_common::{
+    pq::{PqKeyId, PqLedger, PqReceiver},
+    price::PriceList,
+};
 use ekdromos_persistence::{AccountRecord, AccountRecordRef, KeyringRecord, KeyringRecordRef};
+use incrementalmerkletree::Position;
 use pepper_sync::{
     keys::{
-        KeyringAccountId, KeyringId,
+        KeyId, KeyringAccountId, KeyringId,
         transparent::{TransparentAddressId, TransparentScope, encode_address},
     },
-    wallet::KeyIdInterface as _,
+    wallet::{KeyIdInterface as _, NoteInterface, OutputInterface},
 };
 use zcash_keys::keys::UnifiedFullViewingKey;
+use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
 use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::AccountId;
@@ -21,12 +26,46 @@ use crate::config::ChainType;
 
 use super::{
     LightWallet,
-    error::{KeyError, KeyringImportError},
+    chain::ChainState,
+    error::{KeyError, KeyringImportError, SummaryError},
     keys::unified::{
         DEFAULT_ADDRESS_REVISION, ReceiverSelection, UnifiedAddressId, UnifiedAddressSpec,
         UnifiedKeyStore, WalletUnifiedAddress,
     },
+    summary::data::{TransactionSummaries, WalletEvents},
 };
+
+/// What a user needs to know about a keyring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyringSummary<'a> {
+    /// The ID, which the accounts of the keyring have.
+    pub keyring_id: KeyringId,
+    /// The name that the user gave. It can be empty.
+    pub name: &'a str,
+    /// The first block that can have a transaction of the keyring.
+    pub birthday: BlockHeight,
+    /// Whether the user excluded the keyring from sync.
+    pub is_paused: bool,
+    /// The last block that the balance of the keyring includes. `None` before its first scan. The
+    /// post-quantum balance has its own height, see [`super::pq::PqBalance::scanned_height`].
+    pub scanned_height: Option<BlockHeight>,
+}
+
+/// A keyring was not removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum KeyringRemovalError {
+    /// The wallet has no such keyring.
+    #[error(transparent)]
+    Unknown(#[from] UnknownKeyring),
+    /// The wallet always has its first keyring.
+    #[error("the first keyring of a wallet cannot be removed")]
+    FirstKeyring,
+}
+
+/// The wallet has no keyring with the ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the wallet has no keyring {0}")]
+pub struct UnknownKeyring(pub KeyringId);
 
 /// Keys that enter a wallet together, with their addresses.
 ///
@@ -66,6 +105,31 @@ impl Keyring {
             transparent_addresses: BTreeMap::new(),
             pq_receivers: BTreeMap::new(),
         }
+    }
+
+    /// A copy without the seed and the spending keys.
+    pub(super) fn to_view_only(&self) -> Result<Self, KeyError> {
+        let unified_key_store = self
+            .unified_key_store
+            .iter()
+            .map(|(account, keys)| {
+                let keys = match keys {
+                    UnifiedKeyStore::Empty => UnifiedKeyStore::Empty,
+                    keys => UnifiedKeyStore::View(Box::new(keys.try_into()?)),
+                };
+                Ok((*account, keys))
+            })
+            .collect::<Result<_, KeyError>>()?;
+        Ok(Self {
+            name: self.name.clone(),
+            mnemonic: None,
+            birthday: self.birthday,
+            is_paused: self.is_paused,
+            unified_key_store,
+            unified_addresses: self.unified_addresses.clone(),
+            transparent_addresses: self.transparent_addresses.clone(),
+            pq_receivers: self.pq_receivers.clone(),
+        })
     }
 
     /// Derives the addresses of `record`.
@@ -212,9 +276,10 @@ impl LightWallet {
     /// Adds the keys of `ufvk` in a new keyring, which shares the blocks, transactions and note
     /// commitment trees of the wallet. The key can be unrelated to the other keys.
     ///
-    /// The keyring has one account, [`KeyringId::first_account`]. The next sync first scans the
-    /// blocks from `birthday` that the wallet already has, only for this keyring. Until then, its
-    /// notes are not spendable, because their spends can be unknown.
+    /// The keyring has one account, [`KeyringId::first_account`]. The next sync scans the
+    /// blocks from `birthday` that the wallet already has when the other keyrings are at the chain
+    /// tip. Until then, the notes of this keyring are not spendable, because their spends can be
+    /// unknown.
     pub fn import_ufvk(
         &mut self,
         ufvk: String,
@@ -281,11 +346,218 @@ impl LightWallet {
         &self.keyrings[&KeyringId::FIRST]
     }
 
-    /// The first block that can have a transaction of each keyring.
-    pub fn keyring_birthdays(&self) -> impl Iterator<Item = (KeyringId, BlockHeight)> {
+    /// The keyrings in the sequence of their IDs.
+    pub fn keyrings(&self) -> impl Iterator<Item = KeyringSummary<'_>> {
         self.keyrings
             .iter()
-            .map(|(keyring_id, keyring)| (*keyring_id, keyring.birthday))
+            .map(|(keyring_id, keyring)| KeyringSummary {
+                keyring_id: *keyring_id,
+                name: &keyring.name,
+                birthday: keyring.birthday,
+                is_paused: keyring.is_paused,
+                scanned_height: self.scanned_height(*keyring_id, keyring),
+            })
+    }
+
+    fn scanned_height(&self, keyring_id: KeyringId, keyring: &Keyring) -> Option<BlockHeight> {
+        let scanned_height = if keyring.unified_key_store.is_empty() {
+            let scanned = self.chain.pq_ledger.scanned(keyring_id)?;
+            scanned.height
+        } else if let Some(next_block) = self.chain.next_blocks.get(&keyring_id) {
+            *next_block - 1
+        } else {
+            self.chain.sync_state.fully_scanned_height()?
+        };
+        Some(scanned_height).filter(|height| *height >= keyring.birthday)
+    }
+
+    /// Sets the name that the user sees. The wallet does not use it.
+    pub fn rename_keyring(
+        &mut self,
+        keyring_id: KeyringId,
+        name: String,
+    ) -> Result<(), UnknownKeyring> {
+        self.keyring_mut(keyring_id)?.name = name;
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// Excludes a keyring from sync, or includes it again.
+    ///
+    /// The data of a paused keyring stays as of [`KeyringSummary::scanned_height`], and sources get no
+    /// request for its transparent addresses. After a resume, the next sync scans the missed blocks
+    /// when the other keyrings are at the chain tip.
+    pub fn set_keyring_paused(
+        &mut self,
+        keyring_id: KeyringId,
+        is_paused: bool,
+    ) -> Result<(), UnknownKeyring> {
+        self.keyring_mut(keyring_id)?.is_paused = is_paused;
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// Removes a keyring with its notes, coins and addresses. The transactions that only this keyring
+    /// has are removed too. The first keyring cannot be removed.
+    ///
+    /// Sync must not run, because it can add data of the keyring again. Use
+    /// [`crate::lightclient::LightClient::remove_keyring`], which stops it.
+    pub fn remove_keyring(&mut self, keyring_id: KeyringId) -> Result<(), KeyringRemovalError> {
+        if keyring_id == KeyringId::FIRST {
+            return Err(KeyringRemovalError::FirstKeyring);
+        }
+        if self.keyrings.remove(&keyring_id).is_none() {
+            return Err(UnknownKeyring(keyring_id).into());
+        }
+        let is_removed = |account_id: KeyringAccountId| account_id.keyring_id == keyring_id;
+
+        // A witness is kept for each marked note, so the marks of the removed notes must go.
+        let position = |note: &dyn PositionedNote| note.position_of(keyring_id);
+        let transactions = self.chain.wallet_transactions.values();
+        let sapling: Vec<_> = transactions
+            .clone()
+            .flat_map(|transaction| transaction.sapling_notes())
+            .filter_map(|note| position(note))
+            .collect();
+        let orchard: Vec<_> = transactions
+            .clone()
+            .flat_map(|transaction| transaction.orchard_notes())
+            .filter_map(|note| position(note))
+            .collect();
+        let ironwood: Vec<_> = transactions
+            .flat_map(|transaction| transaction.ironwood_notes())
+            .filter_map(|note| position(note))
+            .collect();
+        let trees = &mut self.chain.shard_trees;
+        for note_position in sapling {
+            let _is_marked = trees.sapling.remove_mark(note_position, None);
+        }
+        for note_position in orchard {
+            let _is_marked = trees.orchard.remove_mark(note_position, None);
+        }
+        for note_position in ironwood {
+            let _is_marked = trees.ironwood.remove_mark(note_position, None);
+        }
+
+        let mut affected = self.keyring_txids(keyring_id);
+        for transaction in self.chain.wallet_transactions.values_mut() {
+            if transaction.has_outputs_of(is_removed) {
+                affected.insert(transaction.txid());
+                *transaction = transaction.with_outputs_of(|account_id| !is_removed(account_id));
+            }
+        }
+        self.chain.pq_ledger.clear_keyring(keyring_id);
+        self.chain.next_blocks.remove(&keyring_id);
+
+        // a transaction can stay for another keyring, which has outputs of it or spends in it
+        let still_used: BTreeSet<_> = self
+            .keyrings
+            .keys()
+            .flat_map(|other| self.keyring_txids(*other))
+            .collect();
+        self.chain
+            .wallet_transactions
+            .retain(|txid, _| !affected.contains(txid) || still_used.contains(txid));
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// The transactions that have outputs of a keyring or that spend them.
+    fn keyring_txids(&self, keyring_id: KeyringId) -> BTreeSet<TxId> {
+        let is_of_keyring = |account_id: KeyringAccountId| account_id.keyring_id == keyring_id;
+        let mut txids = BTreeSet::new();
+        for transaction in self.chain.wallet_transactions.values() {
+            if transaction.has_outputs_of(is_of_keyring) {
+                txids.insert(transaction.txid());
+            }
+            let coins = transaction.transparent_coins().iter();
+            let spends = coins
+                .filter(|coin| is_of_keyring(coin.key_id().account_id()))
+                .map(|coin| coin.spending_transaction())
+                .chain(spends_of(transaction.sapling_notes(), keyring_id))
+                .chain(spends_of(transaction.orchard_notes(), keyring_id))
+                .chain(spends_of(transaction.ironwood_notes(), keyring_id));
+            txids.extend(spends.flatten());
+        }
+        for (output_id, coin) in self.chain.pq_ledger.coins() {
+            if is_of_keyring(coin.key_id.account_id) {
+                txids.insert(output_id.txid());
+                txids.extend(coin.spend.map(|spend| spend.txid));
+            }
+        }
+        txids
+    }
+
+    /// A wallet with only the data of one keyring, without spending keys. A transaction is the same in
+    /// it as in a wallet that has only the keys of the keyring.
+    pub(super) fn keyring_view(&self, keyring_id: KeyringId) -> Result<Self, SummaryError> {
+        let keyring = self
+            .keyrings
+            .get(&keyring_id)
+            .ok_or(UnknownKeyring(keyring_id))?;
+        let is_of_keyring = |account_id: KeyringAccountId| account_id.keyring_id == keyring_id;
+        let txids = self.keyring_txids(keyring_id);
+        let transactions = self.chain.wallet_transactions.values();
+        let pq_coins = self.chain.pq_ledger.coins().iter();
+        let pq_scanned = self.chain.pq_ledger.scanned(keyring_id);
+        let chain = ChainState {
+            wallet_transactions: transactions
+                .filter(|transaction| txids.contains(&transaction.txid()))
+                .map(|transaction| {
+                    let transaction = transaction.with_outputs_of(is_of_keyring);
+                    (transaction.txid(), transaction)
+                })
+                .collect(),
+            pq_ledger: PqLedger::from_parts(
+                pq_coins
+                    .filter(|(_, coin)| is_of_keyring(coin.key_id.account_id))
+                    .map(|(output_id, coin)| (*output_id, coin.clone()))
+                    .collect(),
+                pq_scanned
+                    .map(|scanned| (keyring_id, scanned))
+                    .into_iter()
+                    .collect(),
+            ),
+            sync_state: self.chain.sync_state.clone(),
+            ..ChainState::new()
+        };
+        Ok(Self::from_parts(
+            self.chain_type,
+            BTreeMap::from([(keyring_id, keyring.to_view_only()?)]),
+            chain,
+            self.wallet_settings.clone(),
+            PriceList::new(),
+        ))
+    }
+
+    /// The summaries of [`Self::transaction_summaries`] for one keyring. Each has only the notes and
+    /// coins of the keyring, so a payment from another keyring of the wallet is a received one.
+    ///
+    /// It copies the transactions of the keyring.
+    pub async fn keyring_transaction_summaries(
+        &self,
+        keyring_id: KeyringId,
+        reverse_sort: bool,
+    ) -> Result<TransactionSummaries, SummaryError> {
+        let view = self.keyring_view(keyring_id)?;
+        view.transaction_summaries(reverse_sort).await
+    }
+
+    /// The events of [`Self::wallet_events`] for one keyring, see
+    /// [`Self::keyring_transaction_summaries`].
+    pub async fn keyring_wallet_events(
+        &self,
+        keyring_id: KeyringId,
+        sort_highest_to_lowest: bool,
+    ) -> Result<WalletEvents, SummaryError> {
+        let view = self.keyring_view(keyring_id)?;
+        view.wallet_events(sort_highest_to_lowest).await
+    }
+
+    fn keyring_mut(&mut self, keyring_id: KeyringId) -> Result<&mut Keyring, UnknownKeyring> {
+        self.keyrings
+            .get_mut(&keyring_id)
+            .ok_or(UnknownKeyring(keyring_id))
     }
 
     /// Each account with its keys. A keyring with only post-quantum receivers has none.
@@ -358,6 +630,30 @@ impl LightWallet {
         if let Some(keyring) = self.keyrings.get_mut(&address_id.account_id().keyring_id) {
             keyring.transparent_addresses.insert(address_id, address);
         }
+    }
+}
+
+/// The transactions that spend the notes of `keyring_id` in `notes`.
+fn spends_of<N>(notes: &[N], keyring_id: KeyringId) -> impl Iterator<Item = Option<TxId>>
+where
+    N: NoteInterface<KeyId = KeyId>,
+{
+    notes
+        .iter()
+        .filter(move |note| note.key_id().account_id.keyring_id == keyring_id)
+        .map(OutputInterface::spending_transaction)
+}
+
+/// A note with its position in the note commitment tree.
+trait PositionedNote {
+    /// The position, if the note is of `keyring_id`.
+    fn position_of(&self, keyring_id: KeyringId) -> Option<Position>;
+}
+
+impl<N: NoteInterface<KeyId = KeyId>> PositionedNote for N {
+    fn position_of(&self, keyring_id: KeyringId) -> Option<Position> {
+        self.position()
+            .filter(|_| self.key_id().account_id.keyring_id == keyring_id)
     }
 }
 

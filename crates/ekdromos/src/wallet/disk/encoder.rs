@@ -9,6 +9,7 @@ use super::LightWallet;
 use crate::wallet::encryption::{
     Argon2Params, EncryptionConfig, EncryptionSession, WalletEncryptionError,
 };
+use crate::wallet::error::ViewOnlyExportError;
 
 /// Encodes a wallet when it has changes, and encrypts it if a passphrase is set.
 #[derive(Debug)]
@@ -94,10 +95,26 @@ impl WalletEncoder {
         // The plaintext has the seed and the spending keys, so its buffer is zeroized on drop.
         let mut plaintext = Zeroizing::new(vec![]);
         wallet.write(&mut *plaintext, &wallet.chain_type())?;
+        self.seal(&plaintext)
+            .map_err(|e| io::Error::other(e.to_string()))
+    }
+
+    /// Encodes `wallet` without its seed and spending keys, see [`LightWallet::write_view_only`].
+    /// Use an encoder with the passphrase for the copy, which can be another one than that of the
+    /// wallet.
+    pub fn encode_view_only(
+        &self,
+        wallet: &mut LightWallet,
+    ) -> Result<Vec<u8>, ViewOnlyExportError> {
+        // The viewing keys show all transactions, so this buffer is zeroized on drop too.
+        let mut plaintext = Zeroizing::new(vec![]);
+        wallet.write_view_only(&mut *plaintext)?;
+        Ok(self.seal(&plaintext)?)
+    }
+
+    fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>, WalletEncryptionError> {
         match &self.encryption {
-            Some(session) => session
-                .encrypt(&plaintext)
-                .map_err(|e| io::Error::other(e.to_string())),
+            Some(session) => session.encrypt(plaintext),
             None => Ok(plaintext.to_vec()),
         }
     }

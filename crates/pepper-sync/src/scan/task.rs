@@ -306,6 +306,7 @@ where
             if let Some(scan_task) = sync::state::create_scan_task(
                 &self.consensus_parameters,
                 wallet,
+                &self.ufvks,
                 nullifier_map_limit_exceeded,
             )? {
                 batcher.add_scan_task(scan_task);

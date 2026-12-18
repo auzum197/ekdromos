@@ -36,7 +36,7 @@ pub mod unified {
     pub enum WalletUnifiedAddressId {
         /// An address with shielded receivers, derived at a diversifier index.
         Shielded(UnifiedAddressId),
-        /// A `tu` address. Its only receiver is post-quantum, derived at a key index.
+        /// A `tu` address. Its only receiver is post-quantum transparent, derived at a key index.
         PqTransparent(PqKeyId),
     }
 
@@ -54,7 +54,7 @@ pub mod unified {
     }
 
     impl WalletUnifiedAddress {
-        /// `revision` must be able to encode `address`. Revision 0 cannot encode a post-quantum
+        /// `revision` must be able to encode `address`. Revision 0 cannot encode a post-quantum transparent
         /// receiver.
         pub(crate) fn new(address: UnifiedAddress, revision: Revision) -> Self {
             Self { address, revision }

@@ -21,8 +21,8 @@ A unified address is shown in the form it was generated in. New addresses have t
 those of an older wallet file have the `u1` form. Press `f` for the other form, for example if the
 sender cannot pay a `zu1` address.
 
-On Receive, `v` switches between the unified, transparent and post-quantum address. The viewing
-key of the wallet cannot derive a post-quantum address, so press `n` there to import the key that
+On Receive, `v` switches between the unified, transparent and post-quantum transparent address. The viewing
+key of the wallet cannot derive a post-quantum transparent address, so press `n` there to import the key that
 `export_pq_viewing_key` makes in the wallet with the seed. The address is available from NU8. Each
 account has one, and payments to it are publicly linked. So the app hides it until you agree to
 that, once in each session.

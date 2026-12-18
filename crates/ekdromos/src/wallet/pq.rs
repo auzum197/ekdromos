@@ -32,7 +32,7 @@ pub struct PqBalance {
     /// Sum of the unspent coins up to `scanned_height`.
     pub unspent: Zatoshis,
     /// The last block that the balance includes. `None` before the first scan. It stays below
-    /// the chain tip if the server has no post-quantum data.
+    /// the chain tip if the server has no post-quantum transparent data.
     pub scanned_height: Option<BlockHeight>,
 }
 
@@ -48,20 +48,20 @@ pub struct PqReceiveAddress {
     pub is_used: bool,
 }
 
-/// A post-quantum address or viewing key is not available.
+/// A post-quantum transparent address or viewing key is not available.
 #[derive(Debug, thiserror::Error)]
 pub enum PqKeyError {
     /// The wallet derives its receivers from its seed.
-    #[error("the wallet has a seed, from which it derives its post-quantum receivers")]
+    #[error("the wallet has a seed, from which it derives its post-quantum transparent receivers")]
     DerivedFromSeed,
     /// The wallet has no such account.
     #[error("no keys found for the given account")]
     NoAccountKeys,
     /// The wallet watches no receivers of the account.
-    #[error("the wallet has no post-quantum receivers of the given account")]
+    #[error("the wallet has no post-quantum transparent receivers of the given account")]
     NoReceivers,
     /// NU8 is not active at the next block.
-    #[error("post-quantum addresses are available from NU8, which is not active")]
+    #[error("post-quantum transparent addresses are available from NU8, which is not active")]
     Nu8NotActive,
     /// No receiver was derived.
     #[error(transparent)]
@@ -148,12 +148,12 @@ impl WalletDb {
             .collect()
     }
 
-    /// Whether the wallet has `account_id`, with keys or with only post-quantum receivers.
+    /// Whether the wallet has `account_id`, with keys or with only post-quantum transparent receivers.
     fn has_account(&self, account_id: WalletAccountId) -> bool {
         self.account_keys(account_id).is_some() || !self.pq_receivers(account_id).is_empty()
     }
 
-    /// The address for post-quantum payments to `account_id`. It is always the one at key index 0,
+    /// The address for post-quantum transparent payments to `account_id`. It is always the one at key index 0,
     /// because the initial restrictions of ZIP 333 permit no other.
     ///
     /// Payments to it are publicly linked. ZIP 333 permits an app to show it again only after the
@@ -162,7 +162,7 @@ impl WalletDb {
     /// [`PqReceiveAddress::is_used`].
     ///
     /// Fails before NU8, and in a wallet without a seed before [`Self::import_pq_viewing_key`].
-    /// A payment is found only if the server has post-quantum data. [`PqBalance::scanned_height`]
+    /// A payment is found only if the server has post-quantum transparent data. [`PqBalance::scanned_height`]
     /// stays below the chain tip if it has none.
     pub fn pq_receive_address(
         &mut self,
@@ -213,13 +213,13 @@ impl WalletDb {
             .map(|(key_id, receiver)| {
                 (
                     WalletUnifiedAddressId::PqTransparent(key_id),
-                    // Revision 0 has no post-quantum receiver.
+                    // Revision 0 has no post-quantum transparent receiver.
                     WalletUnifiedAddress::new(receiver.address(), Revision::R2),
                 )
             })
     }
 
-    /// The key that the post-quantum receiver of `address` belongs to, if the wallet watches it.
+    /// The key that the post-quantum transparent receiver of `address` belongs to, if the wallet watches it.
     pub(super) fn pq_key_id(&self, address: &UnifiedAddress) -> Option<PqKeyId> {
         let (scheme, commitment) = address.pq_transparent()?;
         self.pq_receiver_entries().find_map(|(key_id, receiver)| {
@@ -241,7 +241,7 @@ impl WalletDb {
         Ok(encode_viewing_key(self.chain_type, receivers)?)
     }
 
-    /// Watches the post-quantum receivers in `viewing_key`, a Revision 2 unified incoming viewing
+    /// Watches the post-quantum transparent receivers in `viewing_key`, a Revision 2 unified incoming viewing
     /// key, for `account_id`. A unified full viewing key cannot derive them. Other items of the
     /// key are not used.
     ///
@@ -344,7 +344,7 @@ impl WalletDb {
             .collect()
     }
 
-    /// The post-quantum outputs of `transaction` that do not pay the wallet.
+    /// The post-quantum transparent outputs of `transaction` that do not pay the wallet.
     pub(super) fn outgoing_pq_coins(
         &self,
         transaction: &WalletTransaction,
@@ -364,7 +364,7 @@ impl WalletDb {
             .iter()
             .enumerate()
             .filter_map(|(pq_index, output)| {
-                // Post-quantum outputs follow the legacy outputs in one index space.
+                // Post-quantum transparent outputs follow the legacy outputs in one index space.
                 let output_index = pq_output_index(transparent_output_count, pq_index)
                     .expect("output index should be valid u32");
                 (!is_own(output_index)).then(|| OutgoingPqCoinSummary {
@@ -403,7 +403,7 @@ impl WalletDb {
             .any(|coin| coin.spend.is_some_and(|spend| spend.txid == txid))
     }
 
-    /// Whether `transaction` has a post-quantum output that does not pay the wallet.
+    /// Whether `transaction` has a post-quantum transparent output that does not pay the wallet.
     pub(super) fn pays_other_pq_receivers(&self, transaction: &WalletTransaction) -> bool {
         let outputs = transaction
             .transaction()

@@ -84,13 +84,13 @@ pub struct WalletRecord {
 
 /// The keys of one account and the addresses that they derive.
 pub struct AccountRecord {
-    /// [`UnifiedKeyStore::Empty`] if the account has only post-quantum receivers.
+    /// [`UnifiedKeyStore::Empty`] if the account has only post-quantum transparent receivers.
     pub keys: UnifiedKeyStore,
     /// Receivers and revision per index, from which the unified address is derived again.
     pub unified_addresses: BTreeMap<u32, UnifiedAddressSpec>,
     /// Derivation paths of the transparent addresses in use.
     pub transparent_addresses: BTreeSet<TransparentPath>,
-    /// Watched post-quantum receivers. The position of a receiver is its key index.
+    /// Watched post-quantum transparent receivers. The position of a receiver is its key index.
     pub pq_receivers: Vec<PqReceiver>,
     /// Encoded transparent addresses that are watched without a key that derives them. Only an
     /// account with [`UnifiedKeyStore::Empty`] has them. The position of an address is the index
@@ -312,7 +312,7 @@ pub struct AccountRecordRef<'a> {
     pub unified_addresses: BTreeMap<u32, UnifiedAddressSpec>,
     /// Derivation paths of the transparent addresses in use.
     pub transparent_addresses: BTreeSet<TransparentPath>,
-    /// Watched post-quantum receivers.
+    /// Watched post-quantum transparent receivers.
     pub pq_receivers: &'a [PqReceiver],
     /// Encoded transparent addresses that are watched without a key.
     pub watched_transparent: Vec<&'a str>,
@@ -484,7 +484,7 @@ impl AccountRecordRef<'_> {
 }
 
 impl WalletFile {
-    /// The layout that is written. Version 42 appends the post-quantum ledger. Version 43 adds the
+    /// The layout that is written. Version 42 appends the post-quantum transparent ledger. Version 43 adds the
     /// revision of each unified address. Version 44 has the wallets, each with its accounts, and
     /// then the data that they share.
     pub const VERSION: u64 = 44;
@@ -631,7 +631,9 @@ impl WalletFile {
         if coins.all(|coin| is_watched(&coin.key_id)) {
             Ok(())
         } else {
-            Err(invalid_data("post-quantum coin of an unknown receiver"))
+            Err(invalid_data(
+                "post-quantum transparent coin of an unknown receiver",
+            ))
         }
     }
 }
@@ -1125,7 +1127,7 @@ mod tests {
         [current, flat]
     }
 
-    /// A wallet with a viewing key and a post-quantum receiver that were imported later. Both use
+    /// A wallet with a viewing key and a post-quantum transparent receiver that were imported later. Both use
     /// account zero, like the first wallet.
     fn with_imported_wallets() -> WalletFile {
         let mut file = fresh(ChainType::Mainnet);

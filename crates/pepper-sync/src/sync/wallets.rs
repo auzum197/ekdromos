@@ -97,7 +97,7 @@ pub(super) fn behind<W: SyncWallet>(
 }
 
 /// The first wallet that is not paused, has no viewing key and watches a transparent address that
-/// `sources` and `config` give no data for. The post-quantum scan has its own check, because it
+/// `sources` and `config` give no data for. The post-quantum transparent scan has its own check, because it
 /// knows whether NU8 is active.
 #[cfg(not(feature = "darkside_test"))]
 pub(super) fn unmet_need<W: SyncWallet>(

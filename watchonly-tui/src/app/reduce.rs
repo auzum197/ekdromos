@@ -535,7 +535,7 @@ fn main_key(state: &mut State, key: Key) -> Vec<Command> {
                     state.overlay = Overlay::PqKeyImport {
                         input,
                         error: Some(
-                            "not a post-quantum viewing key: expected a prefix of uvi1, uvitest1, or uviregtest1"
+                            "not a post-quantum transparent viewing key: expected a prefix of uvi1, uvitest1, or uviregtest1"
                                 .into(),
                         ),
                     };
@@ -716,7 +716,7 @@ fn agree_to_show(state: &mut State, address: Option<AddressRow>) {
 fn new_address(state: &mut State, kind: ReceiveKind) -> Vec<Command> {
     match kind {
         ReceiveKind::Transparent => return vec![Command::NewTransparentAddress],
-        // The viewing key of the wallet cannot derive a post-quantum address.
+        // The viewing key of the wallet cannot derive a post-quantum transparent address.
         ReceiveKind::PqTransparent => {
             state.overlay = Overlay::PqKeyImport {
                 input: String::new(),

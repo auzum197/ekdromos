@@ -60,7 +60,7 @@ pub struct WatchedReceivers {
     /// Each receiver with its key.
     pub receivers: Vec<(PqKeyId, PqReceiver)>,
     /// Whether the wallet has no viewing key. The receivers are then all that it watches, so a
-    /// source without post-quantum data is an error for it.
+    /// source without post-quantum transparent data is an error for it.
     pub without_keys: bool,
 }
 
@@ -101,13 +101,13 @@ pub enum PqReceiverError {
     #[error("NU8 has no activation height on {0}")]
     Nu8NotScheduled(ChainType),
     /// The key index is 2^31 or more.
-    #[error("post-quantum key index {0} is out of range")]
+    #[error("post-quantum transparent key index {0} is out of range")]
     KeyIndex(u32),
     /// The signer returned an error.
-    #[error("post-quantum key derivation failed: {0}")]
+    #[error("post-quantum transparent key derivation failed: {0}")]
     Signer(PqSignerError),
     /// The public key does not agree with the signature scheme.
-    #[error("post-quantum public key: {0}")]
+    #[error("post-quantum transparent public key: {0}")]
     PublicKey(#[from] single_key::Error),
 }
 
@@ -140,7 +140,7 @@ pub fn external_receivers(
         .collect()
 }
 
-/// A post-quantum viewing key has a wrong encoding.
+/// A post-quantum transparent viewing key has a wrong encoding.
 #[derive(Debug, thiserror::Error)]
 pub enum PqViewingKeyError {
     /// The string is not a unified incoming viewing key.
@@ -149,11 +149,11 @@ pub enum PqViewingKeyError {
     /// The key belongs to another network.
     #[error("the viewing key is not for {0}")]
     WrongChain(ChainType),
-    /// The key has no post-quantum receivers.
-    #[error("the viewing key has no post-quantum receivers")]
+    /// The key has no post-quantum transparent receivers.
+    #[error("the viewing key has no post-quantum transparent receivers")]
     NoReceivers,
     /// The scheme of a receiver is unknown.
-    #[error("unknown post-quantum scheme {0}")]
+    #[error("unknown post-quantum transparent scheme {0}")]
     UnknownScheme(u8),
 }
 

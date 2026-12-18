@@ -122,7 +122,7 @@ pub enum Command {
     Refresh,
     NewUnifiedAddress,
     NewTransparentAddress,
-    /// Watch the receivers in this post-quantum viewing key.
+    /// Watch the receivers in this post-quantum transparent viewing key.
     ImportPqViewingKey(String),
     PauseSync,
     ResumeSync,

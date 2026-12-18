@@ -1018,7 +1018,7 @@ pub const DEFAULT_ADDRESS_REVISION: Revision = Revision::R2;
 /// Revision 0 gives the prefix `u`. Revision 2 gives `zu`, or `tu` if the address has a transparent
 /// receiver. The receivers are the same in each revision.
 ///
-/// Fails if Revision 0 cannot hold the address: it has an expiry or a post-quantum receiver, or
+/// Fails if Revision 0 cannot hold the address: it has an expiry or a post-quantum transparent receiver, or
 /// its only receiver is transparent.
 pub fn encode_unified_address(
     consensus_parameters: &impl Parameters,

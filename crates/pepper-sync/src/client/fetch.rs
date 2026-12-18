@@ -120,7 +120,10 @@ async fn fetch_from_server(
             let _ignore_error = sender.send(block_stream);
         }
         FetchRequest::PqBlockRange(sender, block_range) => {
-            tracing::debug!("Fetching post-quantum blocks. {:?}", &block_range);
+            tracing::debug!(
+                "Fetching post-quantum transparent blocks. {:?}",
+                &block_range
+            );
             let block_stream = policy.admit(sources.pq_blocks(block_range).await);
             let _ignore_error = sender.send(block_stream);
         }

@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     only an address that it watches. More than one wallet of a client can have a seed.
   - `LightClient::import_transparent_address` adds a wallet that watches one transparent address
     without a key that derives it, a P2PKH or a P2SH address. Sync finds its coins and their spends.
-  - A wallet with only watched addresses gets its data from address requests or from post-quantum
+  - A wallet with only watched addresses gets its data from address requests or from post-quantum transparent
     block data, and not from the block scan. If the sync settings or the sources do not give these,
     the import fails with `WalletImportError::Needs`, and a sync fails with
     `pepper_sync::error::SyncError::WalletNeeds`. Before, such a wallet had a zero balance and no
@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     are at the chain tip, sync scans the blocks from its birthday. All wallets that are behind share
     one download. `SyncEvent::WalletScanned` reports the progress. The notes of the key are not
     spendable until this scan is complete.
-  - `LightClient::import_pq_address` adds a wallet for the post-quantum receiver of an address that is
+  - `LightClient::import_pq_address` adds a wallet for the post-quantum transparent receiver of an address that is
     unrelated to the other keys.
   - `LightClient::wallets` lists the wallets, with the last block that each balance includes.
   - `LightClient::wallet` gives a `lightclient::WalletHandle` to read one wallet: `summary`, `balance`,
@@ -68,7 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `address` to `encode_unified_address`.
 - `wallet::keys::unified::UnifiedAddressSpec`, re-exported from `ekdromos_common`.
 - `LightWallet::pq_receive_address` and `LightClient::pq_receive_address`: the `tu` address for
-  post-quantum payments, and whether it has a payment. It is available from NU8. ZIP 333 permits
+  post-quantum transparent payments, and whether it has a payment. It is available from NU8. ZIP 333 permits
   only the address at key index 0. The app must tell the user that payments to it are publicly
   linked, and get their agreement, before it shows the address again.
 - `wallet::keys::WalletAddressRef::PqTransparent`.
@@ -126,7 +126,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LightClient::transparent_addresses` has the addresses of all wallets.
 - The wallet file layout is version 44. It has a list of wallets with their accounts, and then the
   data that they share. Layouts 41 to 43 are still read. Earlier releases cannot read layout 44.
-- `LightWallet::unified_addresses` and `LightClient::unified_addresses` include the post-quantum
+- `LightWallet::unified_addresses` and `LightClient::unified_addresses` include the post-quantum transparent
   `tu` addresses from NU8. The key is a `wallet::keys::unified::WalletUnifiedAddressId`, formerly a
   `UnifiedAddressId`, and `LightWallet` returns the map by value. The value is a
   `WalletUnifiedAddress`, formerly a `UnifiedAddress`.
@@ -135,7 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WalletUnifiedAddress`. They fail with `KeyError::SaplingClosedToDeposits` for a Sapling receiver when NU8 is active at the
   next block. The Sapling pool takes no new value from NU8 (ZIP 219). The wallet still scans and
   spends Sapling notes.
-- Version 42 of the wallet file layout appends the post-quantum receivers and coins, and
+- Version 42 of the wallet file layout appends the post-quantum transparent receivers and coins, and
   version 43 adds the revision of each unified address. Layouts 41 and 42 are still read, and their
   addresses get Revision 0. Earlier releases cannot read layout 43.
 - A transaction summary lists the post-quantum transparent outputs of a v7 transaction. Those that

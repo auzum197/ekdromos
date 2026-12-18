@@ -58,7 +58,7 @@ pub struct WalletSummary {
     /// Whether the user excluded the wallet from sync.
     pub is_paused: bool,
     /// The last block that the balance of the wallet includes. `None` before its first scan. The
-    /// post-quantum balance has its own height, see [`super::pq::PqBalance::scanned_height`].
+    /// post-quantum transparent balance has its own height, see [`super::pq::PqBalance::scanned_height`].
     pub scanned_height: Option<BlockHeight>,
 }
 
@@ -122,7 +122,7 @@ pub struct LightWallet {
     /// The addresses that the keys derive. An account without keys has the watched addresses here,
     /// in the external scope, at the indices of their sequence.
     pub(super) transparent_addresses: BTreeMap<TransparentAddressId, String>,
-    /// The watched post-quantum receivers. The position of a receiver is its key index.
+    /// The watched post-quantum transparent receivers. The position of a receiver is its key index.
     pub(super) pq_receivers: BTreeMap<AccountId, Vec<PqReceiver>>,
 }
 
@@ -184,7 +184,7 @@ impl LightWallet {
         Ok(wallet)
     }
 
-    /// A wallet that watches the post-quantum receiver of a unified address. The other receivers of
+    /// A wallet that watches the post-quantum transparent receiver of a unified address. The other receivers of
     /// the address are not watched.
     pub fn from_pq_address(
         chain_type: ChainType,
@@ -241,7 +241,7 @@ impl LightWallet {
         Ok(())
     }
 
-    /// Watches the post-quantum receiver of one more unified address. Only a wallet without keys
+    /// Watches the post-quantum transparent receiver of one more unified address. Only a wallet without keys
     /// can watch addresses.
     pub fn watch_pq_address(&mut self, address: &str) -> Result<(), WalletImportError> {
         if !self.unified_key_store.is_empty() {
@@ -296,8 +296,8 @@ impl LightWallet {
         self.unified_key_store.is_empty() && !self.transparent_addresses.is_empty()
     }
 
-    /// Whether the wallet has no key and watches a post-quantum receiver, so its payments can only
-    /// come from post-quantum block data.
+    /// Whether the wallet has no key and watches a post-quantum transparent receiver, so its payments can only
+    /// come from post-quantum transparent block data.
     pub(crate) fn watches_pq(&self) -> bool {
         self.unified_key_store.is_empty() && !self.pq_receivers.is_empty()
     }
@@ -392,7 +392,7 @@ impl LightWallet {
         self.transparent_addresses.values().map(String::as_str)
     }
 
-    /// The addresses of the watched post-quantum receivers.
+    /// The addresses of the watched post-quantum transparent receivers.
     pub fn pq_addresses(&self) -> impl Iterator<Item = UnifiedAddress> {
         let receivers = self.pq_receivers.values().flatten();
         receivers.map(PqReceiver::address)
@@ -406,7 +406,7 @@ impl LightWallet {
     }
 
     /// Whether sync scans blocks or asks for address transactions for the wallet. A wallet with only
-    /// post-quantum receivers has a scan of its own.
+    /// post-quantum transparent receivers has a scan of its own.
     pub(super) fn has_scanned_outputs(&self) -> bool {
         !self.unified_key_store.is_empty() || !self.transparent_addresses.is_empty()
     }
@@ -621,7 +621,7 @@ impl LightWallet {
         }
     }
 
-    /// Each watched post-quantum receiver with its key. `wallet_id` is the ID of this wallet.
+    /// Each watched post-quantum transparent receiver with its key. `wallet_id` is the ID of this wallet.
     pub(super) fn pq_receiver_entries(
         &self,
         wallet_id: WalletId,
@@ -765,7 +765,7 @@ impl WalletDb {
         Ok(())
     }
 
-    /// Watches the post-quantum receiver of one more address in a wallet without keys, see
+    /// Watches the post-quantum transparent receiver of one more address in a wallet without keys, see
     /// [`LightWallet::watch_pq_address`]. The next sync scans for all receivers of the wallet from
     /// the NU8 activation or its birthday.
     pub fn watch_pq_address(
@@ -855,13 +855,13 @@ impl WalletDb {
             Some(next_block) => Some(*next_block - 1),
             None => self.chain.sync_state.fully_scanned_height(),
         };
-        // before NU8, no block has post-quantum data
+        // before NU8, no block has post-quantum transparent data
         let post_quantum = || match self.chain.pq_ledger.scanned(wallet_id) {
             Some(scanned) => Some(scanned.height),
             None if !self.is_nu8_active() => self.chain.sync_state.fully_scanned_height(),
             None => None,
         };
-        // a wallet with keys has the height of its post-quantum coins in its balance
+        // a wallet with keys has the height of its post-quantum transparent coins in its balance
         let watches_pq =
             light_wallet.unified_key_store.is_empty() && !light_wallet.pq_receivers.is_empty();
         let scanned_height = match (light_wallet.has_scanned_outputs(), watches_pq) {
@@ -1075,7 +1075,7 @@ impl WalletDb {
             .ok_or(UnknownWallet(wallet_id))
     }
 
-    /// Each account with its keys. A wallet with only post-quantum receivers has none.
+    /// Each account with its keys. A wallet with only post-quantum transparent receivers has none.
     pub fn accounts(&self) -> impl Iterator<Item = (WalletAccountId, &UnifiedKeyStore)> {
         self.wallets.iter().flat_map(|(wallet_id, light_wallet)| {
             light_wallet

@@ -174,8 +174,9 @@ impl PqReceiver {
     /// Unversioned: the scheme, then the commitment.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let scheme = reader.read_u8()?;
-        let parameters = ParameterSet::from_scheme(scheme)
-            .ok_or_else(|| invalid_data(format!("unknown post-quantum scheme {scheme}")))?;
+        let parameters = ParameterSet::from_scheme(scheme).ok_or_else(|| {
+            invalid_data(format!("unknown post-quantum transparent scheme {scheme}"))
+        })?;
         let mut commitment = [0; 32];
         reader.read_exact(&mut commitment)?;
         Ok(Self {
@@ -259,7 +260,7 @@ impl PqLedger {
             0 => (),
             version => {
                 return Err(invalid_data(format!(
-                    "post-quantum ledger version {version}"
+                    "post-quantum transparent ledger version {version}"
                 )));
             }
         }
@@ -271,7 +272,7 @@ impl PqLedger {
                 ))
             })?,
             BTreeMap::len,
-            "post-quantum account",
+            "post-quantum transparent account",
         )?;
         let coins = Self::read_coins(&mut reader)?;
         let scanned = Optional::read(reader, |r| PqScannedBlock::read(r))?
@@ -288,7 +289,7 @@ impl PqLedger {
                 Ok((OutputId::read(&mut *r)?, PqCoin::read(r)?))
             })?,
             BTreeMap::len,
-            "post-quantum coin",
+            "post-quantum transparent coin",
         )
     }
 

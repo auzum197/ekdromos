@@ -200,7 +200,7 @@ impl WalletDb {
     /// The unified addresses of the wallet, each with the revision that it was generated at. Those
     /// with shielded receivers are first.
     ///
-    /// From NU8, each watched post-quantum receiver has its own address. To select one for a new
+    /// From NU8, each watched post-quantum transparent receiver has its own address. To select one for a new
     /// payment, use [`Self::pq_receive_address`]. Only Revision 2 of ZIP 316 can encode it, see
     /// [`keys::unified::DEFAULT_ADDRESS_REVISION`].
     #[must_use]

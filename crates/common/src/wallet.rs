@@ -658,7 +658,7 @@ impl WalletTransaction {
                 .map(|output| output.value().into_u64())
                 .sum()
         });
-        // The wallet tracks no post-quantum coins, so each post-quantum output counts as sent.
+        // The wallet tracks no post-quantum transparent coins, so each post-quantum transparent output counts as sent.
         let pq_output_value: u64 = self.transaction.pq_parts().map_or(0, |pq| {
             pq.outputs()
                 .iter()

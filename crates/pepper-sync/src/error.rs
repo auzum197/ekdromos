@@ -79,7 +79,7 @@ where
 
 /// What the sync of a wallet without a viewing key needs. A block scan finds nothing for it, so
 /// the data of its watched addresses can only come from this. A wallet with a viewing key has no
-/// such need, also if it watches post-quantum receivers.
+/// such need, also if it watches post-quantum transparent receivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SyncNeed {
     /// Transparent address discovery is off in the sync settings.
@@ -88,14 +88,14 @@ pub enum SyncNeed {
     /// No source supports address requests and can receive a transparent address.
     #[error("a source that can receive a transparent address")]
     AddressRequests,
-    /// No source has the post-quantum data of the blocks.
-    #[error("a source with post-quantum block data")]
+    /// No source has the post-quantum transparent data of the blocks.
+    #[error("a source with post-quantum transparent block data")]
     PqBlocks,
 }
 
 impl SyncNeed {
     /// What `sources` and `config` do not give to a wallet that watches transparent addresses
-    /// (`watches_transparent`) or post-quantum receivers (`watches_pq`), and has no viewing key.
+    /// (`watches_transparent`) or post-quantum transparent receivers (`watches_pq`), and has no viewing key.
     #[must_use]
     pub fn unmet(
         sources: &chain_router::SourceSet,

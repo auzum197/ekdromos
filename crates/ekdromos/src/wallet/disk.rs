@@ -53,7 +53,7 @@ impl WalletDb {
     /// Writes the database without the seeds and the spending keys. The copy has all wallets and all
     /// scanned data, so it needs no rescan.
     ///
-    /// A wallet with a seed first derives its post-quantum receivers, which the copy cannot derive.
+    /// A wallet with a seed first derives its post-quantum transparent receivers, which the copy cannot derive.
     pub fn write_view_only<W: Write>(&mut self, writer: W) -> Result<(), ViewOnlyExportError> {
         self.derive_pq_receivers()?;
         let wallets = self

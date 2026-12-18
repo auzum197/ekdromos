@@ -2066,7 +2066,7 @@ mod nu8 {
         sent.transaction().consensus_branch_id()
     }
 
-    /// A v7 transaction that pays `address` in the Ironwood pool and has one post-quantum
+    /// A v7 transaction that pays `address` in the Ironwood pool and has one post-quantum transparent
     /// output. The Ironwood bundle is from a v6 transaction, so its signatures are not valid
     /// for v7. Neither the mock chain nor the wallet verifies them.
     async fn v7_payment(address: &str, value: u64) -> Vec<u8> {
@@ -2282,7 +2282,7 @@ mod nu8 {
         const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
         const VALUE: u64 = 40_000;
 
-        /// A v7 transaction with only post-quantum inputs and outputs. The mock chain takes it
+        /// A v7 transaction with only post-quantum transparent inputs and outputs. The mock chain takes it
         /// in a block without validation, so the inputs have no signatures.
         fn pq_transaction(spent: &[(TxId, u32)], paid: &[(PqReceiver, u64)]) -> (TxId, Vec<u8>) {
             transaction_with_outputs(spent, vec![], paid)
@@ -2521,7 +2521,7 @@ mod nu8 {
             let taddr = TransparentAddress::PublicKeyHash([3; 20]);
             let transparent_output =
                 TxOut::new(Zatoshis::const_from_u64(1_000), taddr.script().into());
-            // two outputs to one post-quantum receiver are one payment
+            // two outputs to one post-quantum transparent receiver are one payment
             let (spent, spend) = transaction_with_outputs(
                 &[(paid, 0)],
                 vec![transparent_output],
@@ -2541,7 +2541,7 @@ mod nu8 {
                 .map(|coin| (coin.output_index, coin.value))
                 .collect();
             assert_eq!(transparent, [(0, 1_000)]);
-            // the post-quantum outputs follow the transparent one in the index space
+            // the post-quantum transparent outputs follow the transparent one in the index space
             let post_quantum: Vec<_> = summary
                 .outgoing_pq_coins
                 .iter()
@@ -2772,7 +2772,7 @@ mod nu8 {
             assert_eq!(wallet_balance(&client, older).await, (VALUE, Some(tip)));
         }
 
-        /// The payments to an imported address come only from post-quantum block data. A source
+        /// The payments to an imported address come only from post-quantum transparent block data. A source
         /// without it stops the sync. The other wallets sync when the wallet is paused.
         #[tokio::test]
         async fn imported_address_fails_without_pq_data() {
@@ -2810,7 +2810,7 @@ mod nu8 {
             assert_eq!(found, (VALUE, Some(ACTIVATION)));
         }
 
-        /// A wallet without keys watches more than one address, post-quantum and transparent.
+        /// A wallet without keys watches more than one address, of both transparent kinds.
         #[tokio::test]
         async fn address_wallet_watches_more_pq_addresses() {
             use crate::lightclient::error::WalletChangeError;
@@ -2887,7 +2887,7 @@ mod nu8 {
             }
         }
 
-        /// A client whose only wallet watches a post-quantum address, from its first sync.
+        /// A client whose only wallet watches a post-quantum transparent address, from its first sync.
         #[tokio::test]
         async fn client_can_have_only_a_pq_address() {
             use crate::lightclient::{Unlock, store::WalletStore as _};
@@ -2921,7 +2921,7 @@ mod nu8 {
             assert_eq!(balance(&watcher).await, (VALUE, Some(tip)));
         }
 
-        /// A source that has no post-quantum data, as its description says.
+        /// A source that has no post-quantum transparent data, as its description says.
         struct WithoutPqData(chain_router::SourceInfo);
 
         impl chain_router::ChainSource for WithoutPqData {
@@ -2940,7 +2940,7 @@ mod nu8 {
             }
         }
 
-        /// The import of a post-quantum address or viewing key fails if no source has the data.
+        /// The import of a post-quantum transparent address or viewing key fails if no source has the data.
         #[tokio::test]
         async fn pq_import_fails_without_a_source_of_pq_data() {
             use crate::lightclient::error::WalletChangeError;
@@ -2994,7 +2994,7 @@ mod nu8 {
         }
 
         /// A copy without the seed has the receivers that the seed derived. It has viewing keys,
-        /// so a source without post-quantum data does not stop its sync.
+        /// so a source without post-quantum transparent data does not stop its sync.
         #[tokio::test]
         async fn view_only_copy_syncs_without_pq_data() {
             use crate::lightclient::{Unlock, store::WalletStore as _};

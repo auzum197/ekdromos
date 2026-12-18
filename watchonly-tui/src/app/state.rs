@@ -112,7 +112,7 @@ pub enum Overlay {
     },
     RescanConfirm,
     AddressQr,
-    /// The field for a post-quantum viewing key.
+    /// The field for a post-quantum transparent viewing key.
     PqKeyImport {
         input: String,
         error: Option<String>,
@@ -815,7 +815,7 @@ pub struct State {
     pub tx_selected: usize,
     pub addr_selected: usize,
     pub receive_kind: ReceiveKind,
-    /// The user agreed in this session to show post-quantum addresses.
+    /// The user agreed in this session to show post-quantum transparent addresses.
     pub pq_linking_agreed: bool,
     /// Show each unified address at the revision that it was not generated at.
     pub show_other_form: bool,
@@ -882,7 +882,7 @@ impl State {
     }
 
     /// The address the Receive screen shows: the newest of the chosen kind, or the only
-    /// post-quantum one that a wallet may give out.
+    /// post-quantum transparent one that a wallet may give out.
     pub fn receive_address(&self) -> Option<&AddressRow> {
         let mut of_kind = self
             .addresses
@@ -908,7 +908,7 @@ impl State {
             .unwrap_or(&address.address)
     }
 
-    /// Whether `address` is hidden until the user agrees to show it. Payments to a post-quantum
+    /// Whether `address` is hidden until the user agrees to show it. Payments to a post-quantum transparent
     /// address are publicly linked, and another wallet can have shown it before (ZIP 333).
     pub fn needs_agreement(&self, address: &AddressRow) -> bool {
         address.kind.receive_kind() == ReceiveKind::PqTransparent && !self.pq_linking_agreed

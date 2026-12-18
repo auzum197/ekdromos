@@ -12,6 +12,7 @@ use zcash_protocol::consensus::Parameters as _;
 
 use chain_router::SourceError;
 use ekdromos_common::status::ConfirmationStatus;
+use pepper_sync::keys::WalletAccountId;
 
 use super::error::{CalculateTransactionError, SendError, TransmissionError};
 use super::proposal::StoredProposal;
@@ -44,8 +45,9 @@ impl WalletDb {
     pub(crate) async fn calculate_transactions<NoteRef>(
         &mut self,
         proposal: Proposal<zip317::FeeRule, NoteRef>,
-        sending_account: zip32::AccountId,
+        sending_account: impl Into<WalletAccountId>,
     ) -> Result<NonEmpty<TxId>, CalculateTransactionError<NoteRef>> {
+        let sending_account = sending_account.into();
         let calculated_txids = match proposal.steps().len() {
             1 => {
                 self.create_proposed_transactions(proposal, sending_account)
@@ -81,8 +83,9 @@ impl WalletDb {
     async fn create_proposed_transactions<NoteRef>(
         &mut self,
         proposal: Proposal<zcash_primitives::transaction::fees::zip317::FeeRule, NoteRef>,
-        sending_account: zip32::AccountId,
+        sending_account: impl Into<WalletAccountId>,
     ) -> Result<NonEmpty<TxId>, CalculateTransactionError<NoteRef>> {
+        let sending_account = sending_account.into();
         let chain_type = self.chain_type();
         let usk: zcash_keys::keys::UnifiedSpendingKey = self
             .account_keys(sending_account)
@@ -112,8 +115,9 @@ impl LightClient {
     async fn send(
         &mut self,
         proposal: Proposal<zip317::FeeRule, OutputRef>,
-        sending_account: zip32::AccountId,
+        sending_account: impl Into<WalletAccountId>,
     ) -> Result<NonEmpty<TxId>, SendError> {
+        let sending_account = sending_account.into();
         let calculated_txids = self
             .db()
             .write()
@@ -128,8 +132,9 @@ impl LightClient {
     async fn shield(
         &mut self,
         proposal: Proposal<zip317::FeeRule, Infallible>,
-        shielding_account: zip32::AccountId,
+        shielding_account: impl Into<WalletAccountId>,
     ) -> Result<NonEmpty<TxId>, SendError> {
+        let shielding_account = shielding_account.into();
         let calculated_txids = self
             .db()
             .write()
@@ -177,9 +182,10 @@ impl LightClient {
     pub async fn quick_send(
         &mut self,
         request: TransactionRequest,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
         resume_sync: bool,
     ) -> Result<NonEmpty<TxId>, SendError> {
+        let account_id = account_id.into();
         let _ignore_error = self.pause_sync();
         let proposal = self
             .db()
@@ -198,8 +204,9 @@ impl LightClient {
     /// Shields all transparent funds skipping proposal confirmation.
     pub async fn quick_shield(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<NonEmpty<TxId>, SendError> {
+        let account_id = account_id.into();
         let proposal = self
             .db()
             .write()

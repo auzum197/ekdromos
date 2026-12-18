@@ -222,6 +222,14 @@ where
     if *sync_mode.borrow() != SyncMode::NotRunning {
         return Err(SyncModeError::SyncAlreadyRunning.into());
     }
+    #[cfg(not(feature = "darkside_test"))]
+    {
+        let nu8 = consensus_parameters.activation_height(consensus::NetworkUpgrade::Nu8);
+        let unmet = wallets::unmet_need(&*wallet.read().await, &sources, &config, nu8.is_some());
+        if let Some((wallet_id, need)) = unmet.map_err(SyncError::WalletError)? {
+            return Err(SyncError::WalletNeeds { wallet_id, need });
+        }
+    }
     if let Some(identifier) = needed_identifiers(&config)
         .into_iter()
         .find(|identifier| !sources.allows(*identifier))

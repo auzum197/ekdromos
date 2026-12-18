@@ -8,7 +8,11 @@ use std::collections::{BTreeSet, HashMap};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::BlockHeight;
 
+use chain_router::SourceSet;
+
 use crate::{
+    config::SyncConfig,
+    error::SyncNeed,
     keys::{WalletAccountId, WalletId},
     wallet::traits::SyncWallet,
 };
@@ -90,4 +94,33 @@ pub(super) fn behind<W: SyncWallet>(
     let mut scan_states = wallet.get_wallet_scan_states()?;
     scan_states.retain(|scan_state| scan_state.next_block.is_some() && !scan_state.is_paused);
     Ok(scan_states)
+}
+
+/// The first wallet that is not paused and that `sources` and `config` give no data for. Before
+/// `is_pq_active`, no block has post-quantum data.
+#[cfg(not(feature = "darkside_test"))]
+pub(super) fn unmet_need<W: SyncWallet>(
+    wallet: &W,
+    sources: &SourceSet,
+    config: &SyncConfig,
+    is_pq_active: bool,
+) -> Result<Option<(WalletId, SyncNeed)>, W::Error> {
+    let ufvks = wallet.get_unified_full_viewing_keys()?;
+    let has_keys = |wallet_id| ufvks.keys().any(|account| account.wallet_id == wallet_id);
+    let scan_states = wallet.get_wallet_scan_states()?;
+    // a wallet without keys has a scan state only for its transparent addresses
+    let transparent = scan_states
+        .iter()
+        .filter(|state| !state.is_paused && !has_keys(state.wallet_id))
+        .map(|state| (state.wallet_id, true, false));
+    let watched = wallet.get_watched_pq_receivers()?;
+    let post_quantum = watched
+        .iter()
+        .filter(|receivers| is_pq_active && receivers.imported)
+        .map(|receivers| (receivers.wallet_id, false, true));
+    let mut needs = transparent.chain(post_quantum).filter_map(|(id, t, pq)| {
+        let need = SyncNeed::unmet(sources, config, t, pq)?;
+        Some((id, need))
+    });
+    Ok(needs.next())
 }

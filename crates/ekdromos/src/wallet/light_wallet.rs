@@ -35,7 +35,7 @@ use zip32::AccountId;
 use crate::config::ChainType;
 
 use super::{
-    WalletDb, WalletSettings,
+    RecoveryInfo, WalletDb, WalletSettings,
     chain::ChainState,
     encryption::EncryptionConfig,
     error::{KeyError, SummaryError, WalletError, WalletImportError},
@@ -71,6 +71,23 @@ pub enum WalletRemovalError {
     /// A client always has its first wallet.
     #[error("the first wallet of a client cannot be removed")]
     FirstWallet,
+}
+
+/// An account was not added to a wallet.
+#[derive(Debug, thiserror::Error)]
+pub enum AccountCreationError {
+    /// The client has no such wallet.
+    #[error(transparent)]
+    Unknown(#[from] UnknownWallet),
+    /// Only a seed derives accounts.
+    #[error("the wallet has no seed")]
+    NoSeed,
+    /// The wallet has the last ZIP 32 account.
+    #[error("the wallet has the maximum number of accounts")]
+    NoFreeAccount,
+    /// The keys or the first addresses were not derived.
+    #[error(transparent)]
+    Key(#[from] KeyError),
 }
 
 /// The client has no wallet with the ID.
@@ -146,8 +163,11 @@ impl LightWallet {
                 Ok((account, keys))
             })
             .collect::<Result<BTreeMap<_, _>, KeyError>>()?;
+        let accounts: Vec<_> = keys.keys().copied().collect();
         let mut wallet = Self::new(chain_type, Some(mnemonic), birthday, keys);
-        wallet.add_first_addresses(AccountId::ZERO)?;
+        for account in accounts {
+            wallet.add_first_addresses(account)?;
+        }
         Ok(wallet)
     }
 
@@ -171,8 +191,64 @@ impl LightWallet {
         address: &str,
         birthday: BlockHeight,
     ) -> Result<Self, WalletImportError> {
-        let address =
-            decode_unified_address(&chain_type, address).map_err(WalletImportError::Address)?;
+        let mut wallet = Self::new(chain_type, None, birthday, BTreeMap::new());
+        wallet.watch_pq_address(address)?;
+        Ok(wallet)
+    }
+
+    /// A wallet that watches one transparent address, a `t1` or `t3` address on mainnet, without a
+    /// key that derives it. [`Self::watch_transparent_address`] adds more.
+    ///
+    /// A client finds its transactions only if transparent address discovery is on in the sync
+    /// settings, and a source can receive transparent addresses. If not, the import and the sync
+    /// fail with [`pepper_sync::error::SyncNeed`].
+    pub fn from_transparent_address(
+        chain_type: ChainType,
+        address: &str,
+        birthday: BlockHeight,
+    ) -> Result<Self, WalletImportError> {
+        let mut wallet = Self::new(chain_type, None, birthday, BTreeMap::new());
+        wallet.watch_transparent_address(address)?;
+        Ok(wallet)
+    }
+
+    /// Watches one more transparent address. Only a wallet without keys can watch addresses,
+    /// because a key derives its own.
+    pub fn watch_transparent_address(&mut self, address: &str) -> Result<(), WalletImportError> {
+        if !self.unified_key_store.is_empty() {
+            return Err(WalletImportError::HasKeys);
+        }
+        let Address::Transparent(address) =
+            decode_address(&self.chain_type, address).map_err(WalletImportError::Address)?
+        else {
+            return Err(WalletImportError::NotTransparent);
+        };
+        let address = encode_address(&self.chain_type, address);
+        let account_id = self.wallet_id.first_account();
+        if self
+            .transparent_addresses()
+            .any(|watched| watched == address)
+        {
+            return Err(WalletImportError::AlreadyInWallet(account_id));
+        }
+        // the watched addresses have the indices of their sequence
+        let index = u32::try_from(self.transparent_addresses.len())
+            .ok()
+            .and_then(NonHardenedChildIndex::from_index)
+            .ok_or(WalletImportError::TooManyAddresses)?;
+        let address_id = TransparentAddressId::new(account_id, TransparentScope::External, index);
+        self.transparent_addresses.insert(address_id, address);
+        Ok(())
+    }
+
+    /// Watches the post-quantum receiver of one more unified address. Only a wallet without keys
+    /// can watch addresses.
+    pub fn watch_pq_address(&mut self, address: &str) -> Result<(), WalletImportError> {
+        if !self.unified_key_store.is_empty() {
+            return Err(WalletImportError::HasKeys);
+        }
+        let address = decode_unified_address(&self.chain_type, address)
+            .map_err(WalletImportError::Address)?;
         let (scheme, commitment) = address
             .pq_transparent()
             .ok_or(WalletImportError::NoPqReceiver)?;
@@ -181,37 +257,48 @@ impl LightWallet {
                 .ok_or(WalletImportError::UnknownPqScheme)?,
             commitment: *commitment,
         };
-        Ok(Self {
-            pq_receivers: BTreeMap::from([(AccountId::ZERO, vec![receiver])]),
-            ..Self::new(chain_type, None, birthday, BTreeMap::new())
+        let account_id = self.wallet_id.first_account();
+        let watched = self.pq_receivers.entry(AccountId::ZERO).or_default();
+        if watched.contains(&receiver) {
+            return Err(WalletImportError::AlreadyInWallet(account_id));
+        }
+        watched.push(receiver);
+        Ok(())
+    }
+
+    /// Derives the next account of the seed, with its first addresses.
+    pub fn add_account(&mut self) -> Result<AccountId, AccountCreationError> {
+        let mnemonic = self.mnemonic.as_ref().ok_or(AccountCreationError::NoSeed)?;
+        let last = self.unified_key_store.keys().next_back();
+        let account = match last {
+            Some(last) => last.next().ok_or(AccountCreationError::NoFreeAccount)?,
+            None => AccountId::ZERO,
+        };
+        let keys = UnifiedKeyStore::new_from_mnemonic(self.chain_type, mnemonic, account)?;
+        self.unified_key_store.insert(account, keys);
+        self.add_first_addresses(account)?;
+        Ok(account)
+    }
+
+    /// What recovers the wallet without its file, or `None` if it has no seed.
+    #[must_use]
+    pub fn recovery_info(&self) -> Option<RecoveryInfo> {
+        Some(RecoveryInfo {
+            seed_phrase: self.mnemonic_phrase()?,
+            birthday: u32::from(self.birthday).into(),
+            no_of_accounts: self.unified_key_store.len() as u32,
         })
     }
 
-    /// A wallet that watches one transparent address, a `t1` or `t3` address on mainnet, without a
-    /// key that derives it.
-    ///
-    /// A client finds its transactions only if transparent address discovery is on in the sync
-    /// settings, and a source can receive transparent addresses.
-    pub fn from_transparent_address(
-        chain_type: ChainType,
-        address: &str,
-        birthday: BlockHeight,
-    ) -> Result<Self, WalletImportError> {
-        let Address::Transparent(address) =
-            decode_address(&chain_type, address).map_err(WalletImportError::Address)?
-        else {
-            return Err(WalletImportError::NotTransparent);
-        };
-        let address_id = TransparentAddressId::new(
-            WalletId::FIRST.first_account(),
-            TransparentScope::External,
-            NonHardenedChildIndex::ZERO,
-        );
-        let address = encode_address(&chain_type, address);
-        Ok(Self {
-            transparent_addresses: BTreeMap::from([(address_id, address)]),
-            ..Self::new(chain_type, None, birthday, BTreeMap::new())
-        })
+    /// Whether the wallet has no key and watches a transparent address, so its transactions can
+    /// only come from address requests.
+    pub(crate) fn watches_transparent(&self) -> bool {
+        self.unified_key_store.is_empty() && !self.transparent_addresses.is_empty()
+    }
+
+    /// Whether the user imported the post-quantum receivers. A seed derives the others.
+    pub(crate) fn watches_imported_pq(&self) -> bool {
+        self.mnemonic.is_none() && !self.pq_receivers.is_empty()
     }
 
     /// The network of the wallet.
@@ -268,6 +355,20 @@ impl LightWallet {
     ) -> Result<UnifiedAddress, KeyError> {
         self.account_keys(account)?
             .generate_unified_address(address_index, receivers)
+    }
+
+    /// Derives the external transparent address of an account at `address_index`. The wallet does
+    /// not store it.
+    pub fn derive_transparent_address(
+        &self,
+        account: AccountId,
+        address_index: u32,
+    ) -> Result<String, KeyError> {
+        let index = NonHardenedChildIndex::from_index(address_index)
+            .ok_or(KeyError::InvalidNonHardenedChildIndex)?;
+        let keys = self.account_keys(account)?;
+        let address = keys.generate_transparent_address(index, TransparentScope::External)?;
+        Ok(encode_address(&self.chain_type, address))
     }
 
     fn account_keys(&self, account: AccountId) -> Result<&UnifiedKeyStore, KeyError> {
@@ -641,6 +742,87 @@ impl WalletDb {
         self.import_wallet(wallet)
     }
 
+    /// Watches one more transparent address in a wallet without keys, see
+    /// [`LightWallet::watch_transparent_address`]. The next sync asks for all transactions of the
+    /// wallet from its birthday.
+    ///
+    /// Sync must not run, because it can record a scan that did not have the address.
+    pub fn watch_transparent_address(
+        &mut self,
+        wallet_id: WalletId,
+        address: &str,
+    ) -> Result<(), WalletImportError> {
+        let birthday = self.light_wallet_mut(wallet_id)?.birthday;
+        let added = LightWallet::from_transparent_address(self.chain_type, address, birthday)?;
+        if let Some(account_id) = self.account_with_keys_of(&added)? {
+            return Err(WalletImportError::AlreadyInWallet(account_id));
+        }
+        self.light_wallet_mut(wallet_id)?
+            .watch_transparent_address(address)?;
+        self.chain.next_blocks.insert(wallet_id, birthday);
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// Watches the post-quantum receiver of one more address in a wallet without keys, see
+    /// [`LightWallet::watch_pq_address`]. The next sync scans for all receivers of the wallet from
+    /// the NU8 activation or its birthday.
+    pub fn watch_pq_address(
+        &mut self,
+        wallet_id: WalletId,
+        address: &str,
+    ) -> Result<(), WalletImportError> {
+        let birthday = self.light_wallet_mut(wallet_id)?.birthday;
+        let added = LightWallet::from_pq_address(self.chain_type, address, birthday)?;
+        self.derive_pq_receivers()?;
+        if let Some(account_id) = self.account_with_keys_of(&added)? {
+            return Err(WalletImportError::AlreadyInWallet(account_id));
+        }
+        self.light_wallet_mut(wallet_id)?
+            .watch_pq_address(address)?;
+        self.chain.pq_ledger.clear_wallet(wallet_id);
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// Derives the next account of the seed of a wallet, see [`LightWallet::add_account`].
+    ///
+    /// `first_block` is the first block that can have a transaction of the account. The next sync
+    /// scans the blocks from it that the client already has, for all accounts of the wallet. Give
+    /// the block after the chain tip for an account that was never used, and no block is scanned
+    /// again.
+    ///
+    /// Sync must not run, because it has the keys from its start.
+    pub fn create_account(
+        &mut self,
+        wallet_id: WalletId,
+        first_block: BlockHeight,
+    ) -> Result<AccountId, AccountCreationError> {
+        let light_wallet = self.light_wallet_mut(wallet_id)?;
+        let account = light_wallet.add_account()?;
+        let first_block = first_block.max(light_wallet.birthday);
+        let next_block = self
+            .chain
+            .next_blocks
+            .entry(wallet_id)
+            .or_insert(first_block);
+        *next_block = first_block.min(*next_block);
+        self.mark_dirty();
+        Ok(account)
+    }
+
+    /// What recovers a wallet without its file, or `None` if it has no seed.
+    pub fn recovery_info_of(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Option<RecoveryInfo>, UnknownWallet> {
+        let light_wallet = self
+            .wallets
+            .get(&wallet_id)
+            .ok_or(UnknownWallet(wallet_id))?;
+        Ok(light_wallet.recovery_info())
+    }
+
     /// The wallet that the client was created with.
     pub(super) fn first_wallet(&self) -> &LightWallet {
         &self.wallets[&WalletId::FIRST]
@@ -664,13 +846,23 @@ impl WalletDb {
         wallet_id: WalletId,
         light_wallet: &LightWallet,
     ) -> Option<BlockHeight> {
-        let scanned_height = if !light_wallet.has_scanned_outputs() {
-            let scanned = self.chain.pq_ledger.scanned(wallet_id)?;
-            scanned.height
-        } else if let Some(next_block) = self.chain.next_blocks.get(&wallet_id) {
-            *next_block - 1
-        } else {
-            self.chain.sync_state.fully_scanned_height()?
+        let shared = || match self.chain.next_blocks.get(&wallet_id) {
+            Some(next_block) => Some(*next_block - 1),
+            None => self.chain.sync_state.fully_scanned_height(),
+        };
+        // before NU8, no block has post-quantum data
+        let post_quantum = || match self.chain.pq_ledger.scanned(wallet_id) {
+            Some(scanned) => Some(scanned.height),
+            None if !self.is_nu8_active() => self.chain.sync_state.fully_scanned_height(),
+            None => None,
+        };
+        // a wallet with keys has the height of its post-quantum coins in its balance
+        let watches_pq =
+            light_wallet.unified_key_store.is_empty() && !light_wallet.pq_receivers.is_empty();
+        let scanned_height = match (light_wallet.has_scanned_outputs(), watches_pq) {
+            (true, true) => shared()?.min(post_quantum()?),
+            (true, false) => shared()?,
+            (false, _) => post_quantum()?,
         };
         Some(scanned_height).filter(|height| *height >= light_wallet.birthday)
     }
@@ -1145,7 +1337,8 @@ mod tests {
         };
         assert_eq!(seed.accounts().count(), 2);
         assert!(seed.has_spending_keys() && seed.mnemonic_phrase().is_some());
-        assert_eq!(seed.unified_addresses().count(), 1);
+        // each account has its first address
+        assert_eq!(seed.unified_addresses().count(), 2);
 
         assert_eq!(viewing.accounts().count(), 1);
         assert!(!viewing.has_spending_keys());
@@ -1264,5 +1457,100 @@ mod tests {
         assert!(matches!(refused, Err(WalletImportError::Key(_))));
         let refused = LightWallet::from_mnemonic(CHAIN, "not a phrase", NonZeroU32::MIN, birthday);
         assert!(matches!(refused, Err(WalletImportError::Mnemonic(_))));
+    }
+    /// A seed derives accounts, each with its first addresses, and transparent addresses.
+    #[test]
+    fn seed_derives_accounts_and_addresses() {
+        let mut wallet = seed_wallet(HOSPITAL_MUSEUM_SEED);
+        let third = AccountId::try_from(2).unwrap();
+        assert_eq!(wallet.add_account().unwrap(), third);
+        let with_three = LightWallet::from_mnemonic(
+            CHAIN,
+            HOSPITAL_MUSEUM_SEED,
+            3.try_into().unwrap(),
+            BIRTHDAY,
+        );
+        let with_three = with_three.unwrap();
+        assert_eq!(content(&wallet), content(&with_three));
+        let accounts: Vec<_> = wallet
+            .unified_addresses()
+            .map(|(account, ..)| account)
+            .collect();
+        assert_eq!(accounts.len(), 3);
+        let info = wallet.recovery_info().unwrap();
+        assert_eq!(info.seed_phrase, HOSPITAL_MUSEUM_SEED);
+        assert_eq!((info.birthday, info.no_of_accounts), (2_000_000, 3));
+
+        let stored: Vec<_> = wallet.transparent_addresses().collect();
+        let derived = |account, index| wallet.derive_transparent_address(account, index);
+        assert_eq!(derived(AccountId::ZERO, 0).unwrap(), stored[0]);
+        assert_eq!(derived(third, 0).unwrap(), stored[2]);
+        assert!(!stored.contains(&derived(third, 1).unwrap().as_str()));
+        let unknown = AccountId::try_from(3).unwrap();
+        assert!(matches!(derived(unknown, 0), Err(KeyError::NoAccountKeys)));
+        let hardened = derived(third, 1 << 31);
+        assert!(matches!(
+            hardened,
+            Err(KeyError::InvalidNonHardenedChildIndex)
+        ));
+
+        let view_only = wallet.to_view_only().unwrap();
+        assert_eq!(
+            view_only.derive_transparent_address(third, 1).ok(),
+            derived(third, 1).ok()
+        );
+        assert_eq!(view_only.recovery_info(), None);
+        let mut view_only = view_only;
+        assert!(matches!(
+            view_only.add_account(),
+            Err(AccountCreationError::NoSeed)
+        ));
+    }
+
+    /// A wallet without keys watches addresses of both kinds, and a wallet with keys watches none.
+    #[test]
+    fn wallet_without_keys_watches_addresses() {
+        let other = seed_wallet(CHIMNEY_BETTER_SEED);
+        let addresses: Vec<_> = other.transparent_addresses().collect();
+        let mut wallet =
+            LightWallet::from_transparent_address(CHAIN, addresses[1], BIRTHDAY).unwrap();
+        wallet.watch_transparent_address(addresses[0]).unwrap();
+        wallet.watch_pq_address(&pq_address()).unwrap();
+        assert!(matches!(
+            wallet.watch_transparent_address(addresses[1]),
+            Err(WalletImportError::AlreadyInWallet(_))
+        ));
+        assert!(matches!(
+            wallet.watch_pq_address(&pq_address()),
+            Err(WalletImportError::AlreadyInWallet(_))
+        ));
+        assert!(matches!(
+            wallet.watch_transparent_address(&pq_address()),
+            Err(WalletImportError::NotTransparent)
+        ));
+        assert!(matches!(
+            wallet.watch_pq_address(addresses[0]),
+            Err(WalletImportError::Address(_))
+        ));
+        assert!(wallet.watches_transparent() && wallet.watches_imported_pq());
+
+        // the sequence of the addresses is stored, because the coins have their positions
+        let bytes = serialize_wallets(std::slice::from_ref(&wallet), None).unwrap();
+        let read_back = deserialize_wallets(&bytes, CHAIN, None).unwrap();
+        assert_eq!(content(&read_back[0]), content(&wallet));
+        let watched: Vec<_> = read_back[0].transparent_addresses().collect();
+        assert_eq!(watched, [addresses[1], addresses[0]]);
+        assert_eq!(read_back[0].pq_addresses().count(), 1);
+
+        let mut with_keys = seed_wallet(HOSPITAL_MUSEUM_SEED);
+        assert!(matches!(
+            with_keys.watch_transparent_address(addresses[0]),
+            Err(WalletImportError::HasKeys)
+        ));
+        assert!(matches!(
+            with_keys.watch_pq_address(&pq_address()),
+            Err(WalletImportError::HasKeys)
+        ));
+        assert!(!with_keys.watches_transparent() && !with_keys.watches_imported_pq());
     }
 }

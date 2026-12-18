@@ -92,7 +92,8 @@ pub struct AccountRecord {
     /// Watched post-quantum receivers. The position of a receiver is its key index.
     pub pq_receivers: Vec<PqReceiver>,
     /// Encoded transparent addresses that are watched without a key that derives them. Only an
-    /// account with [`UnifiedKeyStore::Empty`] has them.
+    /// account with [`UnifiedKeyStore::Empty`] has them. The position of an address is the index
+    /// that its coins have.
     pub watched_transparent: Vec<String>,
 }
 
@@ -430,17 +431,16 @@ impl AccountRecord {
                 "transparent address",
             )?,
             pq_receivers: Vector::read(&mut reader, |r| PqReceiver::read(r))?,
-            watched_transparent: collect_unique::<_, BTreeSet<_>>(
-                Vector::read(&mut reader, |r| {
-                    let bytes = Vector::read(r, |r| r.read_u8())?;
-                    String::from_utf8(bytes).map_err(invalid_data)
-                })?,
-                BTreeSet::len,
-                "watched transparent address",
-            )?
-            .into_iter()
-            .collect(),
+            watched_transparent: Vector::read(&mut reader, |r| {
+                let bytes = Vector::read(r, |r| r.read_u8())?;
+                String::from_utf8(bytes).map_err(invalid_data)
+            })?,
         };
+        // The position of an address is its index, which its coins have. So the sequence is kept.
+        let unique: BTreeSet<_> = account.watched_transparent.iter().collect();
+        if unique.len() != account.watched_transparent.len() {
+            return Err(invalid_data("duplicate watched transparent address"));
+        }
         let has_keys = !matches!(account.keys, UnifiedKeyStore::Empty);
         let has_addresses =
             !account.unified_addresses.is_empty() || !account.transparent_addresses.is_empty();
@@ -786,6 +786,8 @@ mod tests {
             price_list: PriceList::new(),
         }
     }
+
+    const WATCHED_P2SH: &str = "t3Vz22vK5z2LcKEdg16Yv4FFneEL1zg9ojd";
 
     const FIRST_PATH: TransparentPath = (TransparentScope::External, NonHardenedChildIndex::ZERO);
 
@@ -1154,7 +1156,8 @@ mod tests {
             unified_addresses: BTreeMap::new(),
             transparent_addresses: BTreeSet::new(),
             pq_receivers: Vec::new(),
-            watched_transparent: vec![watched],
+            // not in the sequence of the text
+            watched_transparent: vec![WATCHED_P2SH.to_string(), watched],
         };
         let address_wallet = post_quantum.next().unwrap();
         for (id, name, is_paused, account) in [
@@ -1193,6 +1196,17 @@ mod tests {
         assert_eq!(wallets(&read_back), wallets(&file));
         assert_eq!(read_back.chain.pq_ledger, file.chain.pq_ledger);
         assert_eq!(read_back.chain.next_blocks, file.chain.next_blocks);
+    }
+
+    /// The index of a watched address is its position, so one address at two positions is an error.
+    #[test]
+    fn watched_address_is_stored_once() {
+        let mut file = with_imported_wallets();
+        let account = file.wallets.values_mut().next_back().unwrap();
+        let account = account.accounts.get_mut(&AccountId::ZERO).unwrap();
+        account.watched_transparent.push(WATCHED_P2SH.to_string());
+        let read = WalletFile::read_any(bytes(&file).as_slice());
+        assert!(error_text(read).contains("duplicate watched transparent address"));
     }
 
     #[test]

@@ -6,6 +6,8 @@ use zcash_client_backend::proposal::Proposal;
 use zcash_primitives::transaction::fees::zip317;
 use zcash_protocol::value::{BalanceError, Zatoshis};
 
+use pepper_sync::keys::WalletAccountId;
+
 use crate::wallet::output::OutputRef;
 
 /// A proposed send to addresses.
@@ -28,11 +30,11 @@ pub(crate) type ProportionalFeeShieldProposal = Proposal<zip317::FeeRule, Infall
 pub(crate) enum StoredProposal {
     Send {
         proposal: ProportionalFeeProposal,
-        sending_account: zip32::AccountId,
+        sending_account: WalletAccountId,
     },
     Shield {
         proposal: ProportionalFeeShieldProposal,
-        shielding_account: zip32::AccountId,
+        shielding_account: WalletAccountId,
     },
 }
 

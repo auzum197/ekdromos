@@ -21,7 +21,7 @@ use chain_router::{
 use lightwallet_grpc_client::{GrpcIndexer, TcpConnector};
 use pepper_sync::{
     SyncStrategy,
-    error::{SyncError, SyncStatusError},
+    error::{SyncError, SyncNeed, SyncStatusError},
     events::SyncEmitter,
     keys::{KeyId, WalletAccountId, WalletId, transparent::TransparentAddressId},
     sync::{SyncResult, SyncStatus},
@@ -33,7 +33,7 @@ use crate::{
     address_signature::{ReceiveAuthoritySignature, SignError, SpendAuthoritySignature},
     config::{Birthday, ChainType, WalletConfig},
     wallet::{
-        LightWallet, WalletDb,
+        LightWallet, RecoveryInfo, WalletDb,
         balance::AccountBalance,
         disk::WalletSerializer,
         encryption::{self, EncryptionConfig, WalletEncryptionError},
@@ -46,7 +46,7 @@ use crate::{
             WalletUnifiedAddressId,
         },
         light_wallet::WalletSummary,
-        light_wallet::{UnknownWallet, WalletRemovalError},
+        light_wallet::{AccountCreationError, UnknownWallet, WalletRemovalError},
         summary::data::{
             CoinSummary, NoteSummaries, PqCoinSummary, ReceivedTotals, TransactionSummaries,
             TransactionSummary, WalletEvents,
@@ -194,6 +194,13 @@ impl WalletHandle<'_> {
             .map_err(|_| KeyError::NoViewCapability)
     }
 
+    /// What recovers the wallet without its file: the seed phrase, the birthday and the number of
+    /// accounts. `None` if the wallet has no seed.
+    pub async fn recovery_info(&self) -> Result<Option<RecoveryInfo>, UnknownWallet> {
+        let db = self.client.db().read().await;
+        db.recovery_info_of(self.wallet_id)
+    }
+
     /// The receivers that a new unified address of an account gets by default, or `None` if its keys
     /// can view no shielded pool.
     pub async fn default_receivers(
@@ -230,6 +237,50 @@ impl WalletHandleMut<'_> {
         let wallet_id = self.wallet_id;
         self.client
             .change_wallets(|db| db.set_wallet_paused(wallet_id, is_paused))
+            .await
+    }
+
+    /// Watches one more transparent address in a wallet without keys. A running sync is stopped and
+    /// started again, and it asks for all transactions of the wallet from its birthday.
+    pub async fn watch_transparent_address(
+        self,
+        address: &str,
+    ) -> Result<(), WalletChangeError<WalletImportError>> {
+        let wallet_id = self.wallet_id;
+        let unmet = self.client.check_needs(true, false).await;
+        unmet.map_err(|need| WalletChangeError::LightWallet(WalletImportError::Needs(need)))?;
+        self.client
+            .change_wallets(|db| db.watch_transparent_address(wallet_id, address))
+            .await
+    }
+
+    /// Watches the post-quantum receiver of one more unified address in a wallet without keys. A
+    /// running sync is stopped and started again, and it scans for all receivers of the wallet.
+    pub async fn watch_pq_address(
+        self,
+        address: &str,
+    ) -> Result<(), WalletChangeError<WalletImportError>> {
+        let wallet_id = self.wallet_id;
+        let unmet = self.client.check_needs(false, true).await;
+        unmet.map_err(|need| WalletChangeError::LightWallet(WalletImportError::Needs(need)))?;
+        self.client
+            .change_wallets(|db| db.watch_pq_address(wallet_id, address))
+            .await
+    }
+
+    /// Derives the next ZIP 32 account of the seed of the wallet and returns its ID. A running sync
+    /// is stopped and started again.
+    ///
+    /// `first_block` is the first block that can have a transaction of the account. Sync scans the
+    /// blocks from it that the client already has. Give the block after the chain tip for an
+    /// account that was never used, and no block is scanned again.
+    pub async fn create_account(
+        self,
+        first_block: BlockHeight,
+    ) -> Result<zip32::AccountId, WalletChangeError<AccountCreationError>> {
+        let wallet_id = self.wallet_id;
+        self.client
+            .change_wallets(|db| db.create_account(wallet_id, first_block))
             .await
     }
 
@@ -676,6 +727,8 @@ impl LightClient {
         account_id: impl Into<WalletAccountId>,
         viewing_key: &str,
     ) -> Result<(), PqKeyError> {
+        let unmet = self.check_needs(false, true).await;
+        unmet.map_err(PqKeyError::Needs)?;
         self.db()
             .write()
             .await
@@ -694,16 +747,23 @@ impl LightClient {
         ufvk: String,
         birthday: BlockHeight,
     ) -> Result<WalletId, WalletImportError> {
-        self.db().write().await.import_ufvk(ufvk, birthday)
+        let wallet = LightWallet::from_ufvk(self.chain_type(), ufvk, birthday)?;
+        self.import_wallet(wallet).await
     }
 
-    /// Adds a wallet to the client. It can have a seed, a viewing key or only an address that it
+    /// Adds a wallet to the client. It can have a seed, a viewing key or only addresses that it
     /// watches. When the other wallets are at the chain tip, sync scans the blocks from its birthday
     /// that the client already has.
+    ///
+    /// A wallet with only watched addresses fails with [`WalletImportError::Needs`] if the sync
+    /// settings or the sources give no data for them. The transactions of such a wallet cannot
+    /// come from a block scan, so the next sync would fail too.
     pub async fn import_wallet(
         &mut self,
         wallet: LightWallet,
     ) -> Result<WalletId, WalletImportError> {
+        let unmet = self.check_needs(wallet.watches_transparent(), wallet.watches_imported_pq());
+        unmet.await.map_err(WalletImportError::Needs)?;
         self.db().write().await.import_wallet(wallet)
     }
 
@@ -714,8 +774,8 @@ impl LightClient {
         address: &str,
         birthday: BlockHeight,
     ) -> Result<WalletId, WalletImportError> {
-        let mut db = self.db().write().await;
-        db.import_transparent_address(address, birthday)
+        let wallet = LightWallet::from_transparent_address(self.chain_type(), address, birthday)?;
+        self.import_wallet(wallet).await
     }
 
     /// The wallets of the client, in the sequence of their IDs. The first one is the wallet that the
@@ -772,13 +832,32 @@ impl LightClient {
         db.pq_coin_summaries(include_spent_coins)
     }
 
+    /// Refuses a wallet that the next sync would fail for, so the caller has the reason at the
+    /// import. `watches_transparent` and `watches_pq` are as in [`SyncNeed::unmet`].
+    async fn check_needs(
+        &self,
+        watches_transparent: bool,
+        watches_pq: bool,
+    ) -> Result<(), SyncNeed> {
+        let db = self.db().read().await;
+        let nu8 = self.chain_type().activation_height(NetworkUpgrade::Nu8);
+        let config = &db.wallet_settings.sync_config;
+        let watches_pq = watches_pq && nu8.is_some();
+        match SyncNeed::unmet(&self.sources, config, watches_transparent, watches_pq) {
+            Some(SyncNeed::AddressDiscovery) => Err(SyncNeed::AddressDiscovery),
+            // a client without sources only stores wallets, so it has no source to refuse
+            Some(need) if !self.sources.sources().is_empty() => Err(need),
+            _ => Ok(()),
+        }
+    }
+
     /// Makes a change that a running sync must not miss. Sync has its keys from its start, so it is
     /// stopped before the change and started again after it. The result of the stopped sync is
     /// discarded.
-    async fn change_wallets<E>(
+    async fn change_wallets<T, E>(
         &mut self,
-        change: impl FnOnce(&mut WalletDb) -> Result<(), E>,
-    ) -> Result<(), WalletChangeError<E>> {
+        change: impl FnOnce(&mut WalletDb) -> Result<T, E>,
+    ) -> Result<T, WalletChangeError<E>> {
         let mode = self.sync_mode();
         let was_running = matches!(mode, SyncMode::Running | SyncMode::Paused);
         if was_running {
@@ -823,7 +902,8 @@ impl LightClient {
         address: &str,
         birthday: BlockHeight,
     ) -> Result<WalletId, WalletImportError> {
-        self.db().write().await.import_pq_address(address, birthday)
+        let wallet = LightWallet::from_pq_address(self.chain_type(), address, birthday)?;
+        self.import_wallet(wallet).await
     }
 
     /// Returns summaries of all transactions in the wallet, sorted by confirmation status (confirmed first) and then
@@ -915,6 +995,8 @@ mod darkside;
 mod imported_keys_tests;
 #[cfg(test)]
 mod mock_chain_tests;
+#[cfg(test)]
+mod wallet_kinds_tests;
 
 #[cfg(test)]
 mod tests {

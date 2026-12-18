@@ -2772,6 +2772,121 @@ mod nu8 {
             assert_eq!(wallet_balance(&client, older).await, (VALUE, Some(tip)));
         }
 
+        /// The payments to an imported address come only from post-quantum block data. A source
+        /// without it stops the sync. The other wallets sync when the wallet is paused.
+        #[tokio::test]
+        async fn imported_address_fails_without_pq_data() {
+            use crate::lightclient::error::LightClientError;
+            use pepper_sync::error::{SyncError, SyncNeed};
+
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let address = encoded(other_receiver());
+            let imported = client.import_pq_address(&address, ACTIVATION.into()).await;
+            let imported = imported.unwrap();
+            let (_, payment) = pq_transaction(&[], &[(other_receiver(), VALUE)]);
+            mine(&net, vec![payment]).await;
+            for support in [PqSupport::Refused, PqSupport::Ignored] {
+                net.chain.write().await.pq_support = support;
+                let failed = client.sync_and_await().await;
+                assert!(
+                    matches!(
+                        failed,
+                        Err(LightClientError::SyncError(SyncError::WalletNeeds {
+                            wallet_id,
+                            need: SyncNeed::PqBlocks,
+                        })) if wallet_id == imported
+                    ),
+                    "{support:?} {failed:?}"
+                );
+            }
+
+            client.wallet_mut(imported).set_paused(true).await.unwrap();
+            client.sync_and_await().await.unwrap();
+            net.chain.write().await.pq_support = PqSupport::Served;
+            client.wallet_mut(imported).set_paused(false).await.unwrap();
+            client.sync_and_await().await.unwrap();
+            let found = wallet_balance(&client, imported).await;
+            assert_eq!(found, (VALUE, Some(ACTIVATION)));
+        }
+
+        /// A wallet without keys watches more than one address, post-quantum and transparent.
+        #[tokio::test]
+        async fn address_wallet_watches_more_pq_addresses() {
+            use crate::lightclient::error::WalletChangeError;
+            use crate::wallet::{LightWallet, error::WalletImportError};
+
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let third = PqReceiver {
+                parameters: ParameterSet::Bonsai,
+                commitment: [8; 32],
+            };
+            let (_, payment) = pq_transaction(&[], &[(other_receiver(), VALUE), (third, 7)]);
+            mine(&net, vec![payment]).await;
+            net.chain.write().await.mine_empty_blocks(3);
+            let tip = net.chain_height().await;
+            let address = encoded(other_receiver());
+            let imported = client.import_pq_address(&address, ACTIVATION.into()).await;
+            let imported = imported.unwrap();
+            client.sync_and_await().await.unwrap();
+            assert_eq!(wallet_balance(&client, imported).await, (VALUE, Some(tip)));
+
+            let refused = |watched| match watched {
+                Err(WalletChangeError::LightWallet(e)) => e,
+                watched => panic!("the address is not refused: {watched:?}"),
+            };
+            let first = client.wallet_mut(WalletId::FIRST);
+            let with_keys = refused(first.watch_pq_address(&encoded(third)).await);
+            assert!(matches!(with_keys, WalletImportError::HasKeys));
+            let again = client.wallet_mut(imported).watch_pq_address(&address);
+            assert!(matches!(
+                refused(again.await),
+                WalletImportError::AlreadyInWallet(id) if id == imported.first_account()
+            ));
+            let own = encoded(derived(0));
+            let own = client.wallet_mut(imported).watch_pq_address(&own);
+            assert!(matches!(
+                refused(own.await),
+                WalletImportError::AlreadyInWallet(id) if id == ACCOUNT.into()
+            ));
+
+            let third_address = encoded(third);
+            let watched = client.wallet_mut(imported);
+            watched.watch_pq_address(&third_address).await.unwrap();
+            assert_eq!(wallet_balance(&client, imported).await, (0, None));
+            let other_seed = crate::testutils::vectors::seeds::CHIMNEY_BETTER_SEED;
+            let other = LightWallet::from_mnemonic(
+                net.chain_type(),
+                other_seed,
+                NonZeroU32::MIN,
+                ACTIVATION.into(),
+            );
+            let other = other.unwrap();
+            let transparent = other.transparent_addresses().next().unwrap();
+            let watched = client.wallet_mut(imported);
+            watched
+                .watch_transparent_address(transparent)
+                .await
+                .unwrap();
+
+            for _ in 0..2 {
+                client.sync_and_await().await.unwrap();
+                let found = wallet_balance(&client, imported).await;
+                assert_eq!(found, (VALUE + 7, Some(tip)));
+                let summary = client.wallet(imported).summary().await.unwrap();
+                assert_eq!(summary.scanned_height, Some(tip.into()));
+                let exported = client.wallet(imported).export().await.unwrap();
+                assert_eq!(exported.pq_addresses().count(), 2);
+                let addresses: Vec<_> = exported.transparent_addresses().collect();
+                assert_eq!(addresses, [transparent]);
+
+                let bytes = client.serialized_wallets().await.unwrap();
+                let reloaded = crate::wallet::WalletDb::read(&bytes[..], net.chain_type());
+                *client.db().write().await = reloaded.unwrap();
+            }
+        }
+
         #[tokio::test]
         async fn paused_address_finds_its_payments_after_a_resume() {
             let net = net_at_activation().await;

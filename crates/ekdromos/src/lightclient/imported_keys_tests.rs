@@ -40,9 +40,9 @@ use crate::{
     },
 };
 
-const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
+pub(super) const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
 
-async fn ufvk(client: &LightClient) -> String {
+pub(super) async fn ufvk(client: &LightClient) -> String {
     let wallet = client.db().read().await;
     UnifiedFullViewingKey::try_from(wallet.account_keys(ACCOUNT).unwrap())
         .unwrap()
@@ -50,7 +50,7 @@ async fn ufvk(client: &LightClient) -> String {
         .unwrap()
 }
 
-async fn send(net: &MockNet, sender: &mut LightClient, recipient: &str, value: u64) {
+pub(super) async fn send(net: &MockNet, sender: &mut LightClient, recipient: &str, value: u64) {
     sender.sync_and_await().await.unwrap();
     from_inputs::quick_send(sender, vec![(recipient, value, None)])
         .await
@@ -59,7 +59,7 @@ async fn send(net: &MockNet, sender: &mut LightClient, recipient: &str, value: u
 }
 
 /// A host and a guest wallet that paid each other. The guest has shielded and transparent funds.
-async fn host_and_guest(net: &mut MockNet) -> (LightClient, LightClient) {
+pub(super) async fn host_and_guest(net: &mut MockNet) -> (LightClient, LightClient) {
     let host = net.client(HOSPITAL_MUSEUM_SEED).await;
     let mut guest = net.client(CHIMNEY_BETTER_SEED).await;
     let host_address = get_base_address(&host, PoolType::ORCHARD).await;
@@ -90,7 +90,7 @@ async fn host_and_guest(net: &mut MockNet) -> (LightClient, LightClient) {
 }
 
 #[derive(Debug, PartialEq)]
-struct Output {
+pub(super) struct Output {
     output_id: OutputId,
     value: u64,
     spent_by: Option<TxId>,
@@ -100,7 +100,7 @@ struct Output {
 
 /// The shielded notes, coins and outgoing notes of `account_id` in blocks. A re-org leaves the removed
 /// transactions as failed ones until a rescan, so they are not compared.
-async fn outputs(client: &LightClient, account_id: WalletAccountId) -> Vec<Vec<Output>> {
+pub(super) async fn outputs(client: &LightClient, account_id: WalletAccountId) -> Vec<Vec<Output>> {
     outputs_at(client, account_id, true).await
 }
 
@@ -182,7 +182,7 @@ async fn outputs_at(
 }
 
 /// Syncs both wallets and compares the data of one account in each.
-async fn assert_same_data(
+pub(super) async fn assert_same_data(
     shared: &mut LightClient,
     account_id: WalletAccountId,
     own: &mut LightClient,
@@ -451,7 +451,7 @@ async fn key_before_the_first_sync_needs_no_second_scan() {
     }
 }
 
-async fn scanned_heights(client: &LightClient) -> Vec<Option<u32>> {
+pub(super) async fn scanned_heights(client: &LightClient) -> Vec<Option<u32>> {
     let wallet = client.db().read().await;
     let heights = wallet
         .wallets()
@@ -590,7 +590,7 @@ async fn paused_wallet_does_not_change_until_it_is_resumed() {
     assert_eq!(scanned_heights(&host).await, [Some(tip); 2]);
 }
 
-async fn outputs_without_witnesses(
+pub(super) async fn outputs_without_witnesses(
     client: &LightClient,
     account_id: WalletAccountId,
 ) -> Vec<(OutputId, Option<TxId>)> {
@@ -712,7 +712,7 @@ async fn first_wallet_can_be_paused() {
 
 /// The transactions of a wallet as text, for a comparison of all their fields. The ID of the wallet
 /// is not in it, because the same key has another ID in another wallet.
-async fn listed(client: &LightClient, wallet_id: Option<WalletId>) -> (String, String) {
+pub(super) async fn listed(client: &LightClient, wallet_id: Option<WalletId>) -> (String, String) {
     let wallet = client.db().read().await;
     let (summaries, events) = match wallet_id {
         Some(wallet_id) => (
@@ -1051,7 +1051,10 @@ async fn wallet_with_a_seed_is_imported() {
 }
 
 /// The transparent coins of an account, with the transactions that spend them.
-async fn coins(client: &LightClient, account_id: WalletAccountId) -> Vec<(OutputId, u64, bool)> {
+pub(super) async fn coins(
+    client: &LightClient,
+    account_id: WalletAccountId,
+) -> Vec<(OutputId, u64, bool)> {
     let outputs = outputs_at(client, account_id, false).await;
     let coins = outputs[2].iter();
     coins

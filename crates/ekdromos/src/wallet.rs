@@ -123,7 +123,10 @@ impl WalletDb {
             BlockHeight::from_u32(birthday.into()),
             unified_key_store,
         );
-        first.add_first_addresses(zip32::AccountId::ZERO)?;
+        let accounts: Vec<_> = first.accounts().map(|(account, _)| account).collect();
+        for account in accounts {
+            first.add_first_addresses(account)?;
+        }
         let wallet = Self::from_parts(
             chain_type,
             BTreeMap::from([(WalletId::FIRST, first)]),
@@ -215,36 +218,10 @@ impl WalletDb {
             .collect()
     }
 
-    /// What recovers the first wallet. It does not include the imported
-    /// wallets, which the app must import again.
+    /// What recovers the first wallet. [`Self::recovery_info_of`] has the other wallets.
     #[must_use]
     pub fn recovery_info(&self) -> Option<RecoveryInfo> {
-        Some(RecoveryInfo {
-            seed_phrase: self.mnemonic_phrase()?,
-            birthday: self.birthday().into(),
-            no_of_accounts: self.first_wallet().unified_key_store.len() as u32,
-        })
-    }
-
-    /// Derives the next account of the seed.
-    #[allow(clippy::result_large_err)]
-    pub fn create_new_account(&mut self) -> Result<(), WalletError> {
-        let chain_type = self.chain_type;
-        let mnemonic = self.mnemonic().ok_or(WalletError::MnemonicNotFound)?;
-        let last_account = self.first_wallet().unified_key_store.keys().next_back();
-        let account_id = last_account.map_or(Ok(zip32::AccountId::ZERO), |last_account| {
-            last_account
-                .next()
-                .ok_or(WalletError::AccountCreationFailed)
-        })?;
-        let keys = UnifiedKeyStore::new_from_mnemonic(chain_type, mnemonic, account_id)?;
-        self.wallets
-            .entry(WalletId::FIRST)
-            .and_modify(|light_wallet| {
-                light_wallet.unified_key_store.insert(account_id, keys);
-            });
-
-        Ok(())
+        self.first_wallet().recovery_info()
     }
 
     /// Records a change to the wallet state, so the next [`disk::WalletSerializer::serialize_changes`]

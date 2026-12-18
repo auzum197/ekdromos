@@ -17,7 +17,7 @@ use crate::{
     client::{self, FetchRequest},
     engine::SyncStateOps as _,
     error::{ScanError, ServerError, SyncError},
-    keys::{KeyringAccountId, transparent::TransparentAddressId},
+    keys::{WalletAccountId, transparent::TransparentAddressId},
     scan::task::ScanTask,
     wallet::{
         KeyIdInterface as _, TreeBounds,
@@ -67,7 +67,7 @@ where
 pub(crate) fn create_scan_task<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     nullifier_map_limit_exceeded: bool,
 ) -> Result<Option<ScanTask>, SyncError<W::Error>>
 where

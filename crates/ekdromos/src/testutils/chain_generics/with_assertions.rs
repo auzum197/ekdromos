@@ -135,7 +135,7 @@ where
             .height as u32,
     );
     let last_known_chain_height = sender
-        .wallet()
+        .db()
         .read()
         .await
         .chain
@@ -269,7 +269,7 @@ where
         // chain scan shows the same
         sender.sync_and_await().await.unwrap();
         let last_known_chain_height = sender
-            .wallet()
+            .db()
             .read()
             .await
             .chain

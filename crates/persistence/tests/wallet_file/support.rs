@@ -13,13 +13,13 @@ use zip32::AccountId;
 
 use ekdromos_common::chain::ChainType;
 use ekdromos_common::keys::{
-    DEFAULT_ADDRESS_REVISION, KeyringId, TransparentScope, UnifiedAddressSpec, UnifiedKeyStore,
+    DEFAULT_ADDRESS_REVISION, TransparentScope, UnifiedAddressSpec, UnifiedKeyStore, WalletId,
 };
 use ekdromos_common::price::PriceList;
 
 use ekdromos_persistence::encryption::{Argon2Params, EncryptionConfig, EncryptionSession};
 use ekdromos_persistence::{
-    AccountRecord, ChainState, KeyringRecord, WalletFile, WalletFileRef, WalletSettings,
+    AccountRecord, ChainState, WalletFile, WalletFileRef, WalletRecord, WalletSettings,
 };
 
 /// How long a single mutated read is allowed to run before it counts as a hang.
@@ -80,7 +80,7 @@ pub fn fresh(chain_type: ChainType, seed: u8) -> WalletFile {
         )]),
         pq_receivers: Vec::new(),
     };
-    let keyring = KeyringRecord {
+    let light_wallet = WalletRecord {
         name: String::new(),
         mnemonic: Some(phrase),
         birthday: BlockHeight::from_u32(2_000_000),
@@ -90,22 +90,22 @@ pub fn fresh(chain_type: ChainType, seed: u8) -> WalletFile {
     WalletFile {
         read_version: WalletFile::VERSION,
         chain_type,
-        keyrings: BTreeMap::from([(KeyringId::FIRST, keyring)]),
+        wallets: BTreeMap::from([(WalletId::FIRST, light_wallet)]),
         chain: ChainState::new(),
         wallet_settings: WalletSettings::default(),
         price_list: PriceList::new(),
     }
 }
 
-/// The account `index` of the first keyring.
+/// The account `index` of the first wallet.
 pub fn account(file: &WalletFile, index: u32) -> &AccountRecord {
-    &file.keyrings[&KeyringId::FIRST].accounts[&AccountId::try_from(index).unwrap()]
+    &file.wallets[&WalletId::FIRST].accounts[&AccountId::try_from(index).unwrap()]
 }
 
-/// The account `index` of the first keyring.
+/// The account `index` of the first wallet.
 pub fn account_mut(file: &mut WalletFile, index: u32) -> &mut AccountRecord {
-    file.keyrings
-        .get_mut(&KeyringId::FIRST)
+    file.wallets
+        .get_mut(&WalletId::FIRST)
         .unwrap()
         .accounts
         .get_mut(&AccountId::try_from(index).unwrap())

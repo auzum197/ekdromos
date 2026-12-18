@@ -1,4 +1,4 @@
-//! Core module, containing `crate::wallet::LightWallet` with methods for all wallet functionality.
+//! The wallets of a client: their keys, addresses, balances and transactions.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -11,26 +11,27 @@ use zcash_protocol::consensus::{BlockHeight, Parameters};
 
 use ekdromos_common::price::PriceList;
 use pepper_sync::{
-    keys::{KeyringId, transparent::TransparentAddressId},
+    keys::{WalletId, transparent::TransparentAddressId},
     wallet::{ShardTrees, SyncState, WalletTransaction},
 };
 
 use crate::config::{ChainType, WalletConfig};
 use chain::ChainState;
 use error::{PriceError, WalletError};
-use keyring::Keyring;
 use keys::unified::{UnifiedKeyStore, WalletUnifiedAddress, WalletUnifiedAddressId};
+use light_wallet::LightWallet;
 use locks::OutputLocks;
 
 pub mod error;
 pub mod utils;
 
-// these mods contain pieces of the impl LightWallet
+// these mods contain pieces of the impl WalletDb
 pub mod balance;
 mod chain;
+mod db;
 pub mod disk;
-pub mod keyring;
 pub mod keys;
+pub mod light_wallet;
 mod locks;
 pub mod output;
 pub mod pq;
@@ -41,6 +42,12 @@ pub mod transaction;
 mod zcb_traits;
 
 pub use ekdromos_persistence::{WalletSettings, encryption};
+
+// An app has no use for the type, so only the tests can name it.
+#[cfg(any(test, feature = "testutils"))]
+pub use db::WalletDb;
+#[cfg(not(any(test, feature = "testutils")))]
+pub(crate) use db::WalletDb;
 pub use pepper_sync::config::{
     PerformanceLevel, SyncConfig, TransparentAddressDiscovery, TransparentAddressDiscoveryScopes,
     UnrecognizedBundlePolicy,
@@ -72,7 +79,7 @@ impl std::fmt::Display for RecoveryInfo {
     }
 }
 
-/// Base data required to construct a new [`crate::wallet::LightWallet`].
+/// Base data required to construct a new [`crate::wallet::WalletDb`].
 pub(crate) struct WalletBase {
     pub(crate) unified_key_store: BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     pub(crate) mnemonic: Option<Mnemonic>,
@@ -80,36 +87,7 @@ pub(crate) struct WalletBase {
     pub(crate) wallet_settings: WalletSettings,
 }
 
-/// In-memory wallet data struct
-///
-/// The `mnemonic` can be `None` in the case of a wallet created directly from UFVKs or USKs.
-///
-/// As no relevant transactions related to this wallet will exist below the wallet's birthday, sync will start from
-/// `birthday` block height.
-///
-/// Every change to wallet state due to sync, send or creating addresses is counted.
-/// A [`disk::WalletEncoder`] returns the bytes to be persisted when the count has moved since the last save. A [`crate::lightclient::LightClient`] saves its wallet this way without being asked.
-#[derive(Debug)]
-pub struct LightWallet {
-    /// Blockchain network type
-    chain_type: ChainType,
-    /// It always has [`KeyringId::FIRST`]. Only that one can have a mnemonic.
-    keyrings: BTreeMap<KeyringId, Keyring>,
-    pub(crate) chain: ChainState,
-    pub wallet_settings: WalletSettings,
-    /// The current and historical daily price of zec.
-    pub price_list: PriceList,
-    /// The proposal the test harness is about to send. The wallet is watch-only, so this
-    /// exists only for the tests.
-    #[cfg(any(test, feature = "testutils"))]
-    pub(crate) send_proposal: Option<crate::testutils::send::proposal::StoredProposal>,
-    /// Advisory output locks held by in-flight proposals. Not persisted.
-    output_locks: OutputLocks,
-    /// Counts changes to the wallet state.
-    changes: watch::Sender<u64>,
-}
-
-impl LightWallet {
+impl WalletDb {
     /// Create a new in-memory wallet from [`crate::config::WalletConfig`].
     #[allow(clippy::result_large_err)]
     pub fn new(chain_type: ChainType, wallet_config: WalletConfig) -> Result<Self, WalletError> {
@@ -139,33 +117,33 @@ impl LightWallet {
             ));
         }
 
-        let first = Keyring::new(
+        let first = LightWallet::new(
             mnemonic,
             BlockHeight::from_u32(birthday.into()),
             unified_key_store,
         );
         let mut wallet = Self::from_parts(
             chain_type,
-            BTreeMap::from([(KeyringId::FIRST, first)]),
+            BTreeMap::from([(WalletId::FIRST, first)]),
             ChainState::new(),
             wallet_settings,
             PriceList::new(),
         );
-        wallet.add_first_addresses(KeyringId::FIRST.first_account())?;
+        wallet.add_first_addresses(WalletId::FIRST.first_account())?;
 
         Ok(wallet)
     }
 
     fn from_parts(
         chain_type: ChainType,
-        keyrings: BTreeMap<KeyringId, Keyring>,
+        wallets: BTreeMap<WalletId, LightWallet>,
         chain: ChainState,
         wallet_settings: WalletSettings,
         price_list: PriceList,
     ) -> Self {
         Self {
             chain_type,
-            keyrings,
+            wallets,
             chain,
             wallet_settings,
             price_list,
@@ -176,10 +154,10 @@ impl LightWallet {
         }
     }
 
-    /// The birthday of the keyring that the wallet was created with.
+    /// The birthday of the first wallet.
     #[must_use]
     pub fn birthday(&self) -> BlockHeight {
-        self.first_keyring().birthday
+        self.first_wallet().birthday
     }
 
     #[must_use]
@@ -207,7 +185,7 @@ impl LightWallet {
     /// Returns the wallet's mnemonic for internal operations.
     #[must_use]
     pub(crate) fn mnemonic(&self) -> Option<&Mnemonic> {
-        self.first_keyring().mnemonic.as_ref()
+        self.first_wallet().mnemonic.as_ref()
     }
 
     #[must_use]
@@ -236,14 +214,14 @@ impl LightWallet {
             .collect()
     }
 
-    /// What recovers the keyring that the wallet was created with. It does not include the imported
-    /// keyrings, which the app must import again.
+    /// What recovers the first wallet. It does not include the imported
+    /// wallets, which the app must import again.
     #[must_use]
     pub fn recovery_info(&self) -> Option<RecoveryInfo> {
         Some(RecoveryInfo {
             seed_phrase: self.mnemonic_phrase()?,
             birthday: self.birthday().into(),
-            no_of_accounts: self.first_keyring().unified_key_store.len() as u32,
+            no_of_accounts: self.first_wallet().unified_key_store.len() as u32,
         })
     }
 
@@ -252,16 +230,18 @@ impl LightWallet {
     pub fn create_new_account(&mut self) -> Result<(), WalletError> {
         let chain_type = self.chain_type;
         let mnemonic = self.mnemonic().ok_or(WalletError::MnemonicNotFound)?;
-        let last_account = self.first_keyring().unified_key_store.keys().next_back();
+        let last_account = self.first_wallet().unified_key_store.keys().next_back();
         let account_id = last_account.map_or(Ok(zip32::AccountId::ZERO), |last_account| {
             last_account
                 .next()
                 .ok_or(WalletError::AccountCreationFailed)
         })?;
         let keys = UnifiedKeyStore::new_from_mnemonic(chain_type, mnemonic, account_id)?;
-        self.keyrings.entry(KeyringId::FIRST).and_modify(|keyring| {
-            keyring.unified_key_store.insert(account_id, keys);
-        });
+        self.wallets
+            .entry(WalletId::FIRST)
+            .and_modify(|light_wallet| {
+                light_wallet.unified_key_store.insert(account_id, keys);
+            });
 
         Ok(())
     }

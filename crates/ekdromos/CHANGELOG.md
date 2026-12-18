@@ -10,28 +10,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Added
-- A wallet can have more than one keyring. Each has its own name, birthday, accounts, balances and
-  scan progress, and all share the blocks, transactions and note commitment trees.
-  - `import_ufvk` of `LightWallet` and `LightClient` adds a unified full viewing key. When the other
-    keyrings are at the chain tip, sync scans the blocks from its birthday. All keyrings that are
-    behind share one download. `SyncEvent::KeyringScanned` reports the progress. The notes of the key
-    are not spendable until this scan is complete.
-  - `import_pq_address` of `LightWallet` and `LightClient` watches the post-quantum receiver of an
-    address that is unrelated to the other keys.
-  - `set_keyring_paused` of `LightWallet` and `LightClient` excludes a keyring from sync. Its data
-    stays as of one block. After a resume, the next sync scans the missed blocks. The client applies
-    a pause at once: it stops a running sync and starts it again without the keyring.
-  - `remove_keyring` of `LightWallet` and `LightClient` removes a keyring with its notes, coins,
-    addresses and the transactions that only it has. The first keyring cannot be removed.
-  - `keyring_transaction_summaries` and `keyring_wallet_events` of `LightWallet` and `LightClient`
-    give the transactions of one keyring, as a wallet with only its keys has them.
-- `LightClient::export_view_only`, `LightWallet::write_view_only` and
-  `wallet::disk::WalletEncoder::encode_view_only`: the wallet without its seed and spending keys. The
-  copy has all keyrings and all scanned data.
-  - `rename_keyring` of `LightWallet` and `LightClient` sets the name.
-  - `LightWallet::keyrings` lists the keyrings, with the last block that each balance includes.
-- `LightWallet::accounts` and `LightWallet::account_keys`.
-- `LightClient::encoded_wallet`: the wallet in the encoding of its store, for a backup.
+- A `LightClient` can have more than one wallet. Each has its own name, birthday, accounts, balances
+  and scan progress. All share the blocks, the transactions, the note commitment trees and the sync.
+  - `LightClient::import_ufvk` adds a wallet for a unified full viewing key. When the other wallets
+    are at the chain tip, sync scans the blocks from its birthday. All wallets that are behind share
+    one download. `SyncEvent::WalletScanned` reports the progress. The notes of the key are not
+    spendable until this scan is complete.
+  - `LightClient::import_pq_address` adds a wallet for the post-quantum receiver of an address that is
+    unrelated to the other keys.
+  - `LightClient::wallets` lists the wallets, with the last block that each balance includes.
+  - `LightClient::wallet` gives a `lightclient::WalletHandle` to read one wallet: `summary`, `balance`,
+    `pq_balance`, `transactions`, `events`, `viewing_key` and `default_receivers`. The transactions of
+    one wallet are those that a client with only this wallet has.
+  - `LightClient::wallet_mut` gives a `lightclient::WalletHandleMut` to change one wallet.
+    - `set_paused` excludes it from sync. Its data stays as of one block. A running sync is stopped
+      and started again without the wallet. After a resume, sync scans the missed blocks.
+    - `remove` removes it with its notes, coins, addresses and the transactions that only it has. The
+      first wallet cannot be removed.
+    - `rename` sets its name.
+- `LightClient::export_view_only`: the wallets without their seed and spending keys, in the encoding
+  of a store. The copy has all wallets and all scanned data.
+- `LightClient::encoded_wallet`: the wallets in the encoding of the store, for a backup.
+- `LightClient::has_spending_keys`, `sync_status`, `note_summaries`, `coin_summaries` and
+  `pq_coin_summaries`.
+- `LightClient::is_encrypted`, `set_passphrase` and `remove_passphrase`.
 - `wallet::keys::unified::encode_unified_address`, `default_encoding`, `Revision` and
   `DEFAULT_ADDRESS_REVISION`,
   re-exported from `ekdromos_common`. Revision 2 of ZIP 316 gives a `zu` or `tu` address. It is
@@ -81,20 +83,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `moved_to` in the JSON of a transaction summary: the destination pool of a pool move, or null.
 
 ### Changed
-- The fields of `LightWallet` with keys and chain data are private. `wallet_transactions`,
-  `sync_state` and `shard_trees` are now methods that return a reference. `accounts` and
-  `account_keys` replace `unified_key_store`. For the other data and for write access, use the
-  getters of the `pepper_sync::wallet::traits`.
-- The account IDs of notes, coins, addresses and summaries are a `wallet::keys::KeyringAccountId`,
+- `wallet::LightWallet` is no longer public. A `LightClient` now has one or more wallets, and the
+  type that held one wallet is the private container of all of them. Use the methods of
+  `LightClient` and of its wallet handles. `LightClient::wallet()`, which gave the lock, is removed.
+  The entries of this version that name `LightWallet` describe functions that the client also has.
+- To read stored wallets without a network, open a `LightClient` from a builder with no sources.
+- The example `address_signature_wallet` is removed. `address_signature_lc` shows the same with a
+  client.
+- The account IDs of notes, coins, addresses and summaries are a `wallet::keys::WalletAccountId`,
   formerly a `zip32::AccountId`. Methods with an account parameter take both. A `zip32::AccountId`
-  is an account of `KeyringId::FIRST`, the keyring that the wallet was created with.
-- `LightWallet::transparent_addresses` returns the map by value.
-- `wallet::disk::WalletEncoder` encrypts and encodes the wallet. It replaces `LightWallet::save`,
-  `is_encrypted`, `set_passphrase`, `set_passphrase_with_params`, `change_passphrase` and
-  `remove_passphrase`. `LightWallet::new` has no encryption parameter, and
-  `LightWallet::read_encrypted` also returns the encoder. For a wallet in a `LightClient`, use
-  `is_encrypted`, `set_passphrase` and `remove_passphrase` of the client.
-- The wallet file layout is version 44. It has a list of keyrings with their accounts, and then the
+  is an account of `WalletId::FIRST`, the wallet that the client was created with.
+- `LightClient::transparent_addresses` has the addresses of all wallets.
+- The wallet file layout is version 44. It has a list of wallets with their accounts, and then the
   data that they share. Layouts 41 to 43 are still read. Earlier releases cannot read layout 44.
 - `LightWallet::unified_addresses` and `LightClient::unified_addresses` include the post-quantum
   `tu` addresses from NU8. The key is a `wallet::keys::unified::WalletUnifiedAddressId`, formerly a

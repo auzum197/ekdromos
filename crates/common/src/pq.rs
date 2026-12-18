@@ -16,7 +16,7 @@ use zcash_transparent::pq::{ParameterSet, single_key};
 use zip32::AccountId;
 use zpq_keys::{PqKeyIndex, PqKeyPolicy, PqSigner as _, PqSignerError, SeedPqSigner};
 
-use crate::{chain::ChainType, keys::KeyringId};
+use crate::{chain::ChainType, keys::WalletId};
 
 mod ledger;
 
@@ -50,11 +50,11 @@ impl PqReceiver {
     }
 }
 
-/// The receivers that a keyring watches.
+/// The receivers that a wallet watches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchedReceivers {
-    /// The keyring.
-    pub keyring_id: KeyringId,
+    /// The wallet.
+    pub wallet_id: WalletId,
     /// The first block that can pay a receiver.
     pub birthday: BlockHeight,
     /// Each receiver with its key.

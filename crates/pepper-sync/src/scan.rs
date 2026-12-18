@@ -8,7 +8,7 @@ use orchard::tree::MerkleHashOrchard;
 use task::ScanTask;
 use tokio::sync::mpsc;
 
-use crate::keys::KeyringAccountId;
+use crate::keys::WalletAccountId;
 use chain_router::chain::{CompactAction, CompactBlock, CompactTx};
 use incrementalmerkletree::Position;
 use zcash_keys::keys::UnifiedFullViewingKey;
@@ -158,7 +158,7 @@ async fn boundary_frontiers(
 pub(crate) async fn scan<P>(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &P,
-    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     scan_task: ScanTask,
     max_batch_outputs: usize,
 ) -> Result<ScanResults, ScanError>

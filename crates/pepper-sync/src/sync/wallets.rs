@@ -1,0 +1,82 @@
+//! Which wallets the normal scan covers, and from which block the others must be scanned.
+//!
+//! A wallet without a next block is active: the shared scan ranges apply to it. The others are
+//! behind. They were imported or paused while the wallet scanned blocks without their keys.
+
+use std::collections::HashMap;
+
+use zcash_keys::keys::UnifiedFullViewingKey;
+use zcash_protocol::consensus::BlockHeight;
+
+use crate::{
+    keys::WalletAccountId,
+    wallet::traits::{SyncWallet, WalletScanState},
+};
+
+/// Selects the active wallets at the start of a session.
+pub(super) fn select_active<W: SyncWallet>(wallet: &mut W) -> Result<(), W::Error> {
+    let sync_state = wallet.get_sync_state()?;
+    let heights = sync_state
+        .fully_scanned_height()
+        .zip(sync_state.last_known_chain_height());
+    let Some((fully_scanned, chain_height)) = heights else {
+        return reset(wallet);
+    };
+    for scan_state in wallet.get_wallet_scan_states()? {
+        let next_block = match scan_state.next_block {
+            None if scan_state.is_paused => Some(fully_scanned + 1),
+            Some(next) if !scan_state.is_paused && fully_scanned == chain_height => {
+                (next <= chain_height).then_some(next)
+            }
+            next_block => next_block,
+        };
+        wallet.set_next_block(scan_state.wallet_id, next_block)?;
+    }
+    Ok(())
+}
+
+/// Records that no block is scanned for any wallet.
+pub(super) fn reset<W: SyncWallet>(wallet: &mut W) -> Result<(), W::Error> {
+    for scan_state in wallet.get_wallet_scan_states()? {
+        let next_block = scan_state.is_paused.then_some(scan_state.birthday);
+        wallet.set_next_block(scan_state.wallet_id, next_block)?;
+    }
+    Ok(())
+}
+
+/// Records that the blocks above `height` were replaced.
+pub(super) fn rewind<W: SyncWallet>(wallet: &mut W, height: BlockHeight) -> Result<(), W::Error> {
+    for scan_state in wallet.get_wallet_scan_states()? {
+        if let Some(next_block) = scan_state.next_block.filter(|next| *next > height + 1) {
+            let birthday = scan_state.birthday;
+            wallet.set_next_block(
+                scan_state.wallet_id,
+                Some(next_block.min(birthday.max(height + 1))),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The viewing keys of the active wallets.
+pub(super) fn active_ufvks<W: SyncWallet>(
+    wallet: &W,
+) -> Result<HashMap<WalletAccountId, UnifiedFullViewingKey>, W::Error> {
+    let behind: Vec<_> = wallet
+        .get_wallet_scan_states()?
+        .into_iter()
+        .filter(|scan_state| scan_state.next_block.is_some())
+        .map(|scan_state| scan_state.wallet_id)
+        .collect();
+    let mut ufvks = wallet.get_unified_full_viewing_keys()?;
+    ufvks.retain(|account_id, _| !behind.contains(&account_id.wallet_id));
+    Ok(ufvks)
+}
+
+/// The wallets that are behind and that the user did not pause.
+#[cfg(not(feature = "darkside_test"))]
+pub(super) fn behind<W: SyncWallet>(wallet: &W) -> Result<Vec<WalletScanState>, W::Error> {
+    let mut scan_states = wallet.get_wallet_scan_states()?;
+    scan_states.retain(|scan_state| scan_state.next_block.is_some() && !scan_state.is_paused);
+    Ok(scan_states)
+}

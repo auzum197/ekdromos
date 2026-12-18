@@ -7,7 +7,7 @@ use zcash_client_backend::proposal::{Proposal, Step};
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::value::Zatoshis;
 
-use crate::{lightclient::LightClient, wallet::LightWallet};
+use crate::{lightclient::LightClient, wallet::WalletDb};
 
 #[allow(missing_docs)] // error types document themselves
 #[derive(Debug, thiserror::Error)]
@@ -20,7 +20,7 @@ pub enum ProposalToTransactionRecordComparisonError {
 
 /// compares a proposal with a fulfilled record and returns the agreed fee
 pub fn compare_fee<NoteRef>(
-    wallet: &LightWallet,
+    wallet: &WalletDb,
     transaction: &WalletTransaction,
     step: &Step<NoteRef>,
 ) -> Result<Zatoshis, ProposalToTransactionRecordComparisonError> {
@@ -75,9 +75,9 @@ pub async fn for_each_proposed_transaction<N, Res>(
     client: &LightClient,
     proposal: &Proposal<zcash_primitives::transaction::fees::zip317::FeeRule, N>,
     txids: &NonEmpty<TxId>,
-    f: fn(&LightWallet, &WalletTransaction, &Step<N>) -> Res,
+    f: fn(&WalletDb, &WalletTransaction, &Step<N>) -> Res,
 ) -> Vec<Result<Res, LookupRecordsPairStepsError>> {
-    let wallet = client.wallet().read().await;
+    let wallet = client.db().read().await;
 
     let mut step_results = vec![];
     for (step_number, step) in proposal.steps().iter().enumerate() {

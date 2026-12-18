@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use zip32::DiversifierIndex;
 
-use crate::keys::{KeyringAccountId, KeyringId};
+use crate::keys::{WalletAccountId, WalletId};
 use orchard::tree::MerkleHashOrchard;
 use shardtree::ShardTree;
 use shardtree::store::memory::MemoryShardStore;
@@ -29,16 +29,16 @@ use crate::{Ironwood, Orchard, Sapling, SyncDomain, client, set_transactions_fai
 
 use super::ScanTarget;
 
-/// How far the shielded and legacy transparent outputs of a keyring are scanned.
+/// How far the shielded and legacy transparent outputs of a wallet are scanned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyringScanState {
-    /// The keyring.
-    pub keyring_id: KeyringId,
-    /// The first block that can have an output of the keyring.
+pub struct WalletScanState {
+    /// The wallet.
+    pub wallet_id: WalletId,
+    /// The first block that can have an output of the wallet.
     pub birthday: BlockHeight,
-    /// Whether the user excluded the keyring from sync.
+    /// Whether the user excluded the wallet from sync.
     pub is_paused: bool,
-    /// The first block that is not scanned for the keyring. `None` if the scan ranges of the wallet
+    /// The first block that is not scanned for the wallet. `None` if the shared scan ranges
     /// apply to it.
     pub next_block: Option<BlockHeight>,
 }
@@ -48,8 +48,8 @@ pub trait SyncWallet {
     /// Errors associated with interfacing the sync engine with wallet data
     type Error: std::fmt::Debug + std::fmt::Display + std::error::Error;
 
-    /// Returns the first block that can have a shielded or transparent output of a keyring without
-    /// [`KeyringScanState::next_block`].
+    /// Returns the first block that can have a shielded or transparent output of a wallet without
+    /// [`WalletScanState::next_block`].
     fn get_birthday(&self) -> Result<BlockHeight, Self::Error>;
 
     /// Returns a reference to wallet sync state.
@@ -58,13 +58,13 @@ pub trait SyncWallet {
     /// Returns a mutable reference to wallet sync state.
     fn get_sync_state_mut(&mut self) -> Result<&mut SyncState, Self::Error>;
 
-    /// Returns the scan state of each keyring with viewing keys.
-    fn get_keyring_scan_states(&self) -> Result<Vec<KeyringScanState>, Self::Error>;
+    /// Returns the scan state of each wallet with viewing keys.
+    fn get_wallet_scan_states(&self) -> Result<Vec<WalletScanState>, Self::Error>;
 
-    /// Sets [`KeyringScanState::next_block`] of a keyring.
+    /// Sets [`WalletScanState::next_block`] of a wallet.
     fn set_next_block(
         &mut self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
         next_block: Option<BlockHeight>,
     ) -> Result<(), Self::Error>;
 
@@ -78,18 +78,18 @@ pub trait SyncWallet {
     /// whose seed the wallet holds.
     fn add_pq_receivers(&mut self) -> Result<(), Self::Error>;
 
-    /// Returns the post-quantum receivers of each keyring that has any and is not paused.
+    /// Returns the post-quantum receivers of each wallet that has any and is not paused.
     fn get_watched_pq_receivers(&self) -> Result<Vec<WatchedReceivers>, Self::Error>;
 
     /// Returns all unified full viewing keys known to this wallet.
     fn get_unified_full_viewing_keys(
         &self,
-    ) -> Result<HashMap<KeyringAccountId, UnifiedFullViewingKey>, Self::Error>;
+    ) -> Result<HashMap<WalletAccountId, UnifiedFullViewingKey>, Self::Error>;
 
     /// Add orchard address to wallet's unified address list.
     fn add_orchard_address(
         &mut self,
-        account_id: KeyringAccountId,
+        account_id: WalletAccountId,
         address: orchard::Address,
         diversifier_index: DiversifierIndex,
     ) -> Result<(), Self::Error>;
@@ -97,7 +97,7 @@ pub trait SyncWallet {
     /// Add sapling address to wallet's unified address list.
     fn add_sapling_address(
         &mut self,
-        account_id: KeyringAccountId,
+        account_id: WalletAccountId,
         address: sapling_crypto::PaymentAddress,
         diversifier_index: DiversifierIndex,
     ) -> Result<(), Self::Error>;

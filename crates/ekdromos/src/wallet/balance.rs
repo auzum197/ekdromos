@@ -1,6 +1,6 @@
-//! Balance methods and types for `crate::wallet::LightWallet`.
+//! Balance methods and types for `crate::wallet::WalletDb`.
 
-use pepper_sync::keys::KeyringAccountId;
+use pepper_sync::keys::WalletAccountId;
 use pepper_sync::wallet::{
     IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OutputInterface, SaplingNote,
     TransparentCoin, WalletTransaction,
@@ -12,7 +12,7 @@ use zcash_protocol::{PoolType, value::Zatoshis};
 use crate::utils;
 
 use super::{
-    LightWallet,
+    WalletDb,
     error::{BalanceError, KeyError},
     keys::unified::UnifiedKeyStore,
 };
@@ -142,7 +142,7 @@ fn format_zatoshis(zatoshis: Zatoshis) -> String {
     formatted.chars().rev().collect()
 }
 
-impl LightWallet {
+impl WalletDb {
     /// Checks if a transparent output has reached coinbase maturity.
     ///
     /// Returns `true` if the output can be included in balance calculations:
@@ -187,7 +187,7 @@ impl LightWallet {
 
     pub fn account_balance(
         &self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<AccountBalance, BalanceError> {
         let account_id = account_id.into();
         let confirmed_orchard_balance =
@@ -278,7 +278,7 @@ impl LightWallet {
     pub fn get_filtered_balance<Op, F>(
         &self,
         filter_function: F,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
@@ -346,7 +346,7 @@ impl LightWallet {
     pub fn get_filtered_balance_mut<Op, F>(
         &self,
         mut filter_function: F,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
@@ -412,7 +412,7 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn confirmed_balance<Op>(
         &self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
@@ -438,7 +438,7 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn confirmed_balance_excluding_dust<Op>(
         &self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
@@ -465,7 +465,7 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn unconfirmed_balance<Op>(
         &self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
@@ -488,7 +488,7 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn unconfirmed_balance_excluding_dust<Op>(
         &self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
     ) -> Result<Zatoshis, BalanceError>
     where
         Op: OutputInterface,
@@ -522,7 +522,7 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn spendable_balance<N>(
         &self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
         include_potentially_spent_notes: bool,
     ) -> Result<Zatoshis, BalanceError>
     where
@@ -548,7 +548,7 @@ impl LightWallet {
                     && self.can_build_witness::<N>(transaction.status().get_height(), anchor_height)
                     && (include_potentially_spent_notes
                         || self.note_spends_confirmed(
-                            account_id.keyring_id,
+                            account_id.wallet_id,
                             transaction.status().get_height(),
                             spend_horizon,
                             note.refetch_nullifier_ranges(),
@@ -571,7 +571,7 @@ impl LightWallet {
     /// - the balance summation exceeds the valid range of zatoshis
     pub fn shielded_spendable_balance(
         &self,
-        account_id: impl Into<KeyringAccountId>,
+        account_id: impl Into<WalletAccountId>,
         include_potentially_spent_notes: bool,
     ) -> Result<Zatoshis, BalanceError> {
         let account_id = account_id.into();

@@ -7,7 +7,7 @@
 //! and no spend. This builder fabricates exactly those invariants.
 //!
 //! Beyond proposing, the wallets can BUILD transactions offline
-//! (`LightWallet::calculate_transactions`, the build-without-transmit
+//! (`WalletDb::calculate_transactions`, the build-without-transmit
 //! seam of the protection audit's gap remediation plan): each fabricated
 //! note is addressed to the wallet's own keys and its commitment is
 //! appended to the corresponding shard tree at the note's claimed
@@ -42,9 +42,9 @@ use crate::mocks::SaplingCryptoNoteBuilder;
 use crate::mocks::nullifier::{OrchardNullifierBuilder, SaplingNullifierBuilder};
 use crate::mocks::orchard_note::OrchardCryptoNoteBuilder;
 use crate::testutils::default_test_wallet_settings;
-use crate::wallet::LightWallet;
+use crate::wallet::WalletDb;
 
-/// Builds an offline [`LightWallet`] whose fabricated orchard funds pass
+/// Builds an offline [`WalletDb`] whose fabricated orchard funds pass
 /// every spendability gate, so `propose_send` (and balance/summary logic)
 /// work without a network.
 pub struct SyntheticWalletBuilder {
@@ -112,7 +112,7 @@ impl SyntheticWalletBuilder {
     }
 
     /// Assembles the wallet.
-    pub fn build(&self) -> LightWallet {
+    pub fn build(&self) -> WalletDb {
         assert!(
             self.tip as usize
                 > self.ironwood_note_values.len()
@@ -122,7 +122,7 @@ impl SyntheticWalletBuilder {
                     + 1,
             "tip must exceed the highest note confirmation height"
         );
-        let mut wallet = LightWallet::new(
+        let mut wallet = WalletDb::new(
             ChainType::Regtest(self.activation_heights),
             WalletConfig::MnemonicPhrase {
                 mnemonic_phrase: self.mnemonic.clone(),
@@ -371,7 +371,7 @@ impl SyntheticWalletBuilder {
 /// derived from the wallet's own orchard key, so a transaction that later
 /// spends one of these notes is matched by nullifier and the note is marked
 /// spent.
-pub fn inject_confirmed_orchard_notes(wallet: &mut LightWallet, count: u32, value: u64, tip: u32) {
+pub fn inject_confirmed_orchard_notes(wallet: &mut WalletDb, count: u32, value: u64, tip: u32) {
     let orchard_fvk: orchard::keys::FullViewingKey = wallet
         .account_keys(zip32::AccountId::ZERO)
         .expect("account zero exists")

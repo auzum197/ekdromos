@@ -13,6 +13,7 @@ use ekdromos::lightclient::store::FileStore;
 use ekdromos::lightclient::{Encryption, LightClient, Unlock};
 use ekdromos::wallet::WalletSettings;
 use ekdromos::wallet::encryption::{Argon2Params, EncryptionConfig};
+use ekdromos::wallet::keys::WalletId;
 use ekdromos::wallet::keys::unified::{
     DEFAULT_ADDRESS_REVISION, ReceiverSelection, Revision, WalletUnifiedAddressId,
     default_encoding, encode_unified_address,
@@ -375,19 +376,17 @@ impl Backend {
         };
         let lc = opened?;
         let wallet_path = self.config.wallet_path(network);
-        let has_orchard = {
-            let wallet = lc.wallet().read().await;
-            if wallet.accounts().any(|(_, k)| k.is_spending_key()) {
-                return Err(
-                    "this wallet file holds spending keys; watchonly-tui only opens watch-only wallets"
-                        .into(),
-                );
-            }
-            let Some(keys) = wallet.account_keys(zip32::AccountId::ZERO) else {
-                return Err("the wallet file has no viewing key".into());
-            };
-            keys.default_receivers().is_some_and(|r| r.orchard)
+        if lc.has_spending_keys().await {
+            return Err(
+                "this wallet file holds spending keys; watchonly-tui only opens watch-only wallets"
+                    .into(),
+            );
+        }
+        let first = lc.wallet(WalletId::FIRST);
+        let Ok(receivers) = first.default_receivers(zip32::AccountId::ZERO).await else {
+            return Err("the wallet file has no viewing key".into());
         };
+        let has_orchard = receivers.is_some_and(|r| r.orchard);
         self.network = network;
         let info = WalletInfo {
             network,
@@ -499,7 +498,7 @@ impl Backend {
                     + u64::from(already_scanned_ironwood_outputs),
                 scanned_blocks: u64::from(already_scanned_blocks),
             }),
-            SyncEvent::KeyringScanned {
+            SyncEvent::WalletScanned {
                 scanned_height,
                 end_height,
                 ..
@@ -580,8 +579,7 @@ impl Backend {
 
     async fn reconcile(&mut self) {
         let Some(lc) = self.lc.as_ref() else { return };
-        let wallet = lc.wallet().read().await;
-        if let Ok(status) = pepper_sync::sync_status(&*wallet).await {
+        if let Ok(status) = lc.sync_status().await {
             self.sync_note(SyncNote::Reconciled {
                 scanned_outputs: u64::from(status.total_sapling_outputs_scanned)
                     + u64::from(status.total_orchard_outputs_scanned)
@@ -589,7 +587,6 @@ impl Backend {
                 scanned_blocks: u64::from(status.total_blocks_scanned),
             });
         }
-        drop(wallet);
         self.dirty = true;
     }
 
@@ -768,13 +765,15 @@ struct OutputIndex {
 async fn output_index(lc: &LightClient) -> OutputIndex {
     use pepper_sync::wallet::{IronwoodNote, OrchardNote, SaplingNote};
 
-    let wallet = lc.wallet().read().await;
     let mut index = OutputIndex::default();
 
     let pools = [
-        (Pool::Orchard, wallet.note_summaries::<OrchardNote>(true)),
-        (Pool::Ironwood, wallet.note_summaries::<IronwoodNote>(true)),
-        (Pool::Sapling, wallet.note_summaries::<SaplingNote>(true)),
+        (Pool::Orchard, lc.note_summaries::<OrchardNote>(true).await),
+        (
+            Pool::Ironwood,
+            lc.note_summaries::<IronwoodNote>(true).await,
+        ),
+        (Pool::Sapling, lc.note_summaries::<SaplingNote>(true).await),
     ];
     for (pool, summaries) in pools {
         for note in summaries.iter() {
@@ -795,7 +794,7 @@ async fn output_index(lc: &LightClient) -> OutputIndex {
             }
         }
     }
-    for coin in wallet.coin_summaries(true) {
+    for coin in lc.coin_summaries(true).await {
         let source_txid = coin.txid.to_string();
         index.scopes.insert(
             (source_txid.clone(), Pool::Transparent, coin.output_index),
@@ -812,7 +811,7 @@ async fn output_index(lc: &LightClient) -> OutputIndex {
             });
         }
     }
-    for coin in wallet.pq_coin_summaries(true) {
+    for coin in lc.pq_coin_summaries(true).await {
         let source_txid = coin.txid.to_string();
         // The wallet watches external post-quantum keys only.
         index.scopes.insert(

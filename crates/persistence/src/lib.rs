@@ -10,8 +10,8 @@ mod flat;
 mod settings;
 
 pub use file::{
-    AccountRecord, AccountRecordRef, ChainState, KeyringRecord, KeyringRecordRef, TransparentPath,
-    WalletFile, WalletFileError, WalletFileRef,
+    AccountRecord, AccountRecordRef, ChainState, TransparentPath, WalletFile, WalletFileError,
+    WalletFileRef, WalletRecord, WalletRecordRef,
 };
 #[cfg(feature = "test-features")]
 pub use flat::write_flat;

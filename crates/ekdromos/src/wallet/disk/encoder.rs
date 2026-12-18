@@ -1,11 +1,11 @@
-//! Encodes a [`LightWallet`] for its store.
+//! Encodes a [`WalletDb`] for its store.
 
 use std::io;
 
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
-use super::LightWallet;
+use super::WalletDb;
 use crate::wallet::encryption::{
     Argon2Params, EncryptionConfig, EncryptionSession, WalletEncryptionError,
 };
@@ -80,7 +80,7 @@ impl WalletEncoder {
     }
 
     /// Encodes `wallet` if it has changes since the last call, and else returns `None`.
-    pub fn encode_changes(&mut self, wallet: &LightWallet) -> io::Result<Option<Vec<u8>>> {
+    pub fn encode_changes(&mut self, wallet: &WalletDb) -> io::Result<Option<Vec<u8>>> {
         let changes = *wallet.subscribe_changes().borrow();
         if self.encoded == Some(changes) {
             return Ok(None);
@@ -91,7 +91,7 @@ impl WalletEncoder {
     }
 
     /// Encodes `wallet`.
-    pub fn encode(&self, wallet: &LightWallet) -> io::Result<Vec<u8>> {
+    pub fn encode(&self, wallet: &WalletDb) -> io::Result<Vec<u8>> {
         // The plaintext has the seed and the spending keys, so its buffer is zeroized on drop.
         let mut plaintext = Zeroizing::new(vec![]);
         wallet.write(&mut *plaintext, &wallet.chain_type())?;
@@ -99,13 +99,10 @@ impl WalletEncoder {
             .map_err(|e| io::Error::other(e.to_string()))
     }
 
-    /// Encodes `wallet` without its seed and spending keys, see [`LightWallet::write_view_only`].
+    /// Encodes `wallet` without its seed and spending keys, see [`WalletDb::write_view_only`].
     /// Use an encoder with the passphrase for the copy, which can be another one than that of the
     /// wallet.
-    pub fn encode_view_only(
-        &self,
-        wallet: &mut LightWallet,
-    ) -> Result<Vec<u8>, ViewOnlyExportError> {
+    pub fn encode_view_only(&self, wallet: &mut WalletDb) -> Result<Vec<u8>, ViewOnlyExportError> {
         // The viewing keys show all transactions, so this buffer is zeroized on drop too.
         let mut plaintext = Zeroizing::new(vec![]);
         wallet.write_view_only(&mut *plaintext)?;

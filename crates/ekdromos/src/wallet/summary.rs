@@ -13,7 +13,7 @@ use pepper_sync::wallet::{
 use zcash_keys::address::Address;
 use zcash_primitives::transaction::TxId;
 
-use super::LightWallet;
+use super::WalletDb;
 use super::error::{KeyError, SummaryError};
 use super::keys::unified::WalletUnifiedAddressId;
 use data::finsight::{
@@ -28,7 +28,7 @@ use data::{
 
 pub mod data;
 
-impl LightWallet {
+impl WalletDb {
     /// Returns summaries of all transactions in the wallet, sorted by confirmation status (confirmed first) and then
     /// blockheight (lowest first).
     ///

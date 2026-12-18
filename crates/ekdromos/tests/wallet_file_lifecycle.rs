@@ -37,8 +37,8 @@ use ekdromos::wallet::encryption::{self, Argon2Params, EncryptionConfig};
 use ekdromos::wallet::keys::unified::{DEFAULT_ADDRESS_REVISION, ReceiverSelection};
 use ekdromos::wallet::summary::data::TransactionSummaries;
 use ekdromos::wallet::{
-    LightWallet, PerformanceLevel, SyncConfig, TransparentAddressDiscovery,
-    TransparentAddressDiscoveryScopes, UnrecognizedBundlePolicy, WalletSettings,
+    PerformanceLevel, SyncConfig, TransparentAddressDiscovery, TransparentAddressDiscoveryScopes,
+    UnrecognizedBundlePolicy, WalletDb, WalletSettings,
 };
 use ekdromos_common::price::PriceList;
 use ekdromos_common::serialization::ReadableWriteable;
@@ -192,7 +192,7 @@ async fn fund_pools(scenario: &str, net: &MockNet, client: &mut LightClient) -> 
     address
 }
 
-fn encode(wallet: &LightWallet) -> Vec<u8> {
+fn encode(wallet: &WalletDb) -> Vec<u8> {
     let mut bytes = vec![];
     wallet
         .write(&mut bytes, &wallet.chain_type())
@@ -201,7 +201,7 @@ fn encode(wallet: &LightWallet) -> Vec<u8> {
 }
 
 async fn plaintext(client: &LightClient) -> Vec<u8> {
-    encode(&*client.wallet().read().await)
+    encode(&*client.db().read().await)
 }
 
 fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
@@ -211,7 +211,7 @@ fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
         .or_else(|| (a.len() != b.len()).then(|| a.len().min(b.len())))
 }
 
-fn key_stores(wallet: &LightWallet) -> Vec<u8> {
+fn key_stores(wallet: &WalletDb) -> Vec<u8> {
     let mut bytes = vec![];
     for (account, keys) in wallet.accounts() {
         account.write(&mut bytes).expect("in-memory writes succeed");
@@ -224,7 +224,7 @@ fn key_stores(wallet: &LightWallet) -> Vec<u8> {
 /// Save is idempotent, reload is exact through both readers, and everything derived from the
 /// file on load matches the wallet that wrote it. Returns the saved file.
 async fn assert_round_trips(scenario: &str, client: &LightClient) -> Vec<u8> {
-    let wallet = client.wallet().read().await;
+    let wallet = client.db().read().await;
     let chain_type = wallet.chain_type();
     let file = encode(&wallet);
     assert_eq!(
@@ -234,18 +234,18 @@ async fn assert_round_trips(scenario: &str, client: &LightClient) -> Vec<u8> {
     );
     let expected = file.clone();
 
-    let reloaded = LightWallet::read(file.as_slice(), chain_type)
-        .unwrap_or_else(|e| panic!("{scenario}: LightWallet::read rejects a fresh save: {e}"));
+    let reloaded = WalletDb::read(file.as_slice(), chain_type)
+        .unwrap_or_else(|e| panic!("{scenario}: WalletDb::read rejects a fresh save: {e}"));
     let rewritten = encode(&reloaded);
     assert_eq!(
         rewritten.len(),
         file.len(),
-        "{scenario}: LightWallet::read then write changes the file length"
+        "{scenario}: WalletDb::read then write changes the file length"
     );
     assert_eq!(
         first_difference(&rewritten, &expected),
         None,
-        "{scenario}: LightWallet::read then write changes the file"
+        "{scenario}: WalletDb::read then write changes the file"
     );
 
     let any = WalletFile::read_any(file.as_slice())
@@ -285,7 +285,7 @@ async fn assert_twins(scenario: &str, step: &str, original: &LightClient, restor
         "{scenario}: the reloaded wallet's file diverges after {step}"
     );
     let accounts: Vec<_> = {
-        let wallet = original.wallet().read().await;
+        let wallet = original.db().read().await;
         wallet
             .accounts()
             .map(|(account_id, _)| account_id)
@@ -550,7 +550,7 @@ async fn multi() {
         taddrs.push(taddr.expect("the new address is listed"));
     }
     {
-        let mut wallet = client.wallet().write().await;
+        let mut wallet = client.db().write().await;
         for account in [AccountId::ZERO, second] {
             wallet
                 .generate_refund_addresses(2, account)
@@ -620,7 +620,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 /// The envelope hides the secrets the plaintext holds, opens only with the passphrase, and
 /// opens to the same wallet through both readers.
 async fn assert_sealed(scenario: &str, client: &LightClient, plaintext: &[u8], envelope: &[u8]) {
-    let wallet = client.wallet().read().await;
+    let wallet = client.db().read().await;
     let chain_type = wallet.chain_type();
     assert!(
         encryption::is_encrypted(envelope),
@@ -659,7 +659,7 @@ async fn assert_sealed(scenario: &str, client: &LightClient, plaintext: &[u8], e
 
     let expected = plaintext.to_vec();
     let (reloaded, encoder) =
-        LightWallet::read_encrypted(envelope, chain_type, Some(PASSPHRASE.to_string()))
+        WalletDb::read_encrypted(envelope, chain_type, Some(PASSPHRASE.to_string()))
             .unwrap_or_else(|e| {
                 panic!("{scenario}: the passphrase does not open the envelope: {e}")
             });
@@ -670,7 +670,7 @@ async fn assert_sealed(scenario: &str, client: &LightClient, plaintext: &[u8], e
     assert_eq!(
         first_difference(&encode(&reloaded), &expected),
         None,
-        "{scenario}: LightWallet::read_encrypted then write changes the file"
+        "{scenario}: WalletDb::read_encrypted then write changes the file"
     );
 
     let (any, session) = WalletFile::read_encrypted_any(envelope, Some(PASSPHRASE.to_string()))
@@ -691,8 +691,8 @@ async fn assert_sealed(scenario: &str, client: &LightClient, plaintext: &[u8], e
 
     for passphrase in [Some("not the passphrase".to_string()), None] {
         assert!(
-            LightWallet::read_encrypted(envelope, chain_type, passphrase.clone()).is_err(),
-            "{scenario}: LightWallet::read_encrypted opens the envelope with {passphrase:?}"
+            WalletDb::read_encrypted(envelope, chain_type, passphrase.clone()).is_err(),
+            "{scenario}: WalletDb::read_encrypted opens the envelope with {passphrase:?}"
         );
         assert!(
             WalletFile::read_encrypted_any(envelope, passphrase.clone()).is_err(),
@@ -815,11 +815,11 @@ fn encode_prices(prices: &PriceList) -> Vec<u8> {
 async fn settings() {
     let net = launch().await;
     let mut client = create(&net, from_seed(1, custom_settings()), Encryption::None).await;
-    client.wallet().write().await.price_list = prices();
+    client.db().write().await.price_list = prices();
     fund_pools("settings", &net, &mut client).await;
 
     let file = assert_round_trips("settings", &client).await;
-    let reloaded = LightWallet::read(file.as_slice(), client.chain_type())
+    let reloaded = WalletDb::read(file.as_slice(), client.chain_type())
         .expect("settings: a fresh save reads back");
     assert_eq!(
         reloaded.wallet_settings,

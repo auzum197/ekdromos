@@ -7,11 +7,11 @@ use ekdromos_common::{
     pq::{PqKeyId, PqLedger, PqReceiver},
     price::PriceList,
 };
-use ekdromos_persistence::{AccountRecord, AccountRecordRef, KeyringRecord, KeyringRecordRef};
+use ekdromos_persistence::{AccountRecord, AccountRecordRef, WalletRecord, WalletRecordRef};
 use incrementalmerkletree::Position;
 use pepper_sync::{
     keys::{
-        KeyId, KeyringAccountId, KeyringId,
+        KeyId, WalletAccountId, WalletId,
         transparent::{TransparentAddressId, TransparentScope, encode_address},
     },
     wallet::{KeyIdInterface as _, NoteInterface, OutputInterface},
@@ -25,9 +25,9 @@ use zip32::AccountId;
 use crate::config::ChainType;
 
 use super::{
-    LightWallet,
+    WalletDb,
     chain::ChainState,
-    error::{KeyError, KeyringImportError, SummaryError},
+    error::{KeyError, SummaryError, WalletImportError},
     keys::unified::{
         DEFAULT_ADDRESS_REVISION, ReceiverSelection, UnifiedAddressId, UnifiedAddressSpec,
         UnifiedKeyStore, WalletUnifiedAddress,
@@ -35,52 +35,52 @@ use super::{
     summary::data::{TransactionSummaries, WalletEvents},
 };
 
-/// What a user needs to know about a keyring.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyringSummary<'a> {
-    /// The ID, which the accounts of the keyring have.
-    pub keyring_id: KeyringId,
+/// What a user needs to know about a wallet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WalletSummary {
+    /// The ID, which the accounts of the wallet have.
+    pub wallet_id: WalletId,
     /// The name that the user gave. It can be empty.
-    pub name: &'a str,
-    /// The first block that can have a transaction of the keyring.
+    pub name: String,
+    /// The first block that can have a transaction of the wallet.
     pub birthday: BlockHeight,
-    /// Whether the user excluded the keyring from sync.
+    /// Whether the user excluded the wallet from sync.
     pub is_paused: bool,
-    /// The last block that the balance of the keyring includes. `None` before its first scan. The
+    /// The last block that the balance of the wallet includes. `None` before its first scan. The
     /// post-quantum balance has its own height, see [`super::pq::PqBalance::scanned_height`].
     pub scanned_height: Option<BlockHeight>,
 }
 
-/// A keyring was not removed.
+/// A wallet was not removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum KeyringRemovalError {
-    /// The wallet has no such keyring.
+pub enum WalletRemovalError {
+    /// The client has no such wallet.
     #[error(transparent)]
-    Unknown(#[from] UnknownKeyring),
-    /// The wallet always has its first keyring.
-    #[error("the first keyring of a wallet cannot be removed")]
-    FirstKeyring,
+    Unknown(#[from] UnknownWallet),
+    /// A client always has its first wallet.
+    #[error("the first wallet of a client cannot be removed")]
+    FirstWallet,
 }
 
-/// The wallet has no keyring with the ID.
+/// The client has no wallet with the ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the wallet has no keyring {0}")]
-pub struct UnknownKeyring(pub KeyringId);
+#[error("the client has no wallet {0}")]
+pub struct UnknownWallet(pub WalletId);
 
 /// Keys that enter a wallet together, with their addresses.
 ///
 /// A rescan does not change it. The data that the keys find is in [`super::chain::ChainState`].
 #[derive(Debug)]
-pub(super) struct Keyring {
+pub(super) struct LightWallet {
     /// The name that the user gave. It can be empty.
     pub(super) name: String,
     /// The seed, stored as a zip339 mnemonic. `None` if the keys were imported without it.
     pub(super) mnemonic: Option<Mnemonic>,
     /// The first block that can have a transaction of the keys.
     pub(super) birthday: BlockHeight,
-    /// Whether the user excluded the keyring from sync.
+    /// Whether the user excluded the wallet from sync.
     pub(super) is_paused: bool,
-    /// Empty if the keyring has only post-quantum receivers.
+    /// Empty if the wallet has only post-quantum receivers.
     pub(super) unified_key_store: BTreeMap<AccountId, UnifiedKeyStore>,
     pub(super) unified_addresses: BTreeMap<UnifiedAddressId, WalletUnifiedAddress>,
     pub(super) transparent_addresses: BTreeMap<TransparentAddressId, String>,
@@ -88,8 +88,8 @@ pub(super) struct Keyring {
     pub(super) pq_receivers: BTreeMap<AccountId, Vec<PqReceiver>>,
 }
 
-impl Keyring {
-    /// A keyring without addresses.
+impl LightWallet {
+    /// A wallet without addresses.
     pub(super) fn new(
         mnemonic: Option<Mnemonic>,
         birthday: BlockHeight,
@@ -135,17 +135,17 @@ impl Keyring {
     /// Derives the addresses of `record`.
     pub(super) fn from_record(
         chain_type: ChainType,
-        keyring_id: KeyringId,
-        record: KeyringRecord,
+        wallet_id: WalletId,
+        record: WalletRecord,
     ) -> Result<Self, KeyError> {
-        let mut keyring = Self {
+        let mut light_wallet = Self {
             name: record.name,
             is_paused: record.is_paused,
             ..Self::new(record.mnemonic, record.birthday, BTreeMap::new())
         };
         for (account, record) in record.accounts {
-            let account_id = keyring_id.account(account);
-            keyring
+            let account_id = wallet_id.account(account);
+            light_wallet
                 .unified_addresses
                 .extend(derive_unified_addresses(account_id, &record)?);
             for (scope, address_index) in record.transparent_addresses {
@@ -154,7 +154,7 @@ impl Keyring {
                     .generate_transparent_address(address_index, scope)
                 {
                     Ok(address) => {
-                        keyring.transparent_addresses.insert(
+                        light_wallet.transparent_addresses.insert(
                             TransparentAddressId::new(account_id, scope, address_index),
                             encode_address(&chain_type, address),
                         );
@@ -165,24 +165,26 @@ impl Keyring {
             }
             let has_receivers = !record.pq_receivers.is_empty();
             if has_receivers {
-                keyring.pq_receivers.insert(account, record.pq_receivers);
+                light_wallet
+                    .pq_receivers
+                    .insert(account, record.pq_receivers);
             }
             if !(has_receivers && matches!(record.keys, UnifiedKeyStore::Empty)) {
-                keyring.unified_key_store.insert(account, record.keys);
+                light_wallet.unified_key_store.insert(account, record.keys);
             }
         }
-        Ok(keyring)
+        Ok(light_wallet)
     }
 
     /// The stored form. Only the index and the receivers of an address are stored.
-    pub(super) fn to_record(&self) -> KeyringRecordRef<'_> {
+    pub(super) fn to_record(&self) -> WalletRecordRef<'_> {
         let accounts: BTreeSet<_> = self
             .unified_key_store
             .keys()
             .chain(self.pq_receivers.keys())
             .copied()
             .collect();
-        KeyringRecordRef {
+        WalletRecordRef {
             name: &self.name,
             mnemonic: self.mnemonic.as_ref(),
             birthday: self.birthday,
@@ -226,15 +228,15 @@ impl Keyring {
         }
     }
 
-    /// Each watched post-quantum receiver with its key. `keyring_id` is the ID of this keyring.
+    /// Each watched post-quantum receiver with its key. `wallet_id` is the ID of this wallet.
     pub(super) fn pq_receiver_entries(
         &self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
     ) -> impl Iterator<Item = (PqKeyId, PqReceiver)> {
         self.pq_receivers
             .iter()
             .flat_map(move |(account_id, receivers)| {
-                let account_id = keyring_id.account(*account_id);
+                let account_id = wallet_id.account(*account_id);
                 (0..).zip(receivers).map(move |(key_index, receiver)| {
                     let key_id = PqKeyId {
                         account_id,
@@ -246,66 +248,66 @@ impl Keyring {
     }
 }
 
-impl LightWallet {
-    /// Adds `keyring` with the next free ID.
-    pub(super) fn add_keyring(
+impl WalletDb {
+    /// Adds `wallet` with the next free ID.
+    pub(super) fn add_wallet(
         &mut self,
-        keyring: Keyring,
-    ) -> Result<KeyringId, KeyringImportError> {
+        light_wallet: LightWallet,
+    ) -> Result<WalletId, WalletImportError> {
         let sapling_activation = self
             .chain_type
             .activation_height(NetworkUpgrade::Sapling)
             .expect("should have some sapling activation height");
-        if keyring.birthday < sapling_activation {
-            return Err(KeyringImportError::BirthdayBelowSapling(
-                keyring.birthday,
+        if light_wallet.birthday < sapling_activation {
+            return Err(WalletImportError::BirthdayBelowSapling(
+                light_wallet.birthday,
                 sapling_activation,
             ));
         }
-        let keyring_id = self
-            .keyrings
+        let wallet_id = self
+            .wallets
             .keys()
             .next_back()
             .and_then(|last| last.next())
-            .ok_or(KeyringImportError::TooManyKeyrings)?;
-        self.keyrings.insert(keyring_id, keyring);
+            .ok_or(WalletImportError::TooManyWallets)?;
+        self.wallets.insert(wallet_id, light_wallet);
         self.mark_dirty();
-        Ok(keyring_id)
+        Ok(wallet_id)
     }
 
-    /// Adds the keys of `ufvk` in a new keyring, which shares the blocks, transactions and note
+    /// Adds the keys of `ufvk` in a new wallet, which shares the blocks, transactions and note
     /// commitment trees of the wallet. The key can be unrelated to the other keys.
     ///
-    /// The keyring has one account, [`KeyringId::first_account`]. The next sync scans the
-    /// blocks from `birthday` that the wallet already has when the other keyrings are at the chain
-    /// tip. Until then, the notes of this keyring are not spendable, because their spends can be
+    /// The wallet has one account, [`WalletId::first_account`]. The next sync scans the
+    /// blocks from `birthday` that the client already has when the other wallets are at the chain
+    /// tip. Until then, the notes of this wallet are not spendable, because their spends can be
     /// unknown.
     pub fn import_ufvk(
         &mut self,
         ufvk: String,
         birthday: BlockHeight,
-    ) -> Result<KeyringId, KeyringImportError> {
+    ) -> Result<WalletId, WalletImportError> {
         let keys = UnifiedKeyStore::new_from_ufvk(self.chain_type, ufvk)?;
         let viewing_key = UnifiedFullViewingKey::try_from(&keys)?;
         for (account_id, account_keys) in self.accounts() {
             if shares_a_key(&viewing_key, &account_keys.try_into()?) {
-                return Err(KeyringImportError::AlreadyInWallet(account_id));
+                return Err(WalletImportError::AlreadyInWallet(account_id));
             }
         }
-        let keyring_id = self.add_keyring(Keyring::new(
+        let wallet_id = self.add_wallet(LightWallet::new(
             None,
             birthday,
             BTreeMap::from([(AccountId::ZERO, keys)]),
         ))?;
-        self.chain.next_blocks.insert(keyring_id, birthday);
-        self.add_first_addresses(keyring_id.first_account())?;
-        Ok(keyring_id)
+        self.chain.next_blocks.insert(wallet_id, birthday);
+        self.add_first_addresses(wallet_id.first_account())?;
+        Ok(wallet_id)
     }
 
     /// Derives the addresses that every account starts with.
     pub(super) fn add_first_addresses(
         &mut self,
-        account_id: KeyringAccountId,
+        account_id: WalletAccountId,
     ) -> Result<(), KeyError> {
         let keys = self
             .account_keys(account_id)
@@ -341,78 +343,82 @@ impl LightWallet {
         Ok(())
     }
 
-    /// The keyring that the wallet was created with.
-    pub(super) fn first_keyring(&self) -> &Keyring {
-        &self.keyrings[&KeyringId::FIRST]
+    /// The wallet that the client was created with.
+    pub(super) fn first_wallet(&self) -> &LightWallet {
+        &self.wallets[&WalletId::FIRST]
     }
 
-    /// The keyrings in the sequence of their IDs.
-    pub fn keyrings(&self) -> impl Iterator<Item = KeyringSummary<'_>> {
-        self.keyrings
+    /// The wallets in the sequence of their IDs.
+    pub fn wallets(&self) -> impl Iterator<Item = WalletSummary> {
+        self.wallets
             .iter()
-            .map(|(keyring_id, keyring)| KeyringSummary {
-                keyring_id: *keyring_id,
-                name: &keyring.name,
-                birthday: keyring.birthday,
-                is_paused: keyring.is_paused,
-                scanned_height: self.scanned_height(*keyring_id, keyring),
+            .map(|(wallet_id, light_wallet)| WalletSummary {
+                wallet_id: *wallet_id,
+                name: light_wallet.name.clone(),
+                birthday: light_wallet.birthday,
+                is_paused: light_wallet.is_paused,
+                scanned_height: self.scanned_height(*wallet_id, light_wallet),
             })
     }
 
-    fn scanned_height(&self, keyring_id: KeyringId, keyring: &Keyring) -> Option<BlockHeight> {
-        let scanned_height = if keyring.unified_key_store.is_empty() {
-            let scanned = self.chain.pq_ledger.scanned(keyring_id)?;
+    fn scanned_height(
+        &self,
+        wallet_id: WalletId,
+        light_wallet: &LightWallet,
+    ) -> Option<BlockHeight> {
+        let scanned_height = if light_wallet.unified_key_store.is_empty() {
+            let scanned = self.chain.pq_ledger.scanned(wallet_id)?;
             scanned.height
-        } else if let Some(next_block) = self.chain.next_blocks.get(&keyring_id) {
+        } else if let Some(next_block) = self.chain.next_blocks.get(&wallet_id) {
             *next_block - 1
         } else {
             self.chain.sync_state.fully_scanned_height()?
         };
-        Some(scanned_height).filter(|height| *height >= keyring.birthday)
+        Some(scanned_height).filter(|height| *height >= light_wallet.birthday)
     }
 
     /// Sets the name that the user sees. The wallet does not use it.
-    pub fn rename_keyring(
+    pub fn rename_wallet(
         &mut self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
         name: String,
-    ) -> Result<(), UnknownKeyring> {
-        self.keyring_mut(keyring_id)?.name = name;
+    ) -> Result<(), UnknownWallet> {
+        self.light_wallet_mut(wallet_id)?.name = name;
         self.mark_dirty();
         Ok(())
     }
 
-    /// Excludes a keyring from sync, or includes it again.
+    /// Excludes a wallet from sync, or includes it again.
     ///
-    /// The data of a paused keyring stays as of [`KeyringSummary::scanned_height`], and sources get no
+    /// The data of a paused wallet stays as of [`WalletSummary::scanned_height`], and sources get no
     /// request for its transparent addresses. After a resume, the next sync scans the missed blocks
-    /// when the other keyrings are at the chain tip.
-    pub fn set_keyring_paused(
+    /// when the other wallets are at the chain tip.
+    pub fn set_wallet_paused(
         &mut self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
         is_paused: bool,
-    ) -> Result<(), UnknownKeyring> {
-        self.keyring_mut(keyring_id)?.is_paused = is_paused;
+    ) -> Result<(), UnknownWallet> {
+        self.light_wallet_mut(wallet_id)?.is_paused = is_paused;
         self.mark_dirty();
         Ok(())
     }
 
-    /// Removes a keyring with its notes, coins and addresses. The transactions that only this keyring
-    /// has are removed too. The first keyring cannot be removed.
+    /// Removes a wallet with its notes, coins and addresses. The transactions that only this wallet
+    /// has are removed too. The first wallet cannot be removed.
     ///
-    /// Sync must not run, because it can add data of the keyring again. Use
-    /// [`crate::lightclient::LightClient::remove_keyring`], which stops it.
-    pub fn remove_keyring(&mut self, keyring_id: KeyringId) -> Result<(), KeyringRemovalError> {
-        if keyring_id == KeyringId::FIRST {
-            return Err(KeyringRemovalError::FirstKeyring);
+    /// Sync must not run, because it can add data of the wallet again. Use
+    /// [`crate::lightclient::LightClient::remove_wallet`], which stops it.
+    pub fn remove_wallet(&mut self, wallet_id: WalletId) -> Result<(), WalletRemovalError> {
+        if wallet_id == WalletId::FIRST {
+            return Err(WalletRemovalError::FirstWallet);
         }
-        if self.keyrings.remove(&keyring_id).is_none() {
-            return Err(UnknownKeyring(keyring_id).into());
+        if self.wallets.remove(&wallet_id).is_none() {
+            return Err(UnknownWallet(wallet_id).into());
         }
-        let is_removed = |account_id: KeyringAccountId| account_id.keyring_id == keyring_id;
+        let is_removed = |account_id: WalletAccountId| account_id.wallet_id == wallet_id;
 
         // A witness is kept for each marked note, so the marks of the removed notes must go.
-        let position = |note: &dyn PositionedNote| note.position_of(keyring_id);
+        let position = |note: &dyn PositionedNote| note.position_of(wallet_id);
         let transactions = self.chain.wallet_transactions.values();
         let sapling: Vec<_> = transactions
             .clone()
@@ -439,21 +445,21 @@ impl LightWallet {
             let _is_marked = trees.ironwood.remove_mark(note_position, None);
         }
 
-        let mut affected = self.keyring_txids(keyring_id);
+        let mut affected = self.wallet_txids(wallet_id);
         for transaction in self.chain.wallet_transactions.values_mut() {
             if transaction.has_outputs_of(is_removed) {
                 affected.insert(transaction.txid());
                 *transaction = transaction.with_outputs_of(|account_id| !is_removed(account_id));
             }
         }
-        self.chain.pq_ledger.clear_keyring(keyring_id);
-        self.chain.next_blocks.remove(&keyring_id);
+        self.chain.pq_ledger.clear_wallet(wallet_id);
+        self.chain.next_blocks.remove(&wallet_id);
 
-        // a transaction can stay for another keyring, which has outputs of it or spends in it
+        // a transaction can stay for another wallet, which has outputs of it or spends in it
         let still_used: BTreeSet<_> = self
-            .keyrings
+            .wallets
             .keys()
-            .flat_map(|other| self.keyring_txids(*other))
+            .flat_map(|other| self.wallet_txids(*other))
             .collect();
         self.chain
             .wallet_transactions
@@ -462,25 +468,25 @@ impl LightWallet {
         Ok(())
     }
 
-    /// The transactions that have outputs of a keyring or that spend them.
-    fn keyring_txids(&self, keyring_id: KeyringId) -> BTreeSet<TxId> {
-        let is_of_keyring = |account_id: KeyringAccountId| account_id.keyring_id == keyring_id;
+    /// The transactions that have outputs of a wallet or that spend them.
+    fn wallet_txids(&self, wallet_id: WalletId) -> BTreeSet<TxId> {
+        let is_of_wallet = |account_id: WalletAccountId| account_id.wallet_id == wallet_id;
         let mut txids = BTreeSet::new();
         for transaction in self.chain.wallet_transactions.values() {
-            if transaction.has_outputs_of(is_of_keyring) {
+            if transaction.has_outputs_of(is_of_wallet) {
                 txids.insert(transaction.txid());
             }
             let coins = transaction.transparent_coins().iter();
             let spends = coins
-                .filter(|coin| is_of_keyring(coin.key_id().account_id()))
+                .filter(|coin| is_of_wallet(coin.key_id().account_id()))
                 .map(|coin| coin.spending_transaction())
-                .chain(spends_of(transaction.sapling_notes(), keyring_id))
-                .chain(spends_of(transaction.orchard_notes(), keyring_id))
-                .chain(spends_of(transaction.ironwood_notes(), keyring_id));
+                .chain(spends_of(transaction.sapling_notes(), wallet_id))
+                .chain(spends_of(transaction.orchard_notes(), wallet_id))
+                .chain(spends_of(transaction.ironwood_notes(), wallet_id));
             txids.extend(spends.flatten());
         }
         for (output_id, coin) in self.chain.pq_ledger.coins() {
-            if is_of_keyring(coin.key_id.account_id) {
+            if is_of_wallet(coin.key_id.account_id) {
                 txids.insert(output_id.txid());
                 txids.extend(coin.spend.map(|spend| spend.txid));
             }
@@ -488,33 +494,33 @@ impl LightWallet {
         txids
     }
 
-    /// A wallet with only the data of one keyring, without spending keys. A transaction is the same in
-    /// it as in a wallet that has only the keys of the keyring.
-    pub(super) fn keyring_view(&self, keyring_id: KeyringId) -> Result<Self, SummaryError> {
-        let keyring = self
-            .keyrings
-            .get(&keyring_id)
-            .ok_or(UnknownKeyring(keyring_id))?;
-        let is_of_keyring = |account_id: KeyringAccountId| account_id.keyring_id == keyring_id;
-        let txids = self.keyring_txids(keyring_id);
+    /// A database with only the data of one wallet, without spending keys. A transaction is the same in
+    /// it as in a client that has only this wallet.
+    pub(super) fn single_wallet_db(&self, wallet_id: WalletId) -> Result<Self, SummaryError> {
+        let light_wallet = self
+            .wallets
+            .get(&wallet_id)
+            .ok_or(UnknownWallet(wallet_id))?;
+        let is_of_wallet = |account_id: WalletAccountId| account_id.wallet_id == wallet_id;
+        let txids = self.wallet_txids(wallet_id);
         let transactions = self.chain.wallet_transactions.values();
         let pq_coins = self.chain.pq_ledger.coins().iter();
-        let pq_scanned = self.chain.pq_ledger.scanned(keyring_id);
+        let pq_scanned = self.chain.pq_ledger.scanned(wallet_id);
         let chain = ChainState {
             wallet_transactions: transactions
                 .filter(|transaction| txids.contains(&transaction.txid()))
                 .map(|transaction| {
-                    let transaction = transaction.with_outputs_of(is_of_keyring);
+                    let transaction = transaction.with_outputs_of(is_of_wallet);
                     (transaction.txid(), transaction)
                 })
                 .collect(),
             pq_ledger: PqLedger::from_parts(
                 pq_coins
-                    .filter(|(_, coin)| is_of_keyring(coin.key_id.account_id))
+                    .filter(|(_, coin)| is_of_wallet(coin.key_id.account_id))
                     .map(|(output_id, coin)| (*output_id, coin.clone()))
                     .collect(),
                 pq_scanned
-                    .map(|scanned| (keyring_id, scanned))
+                    .map(|scanned| (wallet_id, scanned))
                     .into_iter()
                     .collect(),
             ),
@@ -523,62 +529,59 @@ impl LightWallet {
         };
         Ok(Self::from_parts(
             self.chain_type,
-            BTreeMap::from([(keyring_id, keyring.to_view_only()?)]),
+            BTreeMap::from([(wallet_id, light_wallet.to_view_only()?)]),
             chain,
             self.wallet_settings.clone(),
             PriceList::new(),
         ))
     }
 
-    /// The summaries of [`Self::transaction_summaries`] for one keyring. Each has only the notes and
-    /// coins of the keyring, so a payment from another keyring of the wallet is a received one.
+    /// The summaries of [`Self::transaction_summaries`] for one wallet. Each has only the notes and
+    /// coins of the wallet, so a payment from another wallet of the client is a received one.
     ///
-    /// It copies the transactions of the keyring.
-    pub async fn keyring_transaction_summaries(
+    /// It copies the transactions of the wallet.
+    pub async fn wallet_transaction_summaries(
         &self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
         reverse_sort: bool,
     ) -> Result<TransactionSummaries, SummaryError> {
-        let view = self.keyring_view(keyring_id)?;
+        let view = self.single_wallet_db(wallet_id)?;
         view.transaction_summaries(reverse_sort).await
     }
 
-    /// The events of [`Self::wallet_events`] for one keyring, see
-    /// [`Self::keyring_transaction_summaries`].
-    pub async fn keyring_wallet_events(
+    /// The events of [`Self::wallet_events`] for one wallet, see
+    /// [`Self::wallet_transaction_summaries`].
+    pub async fn wallet_events_of(
         &self,
-        keyring_id: KeyringId,
+        wallet_id: WalletId,
         sort_highest_to_lowest: bool,
     ) -> Result<WalletEvents, SummaryError> {
-        let view = self.keyring_view(keyring_id)?;
+        let view = self.single_wallet_db(wallet_id)?;
         view.wallet_events(sort_highest_to_lowest).await
     }
 
-    fn keyring_mut(&mut self, keyring_id: KeyringId) -> Result<&mut Keyring, UnknownKeyring> {
-        self.keyrings
-            .get_mut(&keyring_id)
-            .ok_or(UnknownKeyring(keyring_id))
+    fn light_wallet_mut(&mut self, wallet_id: WalletId) -> Result<&mut LightWallet, UnknownWallet> {
+        self.wallets
+            .get_mut(&wallet_id)
+            .ok_or(UnknownWallet(wallet_id))
     }
 
-    /// Each account with its keys. A keyring with only post-quantum receivers has none.
-    pub fn accounts(&self) -> impl Iterator<Item = (KeyringAccountId, &UnifiedKeyStore)> {
-        self.keyrings.iter().flat_map(|(keyring_id, keyring)| {
-            keyring
+    /// Each account with its keys. A wallet with only post-quantum receivers has none.
+    pub fn accounts(&self) -> impl Iterator<Item = (WalletAccountId, &UnifiedKeyStore)> {
+        self.wallets.iter().flat_map(|(wallet_id, light_wallet)| {
+            light_wallet
                 .unified_key_store
                 .iter()
-                .map(|(account_id, keys)| (keyring_id.account(*account_id), keys))
+                .map(|(account_id, keys)| (wallet_id.account(*account_id), keys))
         })
     }
 
     /// The keys of `account_id`.
     #[must_use]
-    pub fn account_keys(
-        &self,
-        account_id: impl Into<KeyringAccountId>,
-    ) -> Option<&UnifiedKeyStore> {
+    pub fn account_keys(&self, account_id: impl Into<WalletAccountId>) -> Option<&UnifiedKeyStore> {
         let account_id = account_id.into();
-        self.keyrings
-            .get(&account_id.keyring_id)?
+        self.wallets
+            .get(&account_id.wallet_id)?
             .unified_key_store
             .get(&account_id.account_id)
     }
@@ -587,73 +590,75 @@ impl LightWallet {
     pub(super) fn shielded_addresses(
         &self,
     ) -> impl Iterator<Item = (&UnifiedAddressId, &WalletUnifiedAddress)> {
-        self.keyrings
+        self.wallets
             .values()
-            .flat_map(|keyring| &keyring.unified_addresses)
+            .flat_map(|light_wallet| &light_wallet.unified_addresses)
     }
 
     pub(super) fn shielded_address(
         &self,
         address_id: UnifiedAddressId,
     ) -> Option<&WalletUnifiedAddress> {
-        self.keyrings
-            .get(&address_id.account_id.keyring_id)?
+        self.wallets
+            .get(&address_id.account_id.wallet_id)?
             .unified_addresses
             .get(&address_id)
     }
 
-    /// Stores an address of a keyring that the wallet has.
+    /// Stores an address of a wallet. Does nothing if the client does not have the wallet.
     pub(super) fn insert_shielded_address(
         &mut self,
         address_id: UnifiedAddressId,
         address: WalletUnifiedAddress,
     ) {
-        if let Some(keyring) = self.keyrings.get_mut(&address_id.account_id.keyring_id) {
-            keyring.unified_addresses.insert(address_id, address);
+        if let Some(light_wallet) = self.wallets.get_mut(&address_id.account_id.wallet_id) {
+            light_wallet.unified_addresses.insert(address_id, address);
         }
     }
 
     pub(super) fn transparent_address_entries(
         &self,
     ) -> impl Iterator<Item = (&TransparentAddressId, &String)> {
-        self.keyrings
+        self.wallets
             .values()
-            .flat_map(|keyring| &keyring.transparent_addresses)
+            .flat_map(|light_wallet| &light_wallet.transparent_addresses)
     }
 
-    /// Stores an address of a keyring that the wallet has.
+    /// Stores an address of a wallet. Does nothing if the client does not have the wallet.
     pub(super) fn insert_transparent_address(
         &mut self,
         address_id: TransparentAddressId,
         address: String,
     ) {
-        if let Some(keyring) = self.keyrings.get_mut(&address_id.account_id().keyring_id) {
-            keyring.transparent_addresses.insert(address_id, address);
+        if let Some(light_wallet) = self.wallets.get_mut(&address_id.account_id().wallet_id) {
+            light_wallet
+                .transparent_addresses
+                .insert(address_id, address);
         }
     }
 }
 
-/// The transactions that spend the notes of `keyring_id` in `notes`.
-fn spends_of<N>(notes: &[N], keyring_id: KeyringId) -> impl Iterator<Item = Option<TxId>>
+/// The transactions that spend the notes of `wallet_id` in `notes`.
+fn spends_of<N>(notes: &[N], wallet_id: WalletId) -> impl Iterator<Item = Option<TxId>>
 where
     N: NoteInterface<KeyId = KeyId>,
 {
     notes
         .iter()
-        .filter(move |note| note.key_id().account_id.keyring_id == keyring_id)
+        .filter(move |note| note.key_id().account_id.wallet_id == wallet_id)
         .map(OutputInterface::spending_transaction)
 }
 
 /// A note with its position in the note commitment tree.
 trait PositionedNote {
-    /// The position, if the note is of `keyring_id`.
-    fn position_of(&self, keyring_id: KeyringId) -> Option<Position>;
+    /// The position, if the note is of `wallet_id`.
+    fn position_of(&self, wallet_id: WalletId) -> Option<Position>;
 }
 
 impl<N: NoteInterface<KeyId = KeyId>> PositionedNote for N {
-    fn position_of(&self, keyring_id: KeyringId) -> Option<Position> {
+    fn position_of(&self, wallet_id: WalletId) -> Option<Position> {
         self.position()
-            .filter(|_| self.key_id().account_id.keyring_id == keyring_id)
+            .filter(|_| self.key_id().account_id.wallet_id == wallet_id)
     }
 }
 
@@ -661,7 +666,7 @@ impl<N: NoteInterface<KeyId = KeyId>> PositionedNote for N {
 /// sapling receiver at an index with no sapling address. Those entries move up to the next index that
 /// has one, which keeps a sapling-only first address unchanged.
 fn derive_unified_addresses(
-    account_id: KeyringAccountId,
+    account_id: WalletAccountId,
     record: &AccountRecord,
 ) -> Result<BTreeMap<UnifiedAddressId, WalletUnifiedAddress>, KeyError> {
     let mut specs = BTreeMap::<u32, UnifiedAddressSpec>::new();

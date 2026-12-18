@@ -6,12 +6,12 @@ use pepper_sync::wallet::{
     TransparentCoin, WalletTransaction,
 };
 
-use super::LightWallet;
+use super::WalletDb;
 use super::error::{FeeError, SpendError};
 use super::summary::data::{SendType, TransactionKind, WalletPool};
 use crate::wallet::error::WalletError;
 
-impl LightWallet {
+impl WalletDb {
     /// Gets all outputs of a given type spent in the given `transaction`.
     pub(super) fn find_spends<Op: OutputInterface>(
         &self,
@@ -336,11 +336,11 @@ mod tests {
     use crate::{
         config::{Birthday, ChainType, WalletConfig},
         testutils::default_test_wallet_settings,
-        wallet::{LightWallet, disk::WalletEncoder, error::WalletError},
+        wallet::{WalletDb, disk::WalletEncoder, error::WalletError},
     };
 
-    fn test_wallet() -> LightWallet {
-        LightWallet::new(
+    fn test_wallet() -> WalletDb {
+        WalletDb::new(
             ChainType::Mainnet,
             WalletConfig::MnemonicPhrase {
                 mnemonic_phrase: HOSPITAL_MUSEUM_SEED.to_string(),

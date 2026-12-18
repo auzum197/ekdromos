@@ -159,7 +159,7 @@ async fn add_subtree_roots() {
 
     lightclient.sync().await.unwrap();
     while !(lightclient
-        .wallet()
+        .db()
         .read()
         .await
         .sync_state()
@@ -174,7 +174,7 @@ async fn add_subtree_roots() {
     let _ = lightclient.await_sync().await;
 
     {
-        let mut wallet = lightclient.wallet().write().await;
+        let mut wallet = lightclient.db().write().await;
         let shard_trees = wallet.get_shard_trees_mut().unwrap();
 
         assert_subtree_roots_match_server(
@@ -202,7 +202,7 @@ async fn add_subtree_roots() {
 
     lightclient.sync().await.unwrap();
     while !(lightclient
-        .wallet()
+        .db()
         .read()
         .await
         .sync_state()
@@ -217,7 +217,7 @@ async fn add_subtree_roots() {
     let _ = lightclient.await_sync().await;
 
     {
-        let mut wallet = lightclient.wallet().write().await;
+        let mut wallet = lightclient.db().write().await;
         let shard_trees = wallet.get_shard_trees_mut().unwrap();
 
         assert_subtree_roots_match_server(
@@ -255,7 +255,7 @@ async fn mock_chain_keeps_checkpoints_between_pool_updates() {
     recipient.sync_and_await().await.unwrap();
     let sapling_height = local_net.chain_height().await;
 
-    let wallet = recipient.wallet().read().await;
+    let wallet = recipient.db().read().await;
     for height in [orchard_height, sapling_height] {
         assert!(
             wallet

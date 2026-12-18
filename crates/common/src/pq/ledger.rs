@@ -13,7 +13,7 @@ use zcash_transparent::pq::ParameterSet;
 
 use super::PqReceiver;
 use crate::{
-    keys::{KeyringAccountId, KeyringId},
+    keys::{WalletAccountId, WalletId},
     serialization::{collect_unique, invalid_data},
     wallet::OutputId,
 };
@@ -22,7 +22,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PqKeyId {
     /// Account of the key.
-    pub account_id: KeyringAccountId,
+    pub account_id: WalletAccountId,
     /// Index of the external key in the account.
     pub key_index: u32,
 }
@@ -49,7 +49,7 @@ pub struct PqCoin {
     pub spend: Option<PqSpend>,
 }
 
-/// The last block that was scanned for a keyring.
+/// The last block that was scanned for a wallet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PqScannedBlock {
     /// Block height.
@@ -58,13 +58,13 @@ pub struct PqScannedBlock {
     pub hash: Option<BlockHash>,
 }
 
-/// The post-quantum transparent coins of a wallet, with the scan progress of each keyring.
+/// The post-quantum transparent coins of all wallets, with the scan progress of each one.
 ///
-/// Blocks enter in height order for each keyring, so a payment is always recorded before its spend.
+/// Blocks enter in height order for each wallet, so a payment is always recorded before its spend.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PqLedger {
     coins: BTreeMap<OutputId, PqCoin>,
-    scanned: BTreeMap<KeyringId, PqScannedBlock>,
+    scanned: BTreeMap<WalletId, PqScannedBlock>,
 }
 
 impl PqLedger {
@@ -72,7 +72,7 @@ impl PqLedger {
     #[must_use]
     pub fn from_parts(
         coins: BTreeMap<OutputId, PqCoin>,
-        scanned: BTreeMap<KeyringId, PqScannedBlock>,
+        scanned: BTreeMap<WalletId, PqScannedBlock>,
     ) -> Self {
         Self { coins, scanned }
     }
@@ -83,15 +83,15 @@ impl PqLedger {
         &self.coins
     }
 
-    /// The last block that was scanned for `keyring_id`, or `None` before the first scan.
+    /// The last block that was scanned for `wallet_id`, or `None` before the first scan.
     #[must_use]
-    pub fn scanned(&self, keyring_id: KeyringId) -> Option<PqScannedBlock> {
-        self.scanned.get(&keyring_id).copied()
+    pub fn scanned(&self, wallet_id: WalletId) -> Option<PqScannedBlock> {
+        self.scanned.get(&wallet_id).copied()
     }
 
-    /// The last scanned block of each keyring.
+    /// The last scanned block of each wallet.
     #[must_use]
-    pub fn scanned_blocks(&self) -> &BTreeMap<KeyringId, PqScannedBlock> {
+    pub fn scanned_blocks(&self) -> &BTreeMap<WalletId, PqScannedBlock> {
         &self.scanned
     }
 
@@ -114,21 +114,21 @@ impl PqLedger {
         );
     }
 
-    /// Records the spend of `output_id` if it is a coin of `keyring_id`.
-    pub fn spend_coin(&mut self, keyring_id: KeyringId, output_id: OutputId, spend: PqSpend) {
+    /// Records the spend of `output_id` if it is a coin of `wallet_id`.
+    pub fn spend_coin(&mut self, wallet_id: WalletId, output_id: OutputId, spend: PqSpend) {
         if let Some(coin) = self
             .coins
             .get_mut(&output_id)
-            .filter(|coin| coin.key_id.account_id.keyring_id == keyring_id)
+            .filter(|coin| coin.key_id.account_id.wallet_id == wallet_id)
         {
             coin.spend = Some(spend);
         }
     }
 
-    /// Records that the block and each block below it were scanned for `keyring_id`.
-    pub fn set_scanned(&mut self, keyring_id: KeyringId, height: BlockHeight, hash: BlockHash) {
+    /// Records that the block and each block below it were scanned for `wallet_id`.
+    pub fn set_scanned(&mut self, wallet_id: WalletId, height: BlockHeight, hash: BlockHash) {
         self.scanned.insert(
-            keyring_id,
+            wallet_id,
             PqScannedBlock {
                 height,
                 hash: Some(hash),
@@ -136,34 +136,34 @@ impl PqLedger {
         );
     }
 
-    /// Removes the data of `keyring_id` above `height`.
-    pub fn rewind(&mut self, keyring_id: KeyringId, height: BlockHeight) {
+    /// Removes the data of `wallet_id` above `height`.
+    pub fn rewind(&mut self, wallet_id: WalletId, height: BlockHeight) {
         if self
-            .scanned(keyring_id)
+            .scanned(wallet_id)
             .is_none_or(|scanned| scanned.height <= height)
         {
             return;
         }
         self.coins.retain(|_, coin| {
-            coin.key_id.account_id.keyring_id != keyring_id || coin.height <= height
+            coin.key_id.account_id.wallet_id != wallet_id || coin.height <= height
         });
         for coin in self.coins.values_mut() {
-            if coin.key_id.account_id.keyring_id == keyring_id {
+            if coin.key_id.account_id.wallet_id == wallet_id {
                 coin.spend = coin.spend.filter(|spend| spend.height <= height);
             }
         }
         self.scanned
-            .insert(keyring_id, PqScannedBlock { height, hash: None });
+            .insert(wallet_id, PqScannedBlock { height, hash: None });
     }
 
-    /// Removes the data of `keyring_id`, which is then scanned again.
-    pub fn clear_keyring(&mut self, keyring_id: KeyringId) {
+    /// Removes the data of `wallet_id`, which is then scanned again.
+    pub fn clear_wallet(&mut self, wallet_id: WalletId) {
         self.coins
-            .retain(|_, coin| coin.key_id.account_id.keyring_id != keyring_id);
-        self.scanned.remove(&keyring_id);
+            .retain(|_, coin| coin.key_id.account_id.wallet_id != wallet_id);
+        self.scanned.remove(&wallet_id);
     }
 
-    /// Removes the data of all keyrings.
+    /// Removes the data of all wallets.
     pub fn clear(&mut self) {
         self.coins.clear();
         self.scanned.clear();
@@ -200,7 +200,7 @@ fn write_height<W: Write>(mut writer: W, height: BlockHeight) -> io::Result<()> 
 }
 
 /// The receivers of each account. The position of a receiver is its key index.
-pub type PqReceivers = BTreeMap<KeyringAccountId, Vec<PqReceiver>>;
+pub type PqReceivers = BTreeMap<WalletAccountId, Vec<PqReceiver>>;
 
 impl PqScannedBlock {
     /// Unversioned: the height, then the optional hash.
@@ -225,7 +225,7 @@ impl PqCoin {
     fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         Ok(Self {
             key_id: PqKeyId {
-                account_id: KeyringAccountId::read(&mut reader)?,
+                account_id: WalletAccountId::read(&mut reader)?,
                 key_index: reader.read_u32::<LittleEndian>()?,
             },
             value: Zatoshis::from_u64(reader.read_u64::<LittleEndian>()?).map_err(invalid_data)?,
@@ -253,7 +253,7 @@ impl PqCoin {
 
 impl PqLedger {
     /// Reads the ledger of the wallet file layouts 42 and 43, which has the receivers before the
-    /// coins and one scanned block for the only keyring.
+    /// coins and one scanned block for the only wallet.
     pub fn read_with_receivers<R: Read>(mut reader: R) -> io::Result<(PqReceivers, Self)> {
         match reader.read_u8()? {
             0 => (),
@@ -266,7 +266,7 @@ impl PqLedger {
         let receivers = collect_unique(
             Vector::read(&mut reader, |r| {
                 Ok((
-                    KeyringAccountId::read(&mut *r)?,
+                    WalletAccountId::read(&mut *r)?,
                     Vector::read(&mut *r, |r| PqReceiver::read(r))?,
                 ))
             })?,
@@ -275,7 +275,7 @@ impl PqLedger {
         )?;
         let coins = Self::read_coins(&mut reader)?;
         let scanned = Optional::read(reader, |r| PqScannedBlock::read(r))?
-            .map(|scanned| (KeyringId::FIRST, scanned))
+            .map(|scanned| (WalletId::FIRST, scanned))
             .into_iter()
             .collect();
         Ok((receivers, Self { coins, scanned }))
@@ -318,24 +318,24 @@ mod tests {
         OutputId::new(TxId::from_bytes([tag; 32]), 3)
     }
 
-    fn second() -> KeyringId {
-        KeyringId::FIRST.next().unwrap()
+    fn second() -> WalletId {
+        WalletId::FIRST.next().unwrap()
     }
 
-    /// One coin of each keyring that is paid at [`PAID`] and spent at [`SPENT`], scanned to
+    /// One coin of each wallet that is paid at [`PAID`] and spent at [`SPENT`], scanned to
     /// `scanned`.
-    fn ledger(keyring_ids: &[KeyringId], scanned: u32) -> PqLedger {
+    fn ledger(wallet_ids: &[WalletId], scanned: u32) -> PqLedger {
         let mut ledger = PqLedger::default();
-        for (tag, keyring_id) in (1..).zip(keyring_ids) {
+        for (tag, wallet_id) in (1..).zip(wallet_ids) {
             let key_id = PqKeyId {
-                account_id: keyring_id.account(AccountId::ZERO),
+                account_id: wallet_id.account(AccountId::ZERO),
                 key_index: 0,
             };
             ledger.add_coin(output_id(tag), key_id, Zatoshis::const_from_u64(7), PAID);
             let txid = TxId::from_bytes([tag + 1; 32]);
             let height = SPENT;
-            ledger.spend_coin(*keyring_id, output_id(tag), PqSpend { txid, height });
-            ledger.set_scanned(*keyring_id, scanned.into(), BlockHash([9; 32]));
+            ledger.spend_coin(*wallet_id, output_id(tag), PqSpend { txid, height });
+            ledger.set_scanned(*wallet_id, scanned.into(), BlockHash([9; 32]));
         }
         ledger
     }
@@ -362,17 +362,17 @@ mod tests {
 
     #[test]
     fn layout_is_pinned() {
-        for (keyring_id, account) in [
-            (KeyringId::FIRST, "00000000"),
+        for (wallet_id, account) in [
+            (WalletId::FIRST, "00000000"),
             (second(), "0000008001000000"),
         ] {
-            let ledger = ledger(&[keyring_id], 70);
+            let ledger = ledger(&[wallet_id], 70);
             let mut coins = vec![];
             ledger.write_coins(&mut coins).unwrap();
             assert_eq!(hex::encode(&coins), coin_bytes(account));
             assert_eq!(PqLedger::read_coins(&coins[..]).unwrap(), ledger.coins);
 
-            let scanned = ledger.scanned(keyring_id).unwrap();
+            let scanned = ledger.scanned(wallet_id).unwrap();
             let mut block = vec![];
             scanned.write(&mut block).unwrap();
             assert_eq!(hex::encode(&block), scanned_bytes());
@@ -381,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn version_0_is_read_as_the_first_keyring() {
+    fn version_0_is_read_as_the_first_wallet() {
         let receiver = ["01", &"01".repeat(32)].concat();
         let coin = coin_bytes("00000000");
         let bytes = [
@@ -397,35 +397,35 @@ mod tests {
         .concat();
         let (receivers, read) =
             PqLedger::read_with_receivers(&hex::decode(bytes).unwrap()[..]).unwrap();
-        assert_eq!(read, ledger(&[KeyringId::FIRST], 70));
+        assert_eq!(read, ledger(&[WalletId::FIRST], 70));
         let receiver = PqReceiver {
             parameters: ParameterSet::Bonsai,
             commitment: [1; 32],
         };
-        let account_id = KeyringAccountId::from(AccountId::ZERO);
+        let account_id = WalletAccountId::from(AccountId::ZERO);
         assert_eq!(receivers, PqReceivers::from([(account_id, vec![receiver])]));
     }
 
     #[test]
     fn rewind_removes_the_spends_and_the_coins_above_the_height() {
-        let mut ledger = ledger(&[KeyringId::FIRST], 70);
-        ledger.rewind(KeyringId::FIRST, SPENT - 1);
+        let mut ledger = ledger(&[WalletId::FIRST], 70);
+        ledger.rewind(WalletId::FIRST, SPENT - 1);
         assert_eq!(ledger.coins[&output_id(1)].spend, None);
-        ledger.rewind(KeyringId::FIRST, PAID - 1);
+        ledger.rewind(WalletId::FIRST, PAID - 1);
         assert!(ledger.coins.is_empty());
-        let scanned = ledger.scanned(KeyringId::FIRST).unwrap();
+        let scanned = ledger.scanned(WalletId::FIRST).unwrap();
         assert_eq!((scanned.height, scanned.hash), (PAID - 1, None));
     }
 
     #[test]
-    fn a_keyring_is_changed_alone() {
-        let both = ledger(&[KeyringId::FIRST, second()], 70);
+    fn a_wallet_is_changed_alone() {
+        let both = ledger(&[WalletId::FIRST, second()], 70);
         let other = both.coins[&output_id(1)].clone();
 
         let mut rewound = both.clone();
         rewound.rewind(second(), PAID - 1);
         let mut cleared = both.clone();
-        cleared.clear_keyring(second());
+        cleared.clear_wallet(second());
         assert_eq!(cleared.scanned(second()), None);
 
         for ledger in [rewound, cleared] {
@@ -434,8 +434,8 @@ mod tests {
                 BTreeMap::from([(output_id(1), other.clone())])
             );
             assert_eq!(
-                ledger.scanned(KeyringId::FIRST),
-                both.scanned(KeyringId::FIRST)
+                ledger.scanned(WalletId::FIRST),
+                both.scanned(WalletId::FIRST)
             );
         }
     }

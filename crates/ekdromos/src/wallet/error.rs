@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 
-use pepper_sync::{error::ScanError, keys::KeyringAccountId, wallet::OutputId};
+use pepper_sync::{error::ScanError, keys::WalletAccountId, wallet::OutputId};
 use shardtree::error::ShardTreeError;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::{PoolType, ShieldedPool, consensus::BlockHeight};
@@ -68,9 +68,9 @@ pub enum WalletError {
     Encryption(#[from] crate::wallet::encryption::WalletEncryptionError),
 }
 
-/// Keys were not imported into the wallet as a keyring.
+/// Keys were not imported as a new wallet.
 #[derive(Debug, thiserror::Error)]
-pub enum KeyringImportError {
+pub enum WalletImportError {
     /// The string is not a unified address of the chain.
     #[error("not a unified address of the chain: {0}")]
     Address(std::io::Error),
@@ -85,13 +85,13 @@ pub enum KeyringImportError {
     UnknownPqScheme,
     /// An account of the wallet already has the keys.
     #[error("account {0} of the wallet already has the keys")]
-    AlreadyInWallet(KeyringAccountId),
+    AlreadyInWallet(WalletAccountId),
     /// The birthday is before the sapling activation.
     #[error("birthday {0} is below sapling activation at {1}")]
     BirthdayBelowSapling(BlockHeight, BlockHeight),
-    /// No keyring ID is free.
-    #[error("the wallet has the maximum number of keyrings")]
-    TooManyKeyrings,
+    /// No wallet ID is free.
+    #[error("the client has the maximum number of wallets")]
+    TooManyWallets,
     /// The receivers of the wallet were not derived for the comparison.
     #[error(transparent)]
     PqReceiver(#[from] ekdromos_common::pq::PqReceiverError),
@@ -125,7 +125,7 @@ pub enum PriceError {
 #[derive(Debug, thiserror::Error)]
 pub enum SummaryError {
     #[error(transparent)]
-    UnknownKeyring(#[from] super::keyring::UnknownKeyring),
+    UnknownWallet(#[from] super::light_wallet::UnknownWallet),
     #[error("key error. {0}")]
     KeyError(#[from] KeyError),
     #[error("address parse error. {0}")]

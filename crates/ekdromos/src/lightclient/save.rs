@@ -10,7 +10,7 @@ use tokio::sync::{RwLock, watch};
 
 use super::{LightClient, error::SaveError, store::WalletStore};
 use crate::wallet::{
-    LightWallet,
+    WalletDb,
     disk::WalletEncoder,
     encryption::{EncryptionConfig, WalletEncryptionError},
 };
@@ -21,7 +21,7 @@ pub type SaveState = Result<u64, SaveError>;
 /// Starts the task that saves `wallet` to `store`, at most once a second. A failed save is retried.
 /// The task ends when the wallet is dropped. `encoder` must already have encoded `wallet`.
 pub(super) fn spawn(
-    wallet: Weak<RwLock<LightWallet>>,
+    wallet: Weak<RwLock<WalletDb>>,
     mut changes: watch::Receiver<u64>,
     encoder: Arc<Mutex<WalletEncoder>>,
     store: Arc<dyn WalletStore>,
@@ -69,19 +69,19 @@ impl LightClient {
     ) -> Result<(), WalletEncryptionError> {
         let session = encryption.derive()?;
         lock(&self.encoder).set_session(Some(session));
-        self.wallet().write().await.mark_dirty();
+        self.db().write().await.mark_dirty();
         Ok(())
     }
 
     /// Removes the passphrase. The wallet is then stored in the clear.
     pub async fn remove_passphrase(&mut self) {
         lock(&self.encoder).remove_passphrase();
-        self.wallet().write().await.mark_dirty();
+        self.db().write().await.mark_dirty();
     }
 
     /// The wallet in the encoding of its store, for a backup. [`LightClient::open`] reads it.
     pub async fn encoded_wallet(&self) -> io::Result<Vec<u8>> {
-        let wallet = self.wallet().read().await;
+        let wallet = self.db().read().await;
         lock(&self.encoder).encode(&wallet)
     }
 

@@ -10,7 +10,7 @@ use zcash_protocol::{PoolType, ShieldedPool, TxId, consensus::BlockHeight};
 
 use ekdromos_common::status::ConfirmationStatus;
 use pepper_sync::keys::{
-    KeyringAccountId,
+    WalletAccountId,
     transparent::{TransparentAddressId, TransparentScope},
 };
 
@@ -528,7 +528,7 @@ pub struct NoteSummary {
     pub time: u32,
     pub txid: TxId,
     pub output_index: u32,
-    pub account_id: KeyringAccountId,
+    pub account_id: WalletAccountId,
     pub scope: Scope,
 }
 
@@ -690,7 +690,7 @@ pub struct CoinSummary {
     pub time: u32,
     pub txid: TxId,
     pub output_index: u32,
-    pub account_id: KeyringAccountId,
+    pub account_id: WalletAccountId,
     pub scope: TransparentScope,
     pub address_index: u32,
 }
@@ -866,7 +866,7 @@ pub struct OutgoingNoteSummary {
     pub recipient: String,
     pub recipient_unified_address: Option<String>,
     pub output_index: u32,
-    pub account_id: KeyringAccountId,
+    pub account_id: WalletAccountId,
     pub scope: Scope,
 }
 

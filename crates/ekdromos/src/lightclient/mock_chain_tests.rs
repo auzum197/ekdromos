@@ -258,6 +258,67 @@ async fn note_summaries_have_the_address_that_each_note_pays() {
     assert_eq!(change, vec![None]);
 }
 
+/// A transaction summary has the number of inputs and outputs of the transaction in each pool.
+#[tokio::test]
+async fn transaction_summaries_have_the_inputs_and_outputs_of_each_pool() {
+    use crate::wallet::keys::WalletId;
+    use crate::wallet::summary::data::{PoolSize, WalletPool};
+
+    let mut net = MockNet::launch().await;
+    let mut wallet = net
+        .client(crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        .await;
+    let address = get_base_address(&wallet, PoolType::Shielded(ShieldedPool::Orchard)).await;
+    let external_wallet =
+        SyntheticWalletBuilder::new(crate::testutils::vectors::seeds::ABANDON_ART_SEED).build();
+    let external_addresses = external_wallet.transparent_addresses();
+    let external_transparent = external_addresses.values().next().unwrap();
+
+    net.chain.write().await.mine_empty_blocks(1);
+    fund(&net, vec![(&address, 100_000, None)], 1).await;
+    wallet.sync_and_await().await.unwrap();
+
+    let txids = from_inputs::quick_send(
+        &mut wallet,
+        vec![
+            (external_transparent, 10_000, None),
+            (&external_address(PoolType::SAPLING), 20_000, None),
+        ],
+    )
+    .await
+    .unwrap();
+    net.chain.write().await.mine_mempool();
+    wallet.sync_and_await().await.unwrap();
+
+    // The builder adds a dummy Sapling output. The two Ironwood actions have the spend and the change.
+    let size = |pool, inputs, outputs| PoolSize {
+        pool,
+        inputs,
+        outputs,
+    };
+    let sizes = [
+        size(WalletPool::Transparent, 0, 1),
+        size(WalletPool::Sapling, 0, 2),
+        size(WalletPool::Ironwood, 2, 2),
+    ];
+    let summary = wallet
+        .transaction_summary(txids.head)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.pool_sizes, sizes);
+
+    let summaries = wallet.transaction_summaries(true).await.unwrap();
+    assert_eq!(summaries.0[0], summary);
+    let of_wallet = wallet.wallet(WalletId::FIRST).transactions(true).await;
+    assert_eq!(of_wallet.unwrap().0[0].pool_sizes, sizes);
+    assert_eq!(
+        summaries.0[1].pool_sizes,
+        [size(WalletPool::Ironwood, 2, 2)]
+    );
+    assert!(summary.to_string().contains("pool: Sapling"));
+}
+
 /// Tests that max_send_value() to a shielded address
 /// spends the whole balance across the ironwood and sapling pools.
 #[tokio::test]
@@ -476,6 +537,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         fee: Some(10_000),
         zip233_amount: 0,
         unrecognized: None,
+        pool_sizes: vec![],
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             recipient_initial_funds,
@@ -514,6 +576,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         fee: Some(20_000),
         zip233_amount: 0,
         unrecognized: None,
+        pool_sizes: vec![],
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             99_960_000,
@@ -553,6 +616,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         fee: Some(15_000),
         zip233_amount: 0,
         unrecognized: None,
+        pool_sizes: vec![],
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             99_925_000,
@@ -640,6 +704,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         fee: Some(10_000),
         zip233_amount: 0,
         unrecognized: None,
+        pool_sizes: vec![],
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             recipient_second_funding,
@@ -686,6 +751,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         fee: Some(15_000),
         zip233_amount: 0,
         unrecognized: None,
+        pool_sizes: vec![],
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             965_000,
@@ -713,6 +779,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         fee: Some(20_000),
         zip233_amount: 0,
         unrecognized: None,
+        pool_sizes: vec![],
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             99_885_000,
@@ -759,6 +826,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         fee: Some(15_000),
         zip233_amount: 0,
         unrecognized: None,
+        pool_sizes: vec![],
         zec_price: None,
         ironwood_notes: vec![BasicNoteSummary::from_parts(
             930_000,
@@ -2365,6 +2433,7 @@ mod nu8 {
         use crate::wallet::{
             keys::{WalletAddressRef, WalletId, unified::WalletUnifiedAddressId},
             pq::PqKeyError,
+            summary::data::{PoolSize, WalletPool},
         };
         use std::num::NonZeroU32;
 
@@ -2588,6 +2657,14 @@ mod nu8 {
             );
             assert_eq!(summary.transparent_coins, []);
             assert_eq!(summary.outgoing_transparent_coins, []);
+            assert_eq!(
+                summary.pool_sizes,
+                [PoolSize {
+                    pool: WalletPool::PqTransparent,
+                    inputs: 1,
+                    outputs: 2,
+                }]
+            );
 
             let events = client.wallet_events(false).await.unwrap();
             let pools: Vec<_> = events
@@ -3558,6 +3635,7 @@ mod nu8 {
         use crate::config::{Birthday, WalletConfig};
         use crate::lightclient::{Encryption, error::LightClientError};
         use crate::wallet::UnrecognizedBundlePolicy;
+        use crate::wallet::summary::data::WalletPool;
 
         const NEW_TYPE: BundleId = BundleId::new(BundleType::new(9), BundleVariant::V0);
         const NEW_VARIANT: BundleId = BundleId::new(BundleType::SAPLING, BundleVariant::new(1));
@@ -3640,6 +3718,12 @@ mod nu8 {
                 assert_eq!(original, payment);
                 assert_eq!(bundles, [bundle]);
                 let summary = client.transaction_summary(txid).await.unwrap().unwrap();
+                // The payment has an Ironwood bundle and one post-quantum transparent output.
+                let pools = summary.pool_sizes.iter().map(|size| size.pool);
+                assert_eq!(
+                    pools.collect::<Vec<_>>(),
+                    [WalletPool::PqTransparent, WalletPool::Ironwood]
+                );
                 assert_eq!(summary.unrecognized.unwrap().bundles(), [bundle]);
 
                 let chain_type = net.chain_type();

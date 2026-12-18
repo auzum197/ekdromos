@@ -11,7 +11,7 @@ use pepper_sync::wallet::{
     OutputInterface, SaplingNote, TransparentCoin, WalletTransaction,
 };
 use zcash_keys::address::Address;
-use zcash_primitives::transaction::TxId;
+use zcash_primitives::transaction::{Transaction, TxId};
 
 use super::WalletDb;
 use super::error::{KeyError, SummaryError};
@@ -21,9 +21,9 @@ use data::finsight::{
 };
 use data::{
     BasicCoinSummary, BasicNoteSummary, CoinSummary, NoteSummaries, NoteSummary,
-    OutgoingCoinSummary, OutgoingNoteSummary, ReceivedTotals, Scope, SelfSendWalletEvent, SendType,
-    SentWalletEvent, TransactionKind, TransactionSummaries, TransactionSummary, WalletEvent,
-    WalletEventKind, WalletEvents, WalletPool,
+    OutgoingCoinSummary, OutgoingNoteSummary, PoolSize, ReceivedTotals, Scope, SelfSendWalletEvent,
+    SendType, SentWalletEvent, TransactionKind, TransactionSummaries, TransactionSummary,
+    WalletEvent, WalletEventKind, WalletEvents, WalletPool,
 };
 
 pub mod data;
@@ -55,6 +55,43 @@ impl ReceivedNote for IronwoodNote {
     fn address_id(&self, wallet: &WalletDb) -> Option<UnifiedAddressId> {
         wallet.orchard_address_id(&self.note().recipient())
     }
+}
+
+fn pool_sizes(transaction: &Transaction) -> Vec<PoolSize> {
+    let (vin, vout) = transaction
+        .transparent_bundle()
+        .map_or((0, 0), |bundle| (bundle.vin.len(), bundle.vout.len()));
+    let (pq_inputs, pq_outputs) = transaction
+        .pq_parts()
+        .map_or((0, 0), |pq| (pq.inputs().len(), pq.outputs().len()));
+    let (spends, outputs) = transaction.sapling_bundle().map_or((0, 0), |bundle| {
+        (
+            bundle.shielded_spends().len(),
+            bundle.shielded_outputs().len(),
+        )
+    });
+    let orchard_actions = transaction
+        .orchard_bundle()
+        .map_or(0, |bundle| bundle.actions().len());
+    let ironwood_actions = transaction
+        .ironwood_bundle()
+        .map_or(0, |bundle| bundle.actions().len());
+
+    [
+        (WalletPool::Transparent, vin, vout),
+        (WalletPool::PqTransparent, pq_inputs, pq_outputs),
+        (WalletPool::Sapling, spends, outputs),
+        (WalletPool::Orchard, orchard_actions, orchard_actions),
+        (WalletPool::Ironwood, ironwood_actions, ironwood_actions),
+    ]
+    .into_iter()
+    .filter(|(_, inputs, outputs)| inputs + outputs > 0)
+    .map(|(pool, inputs, outputs)| PoolSize {
+        pool,
+        inputs,
+        outputs,
+    })
+    .collect()
 }
 
 impl WalletDb {
@@ -294,6 +331,7 @@ impl WalletDb {
             fee,
             zip233_amount: transaction.zip233_amount(),
             unrecognized: transaction.unrecognized().cloned(),
+            pool_sizes: pool_sizes(transaction.transaction()),
             zec_price: None,
             ironwood_notes,
             orchard_notes,

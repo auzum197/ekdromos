@@ -83,6 +83,32 @@ impl From<PoolType> for WalletPool {
     }
 }
 
+/// The number of inputs and outputs of a transaction in one pool.
+///
+/// It has all of them, also those that the wallet has no keys for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PoolSize {
+    pub pool: WalletPool,
+    /// Transparent inputs, Sapling spends, or Orchard or Ironwood actions.
+    pub inputs: usize,
+    /// Transparent outputs, Sapling outputs, or Orchard or Ironwood actions.
+    pub outputs: usize,
+}
+
+impl std::fmt::Display for PoolSize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "\t{{
+            pool: {}
+            inputs: {}
+            outputs: {}
+        }}",
+            self.pool, self.inputs, self.outputs
+        )
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TransactionKind {
     Sent(SendType),
@@ -181,6 +207,13 @@ pub struct TransactionSummary {
     /// wallet can have funds in the transaction that this summary and the balance do not include, and the user must
     /// be told so.
     pub unrecognized: Option<UnrecognizedParts>,
+    /// The inputs and outputs of the transaction in each pool that has one, in the sequence of the variants of
+    /// [`WalletPool`].
+    ///
+    /// An Orchard or Ironwood action is one input and one output, and the count includes the dummy ones. A bundle in
+    /// [`Self::unrecognized`] is not included. If it is a new variant of the bundle of a pool, that pool has no
+    /// entry.
+    pub pool_sizes: Vec<PoolSize>,
     pub zec_price: Option<f32>,
     pub ironwood_notes: Vec<BasicNoteSummary>,
     pub orchard_notes: Vec<BasicNoteSummary>,
@@ -303,6 +336,7 @@ impl std::fmt::Display for TransactionSummary {
     outgoing transparent coins: {}
     outgoing post-quantum transparent coins: {}
     unrecognized bundles: {}
+    pool sizes: {}
 }}",
             self.txid,
             datetime,
@@ -326,6 +360,7 @@ impl std::fmt::Display for TransactionSummary {
                 || "none".to_string(),
                 |parts| format!("{:?}", parts.bundles())
             ),
+            display_lines(&self.pool_sizes),
         )
     }
 }

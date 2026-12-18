@@ -1,6 +1,6 @@
 //! Types and impls for conveniently displaying information to the user or converting to JSON for interfacing with a larger stack.
+use std::collections::HashMap;
 use std::collections::HashSet;
-use std::{cmp::Ordering, collections::HashMap};
 
 use zcash_protocol::memo::Memo;
 
@@ -29,35 +29,59 @@ use data::{
 pub mod data;
 
 impl LightWallet {
-    /// Returns summaries of all transactions in the wallet, sorted by confirmation status (confirmed first) and then
-    /// blockheight (lowest first).
+    /// Returns summaries of all transactions in the wallet, sorted by confirmation status (confirmed first), then
+    /// blockheight (lowest first), then sequence in the block.
     ///
     /// `reverse_sort` will sort by unconfirmed first and then highest first.
     pub async fn transaction_summaries(
         &self,
         reverse_sort: bool,
     ) -> Result<TransactionSummaries, SummaryError> {
-        let mut transaction_summaries = self
-            .wallet_transactions
-            .values()
+        let mut transactions = self.wallet_transactions.values().collect::<Vec<_>>();
+        transactions.sort_by_cached_key(|transaction| {
+            (
+                transaction.status(),
+                self.sequence_in_status(transaction),
+                transaction.txid(),
+            )
+        });
+        let mut transaction_summaries = transactions
+            .into_iter()
             .map(|transaction| self.build_transaction_summary(transaction))
             .collect::<Result<Vec<_>, SummaryError>>()?;
-
-        transaction_summaries.sort_by(|summary_a, summary_b| {
-            match summary_a.status.cmp(&summary_b.status) {
-                Ordering::Equal => {
-                    // TODO: order tex transactions correctly by checking inputs / outputs are the wallet's refund addresses
-                    summary_a.txid.cmp(&summary_b.txid)
-                }
-                otherwise => otherwise,
-            }
-        });
 
         if reverse_sort {
             transaction_summaries.reverse();
         }
 
         Ok(TransactionSummaries::new(transaction_summaries))
+    }
+
+    /// Index in the block if confirmed, else the depth in the chain of unconfirmed transparent spends.
+    fn sequence_in_status(&self, transaction: &WalletTransaction) -> usize {
+        let status = transaction.status();
+        if let Some(height) = status.get_confirmed_height() {
+            self.wallet_blocks
+                .get(&height)
+                .and_then(|block| {
+                    block
+                        .txids()
+                        .iter()
+                        .position(|txid| *txid == transaction.txid())
+                })
+                .unwrap_or_default()
+        } else {
+            transaction
+                .transaction()
+                .transparent_bundle()
+                .into_iter()
+                .flat_map(|bundle| &bundle.vin)
+                .filter_map(|input| self.wallet_transactions.get(input.prevout().txid()))
+                .filter(|funding| funding.status() == status)
+                .map(|funding| self.sequence_in_status(funding) + 1)
+                .max()
+                .unwrap_or_default()
+        }
     }
 
     /// Returns a summary of the wallet transaction with the given `txid`, or `None` if the

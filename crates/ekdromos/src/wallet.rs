@@ -19,7 +19,6 @@ use crate::config::{ChainType, WalletConfig};
 use chain::ChainState;
 use error::{PriceError, WalletError};
 use keys::unified::{UnifiedKeyStore, WalletUnifiedAddress, WalletUnifiedAddressId};
-use light_wallet::LightWallet;
 use locks::OutputLocks;
 
 pub mod error;
@@ -48,6 +47,7 @@ pub use ekdromos_persistence::{WalletSettings, encryption};
 pub use db::WalletDb;
 #[cfg(not(any(test, feature = "testutils")))]
 pub(crate) use db::WalletDb;
+pub use light_wallet::LightWallet;
 pub use pepper_sync::config::{
     PerformanceLevel, SyncConfig, TransparentAddressDiscovery, TransparentAddressDiscoveryScopes,
     UnrecognizedBundlePolicy,
@@ -117,19 +117,20 @@ impl WalletDb {
             ));
         }
 
-        let first = LightWallet::new(
+        let mut first = LightWallet::new(
+            chain_type,
             mnemonic,
             BlockHeight::from_u32(birthday.into()),
             unified_key_store,
         );
-        let mut wallet = Self::from_parts(
+        first.add_first_addresses(zip32::AccountId::ZERO)?;
+        let wallet = Self::from_parts(
             chain_type,
             BTreeMap::from([(WalletId::FIRST, first)]),
             ChainState::new(),
             wallet_settings,
             PriceList::new(),
         );
-        wallet.add_first_addresses(WalletId::FIRST.first_account())?;
 
         Ok(wallet)
     }

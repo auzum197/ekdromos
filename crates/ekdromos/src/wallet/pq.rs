@@ -1,14 +1,12 @@
 //! Post-quantum transparent funds of the wallets of a client.
 
-use std::collections::BTreeMap;
-
 use ekdromos_common::pq::{
     ChangedReceiver, EXTERNAL_WINDOW, PqCoin, PqKeyId, PqLedger, PqReceiver, PqReceiverError,
     PqViewingKeyError, WatchedReceivers, append_receivers, decode_viewing_key, encode_viewing_key,
     external_receivers,
 };
 use pepper_sync::{
-    keys::{WalletAccountId, WalletId, decode_unified_address},
+    keys::{WalletAccountId, WalletId},
     wallet::{OutputId, WalletTransaction},
 };
 use secrecy::SecretVec;
@@ -18,8 +16,6 @@ use zcash_protocol::{
     consensus::{BlockHeight, NetworkUpgrade, Parameters as _},
     value::{BalanceError, Zatoshis},
 };
-use zcash_transparent::pq::ParameterSet;
-use zip32::AccountId;
 
 use super::{
     WalletDb,
@@ -132,7 +128,7 @@ impl WalletDb {
     }
 
     /// Each watched receiver with its key.
-    fn pq_receiver_entries(&self) -> impl Iterator<Item = (PqKeyId, PqReceiver)> {
+    pub(super) fn pq_receiver_entries(&self) -> impl Iterator<Item = (PqKeyId, PqReceiver)> {
         self.wallets
             .iter()
             .flat_map(|(wallet_id, light_wallet)| light_wallet.pq_receiver_entries(*wallet_id))
@@ -288,35 +284,18 @@ impl WalletDb {
         Ok(())
     }
 
-    /// Watches the post-quantum receiver of `address` in a new wallet, which shares the blocks and
-    /// transactions of the wallet. The address can be unrelated to the other keys. Its other
-    /// receivers are not watched.
-    ///
-    /// The wallet has one account, [`WalletId::first_account`], with its own balance and scan
-    /// progress. The next sync finds the payments from the NU8 activation or `birthday`.
+    /// [`Self::import_wallet`] of [`LightWallet::from_pq_address`]. The next sync finds the payments
+    /// from the NU8 activation or `birthday`.
     pub fn import_pq_address(
         &mut self,
         address: &str,
         birthday: BlockHeight,
     ) -> Result<WalletId, WalletImportError> {
-        let address = decode_unified_address(&self.chain_type, address)
-            .map_err(WalletImportError::Address)?;
-        let (scheme, commitment) = address
-            .pq_transparent()
-            .ok_or(WalletImportError::NoPqReceiver)?;
-        let receiver = PqReceiver {
-            parameters: ParameterSet::from_address_scheme(scheme)
-                .ok_or(WalletImportError::UnknownPqScheme)?,
-            commitment: *commitment,
-        };
-        self.derive_pq_receivers()?;
-        if let Some(key_id) = self.pq_key_id(&address) {
-            return Err(WalletImportError::AlreadyInWallet(key_id.account_id));
-        }
-        self.add_wallet(LightWallet {
-            pq_receivers: BTreeMap::from([(AccountId::ZERO, vec![receiver])]),
-            ..LightWallet::new(None, birthday, BTreeMap::new())
-        })
+        self.import_wallet(LightWallet::from_pq_address(
+            self.chain_type,
+            address,
+            birthday,
+        )?)
     }
 
     /// Watches the receivers in [`EXTERNAL_WINDOW`] of each account of the seed that has none. A

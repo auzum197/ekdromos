@@ -2830,6 +2830,36 @@ mod nu8 {
             }
         }
 
+        /// The receivers of a seed are derived for each wallet that has one, not only for the first.
+        #[tokio::test]
+        async fn imported_seed_wallet_finds_its_post_quantum_payments() {
+            let net = net_at_activation().await;
+            let config = WalletConfig::MnemonicPhrase {
+                mnemonic_phrase: crate::testutils::vectors::seeds::CHIMNEY_BETTER_SEED.into(),
+                no_of_accounts: NonZeroU32::MIN,
+                birthday: Birthday::Height(1),
+                wallet_settings: default_test_wallet_settings(),
+            };
+            let mut client = create(&net, config).await;
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            client.sync_and_await().await.unwrap();
+
+            let phrase = crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED;
+            let wallet = crate::wallet::LightWallet::from_mnemonic(
+                net.chain_type(),
+                phrase,
+                NonZeroU32::MIN,
+                1.into(),
+            );
+            let imported = client.import_wallet(wallet.unwrap()).await.unwrap();
+            client.sync_and_await().await.unwrap();
+            let tip = net.chain_height().await;
+            assert_eq!(wallet_balance(&client, imported).await, (VALUE, Some(tip)));
+            let address = client.pq_receive_address(imported.first_account()).await;
+            assert_eq!(address.unwrap().address, derived(0).address());
+        }
+
         #[tokio::test]
         async fn imported_address_is_stored() {
             let net = net_at_activation().await;

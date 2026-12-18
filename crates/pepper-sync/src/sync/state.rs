@@ -10,14 +10,13 @@ use std::{
 use chain_router::chain::BlockId;
 use tokio::sync::mpsc;
 
-use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade};
 
 use crate::{
     client::{self, FetchRequest},
     engine::SyncStateOps as _,
     error::{ScanError, ServerError, SyncError},
-    keys::{WalletAccountId, transparent::TransparentAddressId},
+    keys::transparent::TransparentAddressId,
     scan::task::ScanTask,
     wallet::{
         KeyIdInterface as _, TreeBounds,
@@ -67,7 +66,6 @@ where
 pub(crate) fn create_scan_task<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
-    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
     nullifier_map_limit_exceeded: bool,
 ) -> Result<Option<ScanTask>, SyncError<W::Error>>
 where
@@ -111,11 +109,12 @@ where
         .get_sync_state()
         .map_err(SyncError::WalletError)?
         .find_scan_targets(selected_range.block_range());
+    let active = super::wallets::active_ids(wallet).map_err(SyncError::WalletError)?;
     let transparent_addresses: HashMap<String, TransparentAddressId> = wallet
         .get_transparent_addresses()
         .map_err(SyncError::WalletError)?
         .into_iter()
-        .filter(|(id, _)| ufvks.contains_key(&id.account_id()))
+        .filter(|(id, _)| active.contains(&id.account_id().wallet_id))
         .map(|(id, address)| (address, id))
         .collect();
 

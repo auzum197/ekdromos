@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use crate::keys::WalletAccountId;
+use crate::keys::{WalletAccountId, WalletId};
 use incrementalmerkletree::{Hashable, Position};
 use shardtree::{ShardTree, store::ShardStore};
 use zcash_keys::keys::UnifiedFullViewingKey;
@@ -403,14 +403,14 @@ fn update_spent_notes_by_protocol<D, const DEPTH: u8, const SHARD_HEIGHT: u8>(
 /// Finally, all coins that were detected as spent are updated with the located spending transaction.
 pub(super) fn update_transparent_spends<W>(
     wallet: &mut W,
-    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
+    wallet_ids: &BTreeSet<WalletId>,
     additional_outpoint_map: Option<&mut BTreeMap<OutputId, ScanTarget>>,
 ) -> Result<(), W::Error>
 where
     W: SyncBlocks + SyncTransactions + SyncOutPoints,
 {
     let transparent_output_ids =
-        collect_transparent_output_ids(wallet.get_wallet_transactions()?, ufvks);
+        collect_transparent_output_ids(wallet.get_wallet_transactions()?, wallet_ids);
 
     let mut transparent_spend_scan_targets =
         detect_transparent_spends(wallet.get_outpoints_mut()?, transparent_output_ids.clone());
@@ -428,15 +428,16 @@ where
     Ok(())
 }
 
-/// The IDs of the coins of `ufvks`.
+/// The IDs of the coins of the wallets in `wallet_ids`. The coins of a wallet that is behind must not
+/// change until its blocks are scanned.
 pub(super) fn collect_transparent_output_ids(
     wallet_transactions: &HashMap<TxId, WalletTransaction>,
-    ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
+    wallet_ids: &BTreeSet<WalletId>,
 ) -> Vec<OutputId> {
     wallet_transactions
         .values()
         .flat_map(super::super::wallet::WalletTransaction::transparent_coins)
-        .filter(|coin| ufvks.contains_key(&coin.key_id().account_id()))
+        .filter(|coin| wallet_ids.contains(&coin.key_id().account_id().wallet_id))
         .map(|coin| coin.output_id())
         .collect()
 }

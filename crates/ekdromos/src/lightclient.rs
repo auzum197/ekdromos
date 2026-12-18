@@ -33,7 +33,7 @@ use crate::{
     address_signature::{ReceiveAuthoritySignature, SignError, SpendAuthoritySignature},
     config::{Birthday, ChainType, WalletConfig},
     wallet::{
-        WalletDb,
+        LightWallet, WalletDb,
         balance::AccountBalance,
         disk::WalletEncoder,
         encryption::{self, EncryptionConfig, WalletEncryptionError},
@@ -174,6 +174,12 @@ impl WalletHandle<'_> {
         let db = self.client.db().read().await;
         db.wallet_events_of(self.wallet_id, sort_highest_to_lowest)
             .await
+    }
+
+    /// A copy of the wallet as a key store, with its seed and spending keys if it has them. It has no
+    /// chain data. Use [`LightWallet::to_view_only`] for a copy that cannot spend.
+    pub async fn export(&self) -> Result<LightWallet, UnknownWallet> {
+        self.client.db().read().await.export_wallet(self.wallet_id)
     }
 
     /// The unified full viewing key of an account in its ZIP 316 encoding. `import_ufvk` of another
@@ -689,6 +695,27 @@ impl LightClient {
         birthday: BlockHeight,
     ) -> Result<WalletId, WalletImportError> {
         self.db().write().await.import_ufvk(ufvk, birthday)
+    }
+
+    /// Adds a wallet to the client. It can have a seed, a viewing key or only an address that it
+    /// watches. When the other wallets are at the chain tip, sync scans the blocks from its birthday
+    /// that the client already has.
+    pub async fn import_wallet(
+        &mut self,
+        wallet: LightWallet,
+    ) -> Result<WalletId, WalletImportError> {
+        self.db().write().await.import_wallet(wallet)
+    }
+
+    /// [`Self::import_wallet`] of [`LightWallet::from_transparent_address`]: a wallet that watches one
+    /// transparent address without a key that derives it.
+    pub async fn import_transparent_address(
+        &mut self,
+        address: &str,
+        birthday: BlockHeight,
+    ) -> Result<WalletId, WalletImportError> {
+        let mut db = self.db().write().await;
+        db.import_transparent_address(address, birthday)
     }
 
     /// The wallets of the client, in the sequence of their IDs. The first one is the wallet that the

@@ -64,6 +64,8 @@ pub enum WalletError {
     #[error("Wallet file error. {0}")]
     File(#[from] ekdromos_persistence::WalletFileError),
     /// At-rest encryption setup failed (e.g. key derivation).
+    #[error(transparent)]
+    Import(#[from] WalletImportError),
     #[error("Wallet encryption error. {0}")]
     Encryption(#[from] crate::wallet::encryption::WalletEncryptionError),
 }
@@ -77,6 +79,18 @@ pub enum WalletImportError {
     /// The viewing key is not valid.
     #[error(transparent)]
     Key(#[from] KeyError),
+    /// The seed phrase is not valid.
+    #[error("the seed phrase is not valid: {0}")]
+    Mnemonic(bip0039::Error),
+    /// The address is not a transparent address.
+    #[error("the address is not a transparent address")]
+    NotTransparent,
+    /// The wallet is for another network than the client.
+    #[error("the wallet is for {0}")]
+    WrongChain(crate::config::ChainType),
+    /// The list of wallets is empty.
+    #[error("there is no wallet")]
+    NoWallets,
     /// The address has no post-quantum receiver.
     #[error("the address has no post-quantum receiver")]
     NoPqReceiver,

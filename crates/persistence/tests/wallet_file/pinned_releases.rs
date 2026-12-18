@@ -412,6 +412,7 @@ fn wallet(
                 unified_addresses: BTreeMap::new(),
                 transparent_addresses: BTreeSet::new(),
                 pq_receivers: Vec::new(),
+                watched_transparent: Vec::new(),
                 keys,
             };
             if account_id == AccountId::ZERO {

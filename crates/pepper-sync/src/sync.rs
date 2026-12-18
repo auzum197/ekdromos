@@ -1097,11 +1097,12 @@ where
 
     let mut pending_transaction_nullifiers = NullifierMap::new();
     let mut pending_transaction_outpoints = BTreeMap::new();
+    let active = wallets::active_ids(wallet).map_err(SyncError::WalletError)?;
     let transparent_addresses: HashMap<String, TransparentAddressId> = wallet
         .get_transparent_addresses()
         .map_err(SyncError::WalletError)?
         .into_iter()
-        .filter(|(id, _)| ufvks.contains_key(&id.account_id()))
+        .filter(|(id, _)| active.contains(&id.account_id().wallet_id))
         .map(|(id, address)| (address, id))
         .collect();
     let (transaction, unrecognized) = transaction.into_parts();
@@ -1122,7 +1123,8 @@ where
     let wallet_transactions = wallet
         .get_wallet_transactions()
         .map_err(SyncError::WalletError)?;
-    let transparent_output_ids = spend::collect_transparent_output_ids(wallet_transactions, ufvks);
+    let transparent_output_ids =
+        spend::collect_transparent_output_ids(wallet_transactions, &active);
     let transparent_spend_scan_targets = spend::detect_transparent_spends(
         &mut pending_transaction_outpoints,
         transparent_output_ids,
@@ -1547,9 +1549,10 @@ where
                 commit_timing.checkpoints += shard_tree_timing.checkpoints;
                 commit_timing.frontiers += shard_tree_timing.frontiers;
                 commit_timing.insert_tree += shard_tree_timing.insert_tree;
+                let active = wallets::active_ids(wallet).map_err(SyncError::WalletError)?;
                 spend::update_transparent_spends(
                     wallet,
-                    ufvks,
+                    &active,
                     if map_outpoints {
                         None
                     } else {

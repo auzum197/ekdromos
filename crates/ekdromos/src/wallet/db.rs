@@ -21,7 +21,7 @@ use crate::config::ChainType;
 pub struct WalletDb {
     /// Blockchain network type
     pub(super) chain_type: ChainType,
-    /// It always has [`WalletId::FIRST`]. Only that one can have a mnemonic.
+    /// It always has [`WalletId::FIRST`].
     pub(super) wallets: BTreeMap<WalletId, LightWallet>,
     pub(crate) chain: ChainState,
     pub wallet_settings: WalletSettings,

@@ -266,6 +266,36 @@ impl WalletDb {
         })
     }
 
+    /// Fails if the keys of `account_id` cannot view the pool of `Op`. An account that only watches
+    /// transparent addresses has no keys and can view the transparent pool.
+    fn check_view_capability<Op: OutputInterface>(
+        &self,
+        account_id: WalletAccountId,
+    ) -> Result<(), KeyError> {
+        let has_capability = match self.account_keys(account_id) {
+            Some(UnifiedKeyStore::Spend(_)) => true,
+            Some(UnifiedKeyStore::View(ufvk)) => match Op::POOL_TYPE {
+                PoolType::Transparent => ufvk.p2pkh().is_some(),
+                PoolType::SAPLING => ufvk.sapling().is_some(),
+                // Ironwood outputs are viewed with the orchard key material.
+                PoolType::ORCHARD | PoolType::IRONWOOD => ufvk.orchard().is_some(),
+            },
+            Some(UnifiedKeyStore::Empty) => false,
+            None if !self.watches_transparent_addresses(account_id) => {
+                return Err(KeyError::NoAccountKeys);
+            }
+            None => Op::POOL_TYPE == PoolType::Transparent,
+        };
+        has_capability
+            .then_some(())
+            .ok_or(KeyError::NoViewCapability)
+    }
+
+    fn watches_transparent_addresses(&self, account_id: WalletAccountId) -> bool {
+        let mut addresses = self.transparent_address_entries();
+        addresses.any(|(id, _)| id.account_id() == account_id)
+    }
+
     /// Returns the total balance of the all unspent outputs of a given pool type and `account_id` matching the output
     /// and transaction criteria specified by the `filter_function`.
     ///
@@ -285,36 +315,7 @@ impl WalletDb {
         F: Fn(&Op, &WalletTransaction) -> bool,
     {
         let account_id = account_id.into();
-        match &self
-            .account_keys(account_id)
-            .ok_or(KeyError::NoAccountKeys)?
-        {
-            UnifiedKeyStore::Spend(_) => (),
-            UnifiedKeyStore::View(ufvk) => match Op::POOL_TYPE {
-                PoolType::Transparent => {
-                    if ufvk.transparent().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                PoolType::SAPLING => {
-                    if ufvk.sapling().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                PoolType::ORCHARD => {
-                    if ufvk.orchard().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                // Ironwood outputs are viewed with the orchard key material.
-                PoolType::IRONWOOD => {
-                    if ufvk.orchard().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-            },
-            UnifiedKeyStore::Empty => return Err(KeyError::NoViewCapability.into()),
-        }
+        self.check_view_capability::<Op>(account_id)?;
 
         Ok(utils::conversion::zatoshis_from_u64(
             self.chain
@@ -353,36 +354,7 @@ impl WalletDb {
         F: FnMut(&Op, &WalletTransaction) -> bool,
     {
         let account_id = account_id.into();
-        match &self
-            .account_keys(account_id)
-            .ok_or(KeyError::NoAccountKeys)?
-        {
-            UnifiedKeyStore::Spend(_) => (),
-            UnifiedKeyStore::View(ufvk) => match Op::POOL_TYPE {
-                PoolType::Transparent => {
-                    if ufvk.transparent().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                PoolType::SAPLING => {
-                    if ufvk.sapling().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                PoolType::ORCHARD => {
-                    if ufvk.orchard().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-                // Ironwood outputs are viewed with the orchard key material.
-                PoolType::IRONWOOD => {
-                    if ufvk.orchard().is_none() {
-                        return Err(KeyError::NoViewCapability.into());
-                    }
-                }
-            },
-            UnifiedKeyStore::Empty => return Err(KeyError::NoViewCapability.into()),
-        }
+        self.check_view_capability::<Op>(account_id)?;
 
         Ok(utils::conversion::zatoshis_from_u64(
             self.chain

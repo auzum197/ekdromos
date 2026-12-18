@@ -95,6 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `get_watched_pq_receivers` and `add_transparent_address`, which replaces `get_transparent_addresses_mut`.
   `get_transparent_addresses` returns the map by value. The accounts are a `keys::WalletAccountId`.
 - Post-quantum coins are scanned with separate progress for each wallet.
+- A wallet can have transparent addresses and no viewing key. Sync asks a source for their
+  transactions and does not scan blocks again for such a wallet.
 - The wallet state types, the key identifiers, the scan scheduler, the scan ranges, the sync
   configuration and their codecs moved to `ekdromos-common`. Every item is re-exported from its
   original path, so `use pepper_sync::…` paths are unchanged.

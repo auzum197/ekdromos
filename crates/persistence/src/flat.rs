@@ -85,6 +85,7 @@ pub(crate) fn read_body<R: Read>(
                 unified_addresses: BTreeMap::new(),
                 transparent_addresses: BTreeSet::new(),
                 pq_receivers: Vec::new(),
+                watched_transparent: Vec::new(),
             };
             (account_id, account)
         })

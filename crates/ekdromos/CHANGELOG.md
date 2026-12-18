@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - A `LightClient` can have more than one wallet. Each has its own name, birthday, accounts, balances
   and scan progress. All share the blocks, the transactions, the note commitment trees and the sync.
+  - `LightClient::import_wallet` adds a `wallet::LightWallet`. It can have a seed, a viewing key or
+    only an address that it watches. More than one wallet of a client can have a seed.
+  - `LightClient::import_transparent_address` adds a wallet that watches one transparent address
+    without a key that derives it. Sync finds its coins and their spends if transparent address
+    discovery is on and a source can receive transparent addresses.
   - `LightClient::import_ufvk` adds a wallet for a unified full viewing key. When the other wallets
     are at the chain tip, sync scans the blocks from its birthday. All wallets that are behind share
     one download. `SyncEvent::WalletScanned` reports the progress. The notes of the key are not
@@ -20,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     unrelated to the other keys.
   - `LightClient::wallets` lists the wallets, with the last block that each balance includes.
   - `LightClient::wallet` gives a `lightclient::WalletHandle` to read one wallet: `summary`, `balance`,
-    `pq_balance`, `transactions`, `events`, `viewing_key` and `default_receivers`. The transactions of
+    `pq_balance`, `transactions`, `events`, `export`, `viewing_key` and `default_receivers`. The transactions of
     one wallet are those that a client with only this wallet has.
   - `LightClient::wallet_mut` gives a `lightclient::WalletHandleMut` to change one wallet.
     - `set_paused` excludes it from sync. Its data stays as of one block. A running sync is stopped
@@ -28,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - `remove` removes it with its notes, coins, addresses and the transactions that only it has. The
       first wallet cannot be removed.
     - `rename` sets its name.
+- `wallet::LightWallet` is a key store that needs no client and no network. `from_mnemonic`,
+  `from_ufvk`, `from_pq_address` and `from_transparent_address` make one. It gives its accounts,
+  viewing keys and addresses, and `to_view_only` gives a copy without the seed and the spending keys.
+  `wallet::light_wallet::encode_wallets` and `decode_wallets` store a list of wallets, with a
+  passphrase if you give one. The bytes are a wallet file without chain data, so a `LightClient` can
+  open them, and `decode_wallets` reads the wallets of a file that a client stored.
+- The example `key_store`.
 - `LightClient::export_view_only`: the wallets without their seed and spending keys, in the encoding
   of a store. The copy has all wallets and all scanned data.
 - `LightClient::encoded_wallet`: the wallets in the encoding of the store, for a backup.
@@ -83,10 +95,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `moved_to` in the JSON of a transaction summary: the destination pool of a pool move, or null.
 
 ### Changed
-- `wallet::LightWallet` is no longer public. A `LightClient` now has one or more wallets, and the
-  type that held one wallet is the private container of all of them. Use the methods of
-  `LightClient` and of its wallet handles. `LightClient::wallet()`, which gave the lock, is removed.
-  The entries of this version that name `LightWallet` describe functions that the client also has.
+- `wallet::LightWallet` is one wallet: keys and addresses, without chain data. The type that had this
+  name held the chain data too. It is now private, because a `LightClient` has one or more wallets
+  and the chain data that they share. Use the methods of `LightClient` and of its wallet handles.
+  `LightClient::wallet()`, which gave the lock, is removed. The entries of this version that name a
+  method of `LightWallet` describe functions that the client also has.
 - To read stored wallets without a network, open a `LightClient` from a builder with no sources.
 - The example `address_signature_wallet` is removed. `address_signature_lc` shows the same with a
   client.

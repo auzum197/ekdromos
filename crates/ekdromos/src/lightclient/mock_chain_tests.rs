@@ -146,6 +146,45 @@ async fn max_send_value_to_tex_empties_the_wallet() {
     check_client_balances!(sender, i: 0 o: 0 s: 0 t: 0);
 }
 
+/// The funding step of a TEX send comes before the step that spends from it.
+#[tokio::test]
+async fn tex_send_steps_are_summarized_in_chain_sequence() {
+    let mut net = MockNet::launch().await;
+    let mut sender = net
+        .client(crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        .await;
+    let sender_ua = get_base_address(&sender, PoolType::Shielded(ShieldedPool::Orchard)).await;
+
+    net.chain.write().await.mine_empty_blocks(1);
+    fund(&net, vec![(&sender_ua, 100_000, None)], 1).await;
+    sender.sync_and_await().await.unwrap();
+
+    let steps = from_inputs::quick_send(&mut sender, vec![(&external_tex_address(), 20_000, None)])
+        .await
+        .unwrap();
+    assert_eq!(steps.len(), 2);
+    let summarized_steps = |summaries: crate::wallet::summary::data::TransactionSummaries| {
+        summaries
+            .txids()
+            .into_iter()
+            .filter(|txid| steps.contains(txid))
+            .collect::<Vec<_>>()
+    };
+
+    let pending = sender.transaction_summaries(false).await.unwrap();
+    assert_eq!(summarized_steps(pending), Vec::from(steps.clone()));
+
+    net.chain.write().await.mine_mempool();
+    sender.sync_and_await().await.unwrap();
+    let confirmed = sender.transaction_summaries(false).await.unwrap();
+    assert_eq!(summarized_steps(confirmed), Vec::from(steps.clone()));
+    let newest_first = sender.transaction_summaries(true).await.unwrap();
+    assert_eq!(
+        summarized_steps(newest_first),
+        steps.iter().rev().copied().collect::<Vec<_>>()
+    );
+}
+
 /// Tests that max_send_value() to a shielded address
 /// spends the whole balance across the ironwood and sapling pools.
 #[tokio::test]

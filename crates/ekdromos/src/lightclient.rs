@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -285,12 +285,23 @@ impl WalletHandleMut<'_> {
     }
 
     /// Removes the wallet with its notes, coins, addresses and the transactions that only it has. A
-    /// running sync is stopped and started again. The first wallet cannot be removed.
+    /// running sync is stopped and started again. The last wallet of a client cannot be removed.
+    ///
+    /// The functions of the client that take a bare [`zip32::AccountId`] use the wallet
+    /// [`WalletId::FIRST`]. After its removal they find no account, so use [`LightClient::wallet`]
+    /// then. [`LightClient::birthday`] and [`LightClient::mnemonic_phrase`] are those of the wallet
+    /// with the lowest ID.
     pub async fn remove(self) -> Result<(), WalletChangeError<WalletRemovalError>> {
         let wallet_id = self.wallet_id;
-        self.client
-            .change_wallets(|db| db.remove_wallet(wallet_id))
-            .await
+        let removed = self.client.change_wallets(|db| db.remove_wallet(wallet_id));
+        removed.await?;
+        let (birthday, mnemonic) = {
+            let db = self.client.db().read().await;
+            (db.birthday(), db.mnemonic().cloned())
+        };
+        self.client.wallet.birthday = birthday;
+        self.client.wallet.mnemonic = mnemonic;
+        Ok(())
     }
 }
 
@@ -540,11 +551,14 @@ impl LightClient {
         self.wallet.chain_type
     }
 
-    /// Returns the wallet birthday height for lock-free access.
+    /// The birthday of the wallet with the lowest ID, which is the wallet that the client was
+    /// created with until that one is removed. It needs no lock.
     pub fn birthday(&self) -> u32 {
         u32::from(self.wallet.birthday)
     }
 
+    /// The seed phrase of the wallet with the lowest ID, if it has one.
+    /// [`WalletHandle::recovery_info`] has the seed of each wallet.
     pub fn mnemonic_phrase(&self) -> Option<String> {
         self.wallet
             .mnemonic
@@ -928,6 +942,16 @@ impl LightClient {
         txid: TxId,
     ) -> Result<Option<TransactionSummary>, SummaryError> {
         self.db().read().await.transaction_summary(txid)
+    }
+
+    /// The wallets that have outputs of a transaction or that spend in it. None if the client does
+    /// not have the transaction.
+    ///
+    /// A payment between two wallets of the client has both. [`Self::transaction_summaries`] has it
+    /// as a payment of the client to itself, and [`WalletHandle::transactions`] of each wallet has it
+    /// as sent or received.
+    pub async fn transaction_wallets(&self, txid: TxId) -> BTreeSet<WalletId> {
+        self.db().read().await.transaction_wallets(txid)
     }
 
     /// Provides the wallet events related to this capability.

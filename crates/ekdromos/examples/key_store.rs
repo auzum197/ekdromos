@@ -27,8 +27,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A viewing key and a transparent address, here those of the seed, are wallets of their own.
     let ufvk = seed.viewing_key(zip32::AccountId::ZERO)?;
     let address = seed.transparent_addresses().next().ok_or("no address")?;
-    let watched = LightWallet::from_transparent_address(chain_type, address, birthday)?;
+    let mut watched = LightWallet::from_transparent_address(chain_type, address, birthday)?;
     let viewing = LightWallet::from_ufvk(chain_type, ufvk, birthday)?;
+
+    // A seed derives more accounts and addresses. A wallet without keys watches more addresses.
+    let second = seed.add_account()?;
+    watched.watch_transparent_address(&seed.derive_transparent_address(second, 1)?)?;
 
     let passphrase = "a strong passphrase".to_string();
     let wallets = [seed, viewing, watched];

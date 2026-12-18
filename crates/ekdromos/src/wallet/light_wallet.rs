@@ -68,9 +68,9 @@ pub enum WalletRemovalError {
     /// The client has no such wallet.
     #[error(transparent)]
     Unknown(#[from] UnknownWallet),
-    /// A client always has its first wallet.
-    #[error("the first wallet of a client cannot be removed")]
-    FirstWallet,
+    /// A client always has a wallet.
+    #[error("the last wallet of a client cannot be removed")]
+    LastWallet,
 }
 
 /// An account was not added to a wallet.
@@ -823,9 +823,11 @@ impl WalletDb {
         Ok(light_wallet.recovery_info())
     }
 
-    /// The wallet that the client was created with.
+    /// The wallet with the lowest ID. It is the wallet that the client was created with, until
+    /// that one is removed.
     pub(super) fn first_wallet(&self) -> &LightWallet {
-        &self.wallets[&WalletId::FIRST]
+        let first = self.wallets.values().next();
+        first.expect("a client always has a wallet")
     }
 
     /// The wallets in the sequence of their IDs.
@@ -894,17 +896,18 @@ impl WalletDb {
     }
 
     /// Removes a wallet with its notes, coins and addresses. The transactions that only this wallet
-    /// has are removed too. The first wallet cannot be removed.
+    /// has are removed too. The last wallet of a client cannot be removed.
     ///
     /// Sync must not run, because it can add data of the wallet again. Use
     /// [`crate::lightclient::LightClient::remove_wallet`], which stops it.
     pub fn remove_wallet(&mut self, wallet_id: WalletId) -> Result<(), WalletRemovalError> {
-        if wallet_id == WalletId::FIRST {
-            return Err(WalletRemovalError::FirstWallet);
-        }
-        if self.wallets.remove(&wallet_id).is_none() {
+        if !self.wallets.contains_key(&wallet_id) {
             return Err(UnknownWallet(wallet_id).into());
         }
+        if self.wallets.len() == 1 {
+            return Err(WalletRemovalError::LastWallet);
+        }
+        self.wallets.remove(&wallet_id);
         let is_removed = |account_id: WalletAccountId| account_id.wallet_id == wallet_id;
 
         // A witness is kept for each marked note, so the marks of the removed notes must go.
@@ -982,6 +985,19 @@ impl WalletDb {
             }
         }
         txids
+    }
+
+    /// The wallets that have outputs of a transaction or that spend in it. None if the client does
+    /// not have the transaction.
+    ///
+    /// A payment between two wallets of the client has both. [`Self::transaction_summaries`] has it
+    /// as a payment of the client to itself, and the list of each wallet has it as sent or received.
+    #[must_use]
+    pub fn transaction_wallets(&self, txid: TxId) -> BTreeSet<WalletId> {
+        let wallet_ids = self.wallets.keys().copied();
+        wallet_ids
+            .filter(|wallet_id| self.wallet_txids(*wallet_id).contains(&txid))
+            .collect()
     }
 
     /// A database with only the data of one wallet, without spending keys. A transaction is the same in

@@ -801,14 +801,14 @@ async fn removed_wallet_leaves_no_data() {
     let stored = host.serialized_wallets().await.unwrap();
     assert!(contains(&stored, guest_key.as_bytes()));
 
-    let first = host.wallet_mut(WalletId::FIRST).remove().await;
+    host.wallet_mut(imported).remove().await.unwrap();
+    let last = host.wallet_mut(WalletId::FIRST).remove().await;
     assert!(matches!(
-        first,
+        last,
         Err(WalletChangeError::LightWallet(
-            WalletRemovalError::FirstWallet
+            WalletRemovalError::LastWallet
         ))
     ));
-    host.wallet_mut(imported).remove().await.unwrap();
     let again = host.wallet_mut(imported).remove().await;
     assert!(matches!(
         again,
@@ -845,7 +845,7 @@ async fn removed_wallet_leaves_no_data() {
     );
 }
 
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+pub(super) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
         .any(|window| window == needle)

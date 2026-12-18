@@ -57,7 +57,8 @@ pub struct WalletFile {
     pub read_version: u64,
     /// Network of all wallets.
     pub chain_type: ChainType,
-    /// The wallets. [`WalletId::FIRST`] is always present.
+    /// The wallets. There is always one. A new file has [`WalletId::FIRST`], which can be removed
+    /// later if another wallet stays.
     pub wallets: BTreeMap<WalletId, WalletRecord>,
     /// The scanned data of all wallets.
     pub chain: ChainState,
@@ -604,11 +605,11 @@ impl WalletFile {
         Ok(file)
     }
 
-    /// Checks that the first wallet exists, and that the chain data refers only to wallets and
+    /// Checks that the file has a wallet, and that the chain data refers only to wallets and
     /// receivers of the file.
     pub(crate) fn check_wallets(&self) -> io::Result<()> {
-        if !self.wallets.contains_key(&WalletId::FIRST) {
-            return Err(invalid_data("the first wallet is missing"));
+        if self.wallets.is_empty() {
+            return Err(invalid_data("the file has no wallet"));
         }
         if let Some(wallet_id) = self
             .chain
@@ -1209,12 +1210,22 @@ mod tests {
         assert!(error_text(read).contains("duplicate watched transparent address"));
     }
 
+    /// The wallet that a file was made with can be removed if another one stays.
+    #[test]
+    fn file_without_the_first_wallet_is_read_back() {
+        let mut file = with_imported_wallets();
+        file.wallets.remove(&WalletId::FIRST);
+        let written = bytes(&file);
+        let read_back = WalletFile::read_any(written.as_slice()).unwrap();
+        assert_eq!(bytes(&read_back), written);
+        assert_eq!(wallets(&read_back), wallets(&file));
+        assert!(!read_back.wallets.contains_key(&WalletId::FIRST));
+    }
+
     #[test]
     fn data_of_an_unknown_wallet_is_rejected() {
         let removed: [fn(&mut WalletFile); 5] = [
-            |file| {
-                file.wallets.pop_first();
-            },
+            |file| file.wallets.clear(),
             |file| {
                 file.wallets.remove(&WalletId::from(1));
             },

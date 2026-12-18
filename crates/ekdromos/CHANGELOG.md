@@ -15,8 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `LightClient::import_wallet` adds a `wallet::LightWallet`. It can have a seed, a viewing key or
     only an address that it watches. More than one wallet of a client can have a seed.
   - `LightClient::import_transparent_address` adds a wallet that watches one transparent address
-    without a key that derives it. Sync finds its coins and their spends if transparent address
-    discovery is on and a source can receive transparent addresses.
+    without a key that derives it, a P2PKH or a P2SH address. Sync finds its coins and their spends.
+  - A wallet with only watched addresses gets its data from address requests or from post-quantum
+    block data, and not from the block scan. If the sync settings or the sources do not give these,
+    the import fails with `WalletImportError::Needs`, and a sync fails with
+    `pepper_sync::error::SyncError::WalletNeeds`. Before, such a wallet had a zero balance and no
+    error. Pause or remove the wallet to sync the others.
   - `LightClient::import_ufvk` adds a wallet for a unified full viewing key. When the other wallets
     are at the chain tip, sync scans the blocks from its birthday. All wallets that are behind share
     one download. `SyncEvent::WalletScanned` reports the progress. The notes of the key are not
@@ -25,17 +29,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     unrelated to the other keys.
   - `LightClient::wallets` lists the wallets, with the last block that each balance includes.
   - `LightClient::wallet` gives a `lightclient::WalletHandle` to read one wallet: `summary`, `balance`,
-    `pq_balance`, `transactions`, `events`, `export`, `viewing_key` and `default_receivers`. The transactions of
-    one wallet are those that a client with only this wallet has.
+    `pq_balance`, `transactions`, `events`, `export`, `viewing_key`, `default_receivers` and
+    `recovery_info`. The transactions of one wallet are those that a client with only this wallet has.
+  - `LightClient::transaction_wallets` gives the wallets that a transaction belongs to. A payment
+    between two wallets of the client has both.
   - `LightClient::wallet_mut` gives a `lightclient::WalletHandleMut` to change one wallet.
     - `set_paused` excludes it from sync. Its data stays as of one block. A running sync is stopped
       and started again without the wallet. After a resume, sync scans the missed blocks.
-    - `remove` removes it with its notes, coins, addresses and the transactions that only it has. The
-      first wallet cannot be removed.
+    - `remove` removes it with its notes, coins, addresses and the transactions that only it has. Each
+      wallet can be removed, also the one that the client was created with, if another one stays.
     - `rename` sets its name.
+    - `watch_transparent_address` and `watch_pq_address` add an address to a wallet without keys.
+      Sync then finds the transactions of all its addresses from its birthday.
+    - `create_account` derives the next ZIP 32 account of the seed of the wallet. Sync scans the
+      blocks from the given first block again for the wallet.
 - `wallet::LightWallet` is a key store that needs no client and no network. `from_mnemonic`,
   `from_ufvk`, `from_pq_address` and `from_transparent_address` make one. It gives its accounts,
   viewing keys and addresses, and `to_view_only` gives a copy without the seed and the spending keys.
+  `add_account` derives the next account of its seed, `derive_transparent_address` and
+  `derive_unified_address` derive addresses, `recovery_info` gives what recovers it, and
+  `watch_transparent_address` and `watch_pq_address` add addresses to a wallet without keys.
   `wallet::light_wallet::serialize_wallets` and `deserialize_wallets` store a list of wallets, with a
   passphrase if you give one. The bytes are a wallet file without chain data, so a `LightClient` can
   open them, and `deserialize_wallets` reads the wallets of a file that a client stored.
@@ -95,6 +108,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `moved_to` in the JSON of a transaction summary: the destination pool of a pool move, or null.
 
 ### Changed
+- Each account of a new wallet with a seed has its first unified address and its first transparent
+  address. Before, only the first account had them.
+- `LightWallet::create_new_account` is replaced by `LightWallet::add_account` and by `create_account`
+  of the wallet handle, which also scans for the new account.
 - `wallet::LightWallet` is one wallet: keys and addresses, without chain data. The type that had this
   name held the chain data too. It is now private, because a `LightClient` has one or more wallets
   and the chain data that they share. Use the methods of `LightClient` and of its wallet handles.

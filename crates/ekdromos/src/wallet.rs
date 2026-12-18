@@ -158,7 +158,7 @@ impl WalletDb {
         }
     }
 
-    /// The birthday of the first wallet.
+    /// The birthday of the wallet with the lowest ID.
     #[must_use]
     pub fn birthday(&self) -> BlockHeight {
         self.first_wallet().birthday
@@ -218,7 +218,7 @@ impl WalletDb {
             .collect()
     }
 
-    /// What recovers the first wallet. [`Self::recovery_info_of`] has the other wallets.
+    /// What recovers the wallet with the lowest ID. [`Self::recovery_info_of`] has the other wallets.
     #[must_use]
     pub fn recovery_info(&self) -> Option<RecoveryInfo> {
         self.first_wallet().recovery_info()

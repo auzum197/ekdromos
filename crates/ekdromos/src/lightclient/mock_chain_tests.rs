@@ -2887,6 +2887,114 @@ mod nu8 {
             }
         }
 
+        /// A client whose only wallet watches a post-quantum address, from its first sync.
+        #[tokio::test]
+        async fn client_can_have_only_a_pq_address() {
+            use crate::lightclient::{Unlock, store::WalletStore as _};
+            use crate::wallet::{LightWallet, light_wallet::serialize_wallets};
+
+            let net = net_at_activation().await;
+            let (paid, payment) = pq_transaction(&[], &[(other_receiver(), VALUE)]);
+            mine(&net, vec![payment]).await;
+            net.chain.write().await.mine_empty_blocks(4);
+            let tip = net.chain_height().await;
+
+            let address = encoded(other_receiver());
+            let wallet = LightWallet::from_pq_address(net.chain_type(), &address, 1.into());
+            let bytes = serialize_wallets(&[wallet.unwrap()], None).unwrap();
+            let store = MemoryStore::default();
+            store.write(&bytes).unwrap();
+            let uri = net.indexer_uri();
+            let watcher = LightClient::open(store, net.chain_type(), uri, Unlock::Plaintext);
+            let mut watcher = watcher.await.unwrap();
+            for _ in 0..2 {
+                watcher.sync_and_await().await.unwrap();
+                assert_eq!(balance(&watcher).await, (VALUE, Some(tip)));
+                let summary = watcher.wallet(WalletId::FIRST).summary().await.unwrap();
+                assert_eq!(summary.scanned_height, Some(tip.into()));
+                assert_eq!(
+                    kind_and_value(&watcher, paid).await,
+                    (TransactionKind::Received, VALUE)
+                );
+            }
+            watcher.rescan_and_await().await.unwrap();
+            assert_eq!(balance(&watcher).await, (VALUE, Some(tip)));
+        }
+
+        /// A source that has no post-quantum data, as its description says.
+        struct WithoutPqData(chain_router::SourceInfo);
+
+        impl chain_router::ChainSource for WithoutPqData {
+            fn info(&self) -> &chain_router::SourceInfo {
+                &self.0
+            }
+
+            fn execute(
+                &self,
+                _request: chain_router::Request,
+            ) -> chain_router::BoxFuture<
+                '_,
+                Result<chain_router::Response, chain_router::SourceError>,
+            > {
+                Box::pin(async { Err(chain_router::SourceError::NoSource) })
+            }
+        }
+
+        /// The import of a post-quantum address or viewing key fails if no source has the data.
+        #[tokio::test]
+        async fn pq_import_fails_without_a_source_of_pq_data() {
+            use crate::lightclient::error::WalletChangeError;
+            use crate::wallet::{error::WalletImportError, pq::PqKeyError};
+            use pepper_sync::error::SyncNeed;
+
+            let net = net_at_activation().await;
+            let mut seed = seed_client(&net).await;
+            seed.sync_and_await().await.unwrap();
+            let viewing_key = seed.export_pq_viewing_key(ACCOUNT).await.unwrap();
+            let ufvk = seed.wallet(WalletId::FIRST).viewing_key(ACCOUNT).await;
+
+            let transport = chain_router::TransportInfo::direct();
+            let mut info =
+                chain_router::SourceInfo::new("old", chain_router::Integrity::Assumed, transport);
+            info.allowed_identifiers = chain_router::AllowedIdentifiers::all();
+            info.capabilities.pq_blocks = false;
+            let config = WalletConfig::Ufvk {
+                ufvk: ufvk.unwrap(),
+                birthday: Birthday::Height(1),
+                wallet_settings: default_test_wallet_settings(),
+            };
+            let builder = LightClient::builder(net.chain_type()).source(WithoutPqData(info));
+            let client = builder.create(MemoryStore::default(), config, Encryption::None);
+            let mut client = client.await.unwrap();
+
+            let address = encoded(other_receiver());
+            let imported = client.import_pq_address(&address, ACTIVATION.into()).await;
+            assert!(matches!(
+                imported,
+                Err(WalletImportError::Needs(SyncNeed::PqBlocks))
+            ));
+            let imported = client.import_pq_viewing_key(ACCOUNT, &viewing_key).await;
+            assert!(matches!(
+                imported,
+                Err(PqKeyError::Needs(SyncNeed::PqBlocks))
+            ));
+            // a wallet that is in the store has the same rule
+            let wallet = crate::wallet::LightWallet::from_pq_address(
+                net.chain_type(),
+                &address,
+                ACTIVATION.into(),
+            );
+            let stored = client.db().write().await.import_wallet(wallet.unwrap());
+            let watched = client.wallet_mut(stored.unwrap());
+            let watched = watched.watch_pq_address(&encoded(derived(4))).await;
+            assert!(matches!(
+                watched,
+                Err(WalletChangeError::LightWallet(WalletImportError::Needs(
+                    SyncNeed::PqBlocks
+                )))
+            ));
+        }
+
         #[tokio::test]
         async fn paused_address_finds_its_payments_after_a_resume() {
             let net = net_at_activation().await;

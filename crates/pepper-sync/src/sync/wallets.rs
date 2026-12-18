@@ -8,14 +8,14 @@ use std::collections::{BTreeSet, HashMap};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::BlockHeight;
 
-use chain_router::SourceSet;
-
+#[cfg(not(feature = "darkside_test"))]
+use crate::{config::SyncConfig, error::SyncNeed};
 use crate::{
-    config::SyncConfig,
-    error::SyncNeed,
     keys::{WalletAccountId, WalletId},
     wallet::traits::SyncWallet,
 };
+#[cfg(not(feature = "darkside_test"))]
+use chain_router::SourceSet;
 
 /// Selects the active wallets at the start of a session.
 pub(super) fn select_active<W: SyncWallet>(wallet: &mut W) -> Result<(), W::Error> {

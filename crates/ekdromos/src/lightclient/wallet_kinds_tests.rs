@@ -1,24 +1,25 @@
 //! Wallets of each kind in one client: a seed, a viewing key and watched addresses. What can be
 //! imported and changed must sync, and what cannot sync must fail with an error.
 
-use std::num::NonZeroU32;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 use chain_router::{AllowedIdentifiers, Integrity};
 use pepper_sync::{
     config::TransparentAddressDiscovery,
     error::{SyncError, SyncNeed},
     events::SyncEvent,
-    keys::WalletId,
-    wallet::SyncMode,
+    keys::{WalletId, transparent::encode_address},
+    wallet::{KeyIdInterface as _, SyncMode},
 };
 use zcash_protocol::{PoolType, consensus::BlockHeight};
+use zcash_transparent::address::TransparentAddress;
 
 use super::{
     Encryption, LightClient, Unlock,
     error::{LightClientError, WalletChangeError},
     imported_keys_tests::{
-        ACCOUNT, assert_same_data, coins, host_and_guest, listed, outputs, scanned_heights, send,
-        ufvk,
+        ACCOUNT, assert_same_data, coins, contains, host_and_guest, listed, outputs,
+        scanned_heights, send, ufvk,
     },
     store::{MemoryStore, WalletStore as _},
 };
@@ -34,9 +35,12 @@ use crate::{
     },
     wallet::{
         LightWallet, RecoveryInfo, WalletDb,
-        error::WalletImportError,
-        keys::unified::ReceiverSelection,
-        light_wallet::{AccountCreationError, UnknownWallet},
+        balance::AccountBalance,
+        error::{KeyError, WalletImportError},
+        keys::unified::{DEFAULT_ADDRESS_REVISION, ReceiverSelection},
+        light_wallet::{
+            AccountCreationError, UnknownWallet, WalletRemovalError, deserialize_wallets,
+        },
     },
 };
 
@@ -321,6 +325,20 @@ async fn account_is_added_to_a_wallet_with_a_seed() {
         + balance.confirmed_orchard_balance.unwrap().into_u64();
     assert_eq!(confirmed, 90_000);
 
+    // a wallet that is imported with both accounts has the same data
+    let mut other_host = net.client(HOSPITAL_MUSEUM_SEED).await;
+    let two = NonZeroU32::new(2).unwrap();
+    let wallet = LightWallet::from_mnemonic(chain_type, &phrase, two, birthday);
+    let with_both = other_host.import_wallet(wallet.unwrap()).await.unwrap();
+    other_host.sync_and_await().await.unwrap();
+    for account in [ACCOUNT, second] {
+        let (shared, own) = (with_both.account(account), WalletId::FIRST.account(account));
+        assert_eq!(
+            outputs(&other_host, shared).await,
+            outputs(&reference, own).await
+        );
+    }
+
     // the first wallet gets an account that was never used
     let blocks = host.db().read().await.sync_state().scan_ranges().to_vec();
     let chain_tip = tip(&net).await;
@@ -542,6 +560,19 @@ async fn each_kind_of_wallet_follows_the_chain() {
     };
     assert_each_wallet(&net, &mut host, &mut wallets).await;
 
+    // a copy without spending keys has all wallets and their data
+    let view_only = host.export_view_only(Encryption::None).await.unwrap();
+    let copies = deserialize_wallets(&view_only, chain_type, None).unwrap();
+    assert_eq!(copies.len(), 4);
+    assert!(copies.iter().all(|wallet| !wallet.has_spending_keys()));
+    let store = MemoryStore::default();
+    store.write(&view_only).unwrap();
+    let viewer = LightClient::open(store, chain_type, net.indexer_uri(), Unlock::Plaintext);
+    let mut viewer = viewer.await.unwrap();
+    let blocks = viewer.db().read().await.sync_state().scan_ranges().to_vec();
+    assert_each_wallet(&net, &mut viewer, &mut wallets).await;
+    assert_eq!(viewer.db().read().await.sync_state().scan_ranges(), blocks);
+
     let fork = tip(&net).await;
     send(&net, wallets.key.1, &host_address, 11_000).await;
     send(&net, wallets.seed.1, &host_address, 9_000).await;
@@ -583,4 +614,239 @@ async fn each_kind_of_wallet_follows_the_chain() {
     assert_eq!(coins(&host, address.first_account()).await, paused);
     host.wallet_mut(address).set_paused(false).await.unwrap();
     assert_each_wallet(&net, &mut host, &mut wallets).await;
+}
+
+/// The wallet that a client was created with can be removed if another one stays. The client is
+/// then a client of the other wallets, also after it is read from its store.
+#[tokio::test]
+async fn first_wallet_is_removed() {
+    let mut net = MockNet::launch().await;
+    let (mut host, mut guest) = host_and_guest(&mut net).await;
+    let mut third = net.client(ABANDON_ART_SEED).await;
+    let host_address = get_base_address(&host, PoolType::ORCHARD).await;
+    let birthday = BlockHeight::from_u32(3);
+    let phrase = guest.mnemonic_phrase().unwrap();
+    let wallet = LightWallet::from_mnemonic(net.chain_type(), &phrase, NonZeroU32::MIN, birthday);
+    let imported = host.import_wallet(wallet.unwrap()).await.unwrap();
+    let account_id = imported.first_account();
+    net.chain.write().await.mine_empty_blocks(1_100);
+    send(&net, &mut guest, &host_address, 14_000).await;
+    assert_same_data(&mut host, account_id, &mut guest).await;
+    assert_eq!(
+        host.mnemonic_phrase().as_deref(),
+        Some(HOSPITAL_MUSEUM_SEED)
+    );
+
+    host.wallet_mut(WalletId::FIRST).remove().await.unwrap();
+    assert_eq!(host.mnemonic_phrase(), Some(phrase.clone()));
+    assert_eq!(host.birthday(), 3);
+    assert!(host.account_balance(ACCOUNT).await.is_err());
+    let last = host.wallet_mut(imported).remove().await;
+    assert!(matches!(
+        last,
+        Err(WalletChangeError::LightWallet(
+            WalletRemovalError::LastWallet
+        ))
+    ));
+
+    for round in 0..2 {
+        assert_same_data(&mut host, account_id, &mut guest).await;
+        assert_eq!(listed(&host, None).await, listed(&guest, None).await);
+        assert_eq!(
+            listed(&host, Some(imported)).await,
+            listed(&guest, None).await
+        );
+        assert_eq!(scanned_heights(&host).await, [Some(tip(&net).await)]);
+        let bytes = host.serialized_wallets().await.unwrap();
+        assert!(!contains(&bytes, HOSPITAL_MUSEUM_SEED.as_bytes()));
+
+        if round == 0 {
+            // the remaining wallet spends, and the store has no first wallet
+            let third_address = get_base_address(&third, PoolType::ORCHARD).await;
+            let request = transaction_request_from_send_inputs(vec![(&third_address, 8_000, None)]);
+            host.quick_send(request.unwrap(), account_id, true)
+                .await
+                .unwrap();
+            net.chain.write().await.mine_mempool();
+            host.sync_and_await().await.unwrap();
+            let store = MemoryStore::default();
+            store
+                .write(&host.serialized_wallets().await.unwrap())
+                .unwrap();
+            let uri = net.indexer_uri();
+            let reopened = LightClient::open(store, net.chain_type(), uri, Unlock::Plaintext);
+            host = reopened.await.unwrap();
+            assert_eq!(host.mnemonic_phrase(), Some(phrase.clone()));
+        }
+    }
+    third.sync_and_await().await.unwrap();
+    let received = third.account_balance(ACCOUNT).await.unwrap();
+    assert_eq!(
+        received.confirmed_orchard_balance.unwrap().into_u64()
+            + received.confirmed_ironwood_balance.unwrap().into_u64(),
+        8_000
+    );
+
+    // a new wallet gets a new ID, and the client rescans
+    let key = host
+        .import_ufvk(ufvk(&third).await, 1.into())
+        .await
+        .unwrap();
+    assert_eq!(key, imported.next().unwrap());
+    host.rescan_and_await().await.unwrap();
+    assert_same_data(&mut host, account_id, &mut guest).await;
+    assert_same_data(&mut host, key.first_account(), &mut third).await;
+}
+
+fn shielded(balance: &AccountBalance) -> u64 {
+    let orchard = balance.confirmed_orchard_balance.map_or(0, u64::from);
+    orchard + balance.confirmed_ironwood_balance.map_or(0, u64::from)
+}
+
+/// An imported wallet with keys gives new addresses, finds the payments to them and signs for
+/// them. A wallet without keys derives no address.
+#[tokio::test]
+async fn imported_wallets_give_new_addresses() {
+    let mut net = MockNet::launch().await;
+    let (mut host, guest) = host_and_guest(&mut net).await;
+    let watched = net.client(DARKSIDE_SEED).await;
+    let watched_address = get_base_address(&watched, PoolType::Transparent).await;
+    let chain_type = net.chain_type();
+    let birthday = BlockHeight::from_u32(1);
+    let key = host
+        .import_ufvk(ufvk(&guest).await, birthday)
+        .await
+        .unwrap();
+    let seed = LightWallet::from_mnemonic(chain_type, ABANDON_ART_SEED, NonZeroU32::MIN, birthday);
+    let seed = host.import_wallet(seed.unwrap()).await.unwrap();
+    let address = host.import_transparent_address(&watched_address, birthday);
+    let address = address.await.unwrap();
+    host.sync_and_await().await.unwrap();
+
+    let mut balances = vec![];
+    let mut orchard_addresses = vec![];
+    for wallet_id in [key, seed] {
+        let account_id = wallet_id.first_account();
+        let before = host.account_balance(account_id).await.unwrap();
+        let before_coins = before.confirmed_transparent_balance.map_or(0, u64::from);
+        balances.push((account_id, shielded(&before), before_coins));
+        let receivers = ReceiverSelection::orchard_only();
+        let unified =
+            host.generate_unified_address(receivers, DEFAULT_ADDRESS_REVISION, account_id);
+        let (address_id, unified) = unified.await.unwrap();
+        assert_eq!(address_id.account_id, account_id);
+        let (address_id, transparent) = host
+            .generate_transparent_address(account_id, false)
+            .await
+            .unwrap();
+        assert_eq!(address_id.account_id(), account_id);
+        let unified = unified.address();
+        let transparent = encode_address(&chain_type, transparent);
+        let encoded = unified.encode(&chain_type);
+        fund(&net, vec![(&encoded, 21_000), (&transparent, 13_000)]).await;
+        orchard_addresses.push(*unified.orchard().unwrap());
+    }
+
+    for round in 0..2 {
+        host.sync_and_await().await.unwrap();
+        for (account_id, before, before_coins) in &balances {
+            let balance = host.account_balance(*account_id).await.unwrap();
+            assert_eq!(shielded(&balance), before + 21_000, "round {round}");
+            let coins = balance.confirmed_transparent_balance.map_or(0, u64::from);
+            assert_eq!(coins, before_coins + 13_000);
+        }
+        // the addresses are stored
+        let bytes = host.serialized_wallets().await.unwrap();
+        let reloaded = WalletDb::read(&bytes[..], chain_type).unwrap();
+        *host.db().write().await = reloaded;
+    }
+
+    // only a wallet with a spending key signs for the spend authority
+    let [of_key, of_seed] = &orchard_addresses[..] else {
+        panic!("two wallets have keys");
+    };
+    assert!(
+        host.sign_receive_authority(of_key, b"message")
+            .await
+            .is_ok()
+    );
+    assert!(host.sign_spend_authority(of_key, b"message").await.is_err());
+    assert!(
+        host.sign_receive_authority(of_seed, b"message")
+            .await
+            .is_ok()
+    );
+    assert!(host.sign_spend_authority(of_seed, b"message").await.is_ok());
+
+    let account_id = address.first_account();
+    let receivers = ReceiverSelection::orchard_only();
+    let unified = host.generate_unified_address(receivers, DEFAULT_ADDRESS_REVISION, account_id);
+    assert!(matches!(unified.await, Err(KeyError::NoAccountKeys)));
+    let transparent = host.generate_transparent_address(account_id, false).await;
+    assert!(matches!(transparent, Err(KeyError::NoAccountKeys)));
+    assert!(host.wallet(address).viewing_key(ACCOUNT).await.is_err());
+}
+
+/// A pay-to-script-hash address is watched as a pay-to-public-key-hash address is.
+#[tokio::test]
+async fn script_address_is_watched() {
+    let mut net = MockNet::launch().await;
+    let mut host = net.client(HOSPITAL_MUSEUM_SEED).await;
+    let script = TransparentAddress::ScriptHash([5; 20]);
+    let script = encode_address(&net.chain_type(), script);
+    net.chain.write().await.mine_empty_blocks(3);
+    fund(&net, vec![(&script, 44_000)]).await;
+    net.chain.write().await.mine_empty_blocks(3);
+    let imported = host.import_transparent_address(&script, 1.into()).await;
+    let imported = imported.unwrap();
+    for _ in 0..2 {
+        host.sync_and_await().await.unwrap();
+        let balance = host.wallet(imported).balance(ACCOUNT).await.unwrap();
+        let coins = balance.confirmed_transparent_balance.unwrap();
+        assert_eq!(coins.into_u64(), 44_000);
+        fund(
+            &net,
+            vec![(&get_base_address(&host, PoolType::ORCHARD).await, 1_000)],
+        )
+        .await;
+    }
+}
+
+/// A transaction gives the wallets that it belongs to, so an app can show a payment between two
+/// wallets of the client as a transfer.
+#[tokio::test]
+async fn transaction_gives_its_wallets() {
+    let mut net = MockNet::launch().await;
+    let (mut host, mut guest) = host_and_guest(&mut net).await;
+    let mut third = net.client(ABANDON_ART_SEED).await;
+    let third_address = get_base_address(&third, PoolType::ORCHARD).await;
+    fund(&net, vec![(&third_address, 50_000)]).await;
+    send(&net, &mut guest, &third_address, 6_000).await;
+    let imported = host.import_ufvk(ufvk(&guest).await, 1.into()).await;
+    let imported = imported.unwrap();
+    host.sync_and_await().await.unwrap();
+
+    let of_first = host.wallet(WalletId::FIRST).transactions(false).await;
+    let of_first = of_first.unwrap().txids();
+    let of_imported = host.wallet(imported).transactions(false).await;
+    let of_imported = of_imported.unwrap().txids();
+    let all = host.transaction_summaries(false).await.unwrap().txids();
+    let mut counts = [0; 3];
+    for txid in &all {
+        let expected: BTreeSet<_> = [
+            of_first.contains(txid).then_some(WalletId::FIRST),
+            of_imported.contains(txid).then_some(imported),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(host.transaction_wallets(*txid).await, expected);
+        counts[expected.len()] += 1;
+    }
+    // the payment of the guest to someone else, and its two transactions with the host
+    assert_eq!(counts, [0, 1, 2]);
+    third.sync_and_await().await.unwrap();
+    let foreign = third.transaction_summaries(false).await.unwrap().txids();
+    let foreign = foreign.iter().find(|txid| !all.contains(txid)).unwrap();
+    assert!(host.transaction_wallets(*foreign).await.is_empty());
 }

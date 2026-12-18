@@ -87,7 +87,7 @@ impl From<PoolType> for WalletPool {
 ///
 /// It has all of them, also those that the wallet has no keys for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct PoolSize {
+pub struct PoolIo {
     pub pool: WalletPool,
     /// Transparent inputs, Sapling spends, or Orchard or Ironwood actions.
     pub inputs: usize,
@@ -95,7 +95,7 @@ pub struct PoolSize {
     pub outputs: usize,
 }
 
-impl std::fmt::Display for PoolSize {
+impl std::fmt::Display for PoolIo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -213,7 +213,7 @@ pub struct TransactionSummary {
     /// An Orchard or Ironwood action is one input and one output, and the count includes the dummy ones. A bundle in
     /// [`Self::unrecognized`] is not included. If it is a new variant of the bundle of a pool, that pool has no
     /// entry.
-    pub pool_sizes: Vec<PoolSize>,
+    pub pool_io: Vec<PoolIo>,
     pub zec_price: Option<f32>,
     pub ironwood_notes: Vec<BasicNoteSummary>,
     pub orchard_notes: Vec<BasicNoteSummary>,
@@ -336,7 +336,7 @@ impl std::fmt::Display for TransactionSummary {
     outgoing transparent coins: {}
     outgoing post-quantum transparent coins: {}
     unrecognized bundles: {}
-    pool sizes: {}
+    pool io: {}
 }}",
             self.txid,
             datetime,
@@ -360,7 +360,7 @@ impl std::fmt::Display for TransactionSummary {
                 || "none".to_string(),
                 |parts| format!("{:?}", parts.bundles())
             ),
-            display_lines(&self.pool_sizes),
+            display_lines(&self.pool_io),
         )
     }
 }

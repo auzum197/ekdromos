@@ -21,7 +21,7 @@ use data::finsight::{
 };
 use data::{
     BasicCoinSummary, BasicNoteSummary, CoinSummary, NoteSummaries, NoteSummary,
-    OutgoingCoinSummary, OutgoingNoteSummary, PoolSize, ReceivedTotals, Scope, SelfSendWalletEvent,
+    OutgoingCoinSummary, OutgoingNoteSummary, PoolIo, ReceivedTotals, Scope, SelfSendWalletEvent,
     SendType, SentWalletEvent, TransactionKind, TransactionSummaries, TransactionSummary,
     WalletEvent, WalletEventKind, WalletEvents, WalletPool,
 };
@@ -57,7 +57,7 @@ impl ReceivedNote for IronwoodNote {
     }
 }
 
-fn pool_sizes(transaction: &Transaction) -> Vec<PoolSize> {
+fn pool_io(transaction: &Transaction) -> Vec<PoolIo> {
     let (vin, vout) = transaction
         .transparent_bundle()
         .map_or((0, 0), |bundle| (bundle.vin.len(), bundle.vout.len()));
@@ -86,7 +86,7 @@ fn pool_sizes(transaction: &Transaction) -> Vec<PoolSize> {
     ]
     .into_iter()
     .filter(|(_, inputs, outputs)| inputs + outputs > 0)
-    .map(|(pool, inputs, outputs)| PoolSize {
+    .map(|(pool, inputs, outputs)| PoolIo {
         pool,
         inputs,
         outputs,
@@ -348,7 +348,7 @@ impl WalletDb {
             fee,
             zip233_amount: transaction.zip233_amount(),
             unrecognized: transaction.unrecognized().cloned(),
-            pool_sizes: pool_sizes(transaction.transaction()),
+            pool_io: pool_io(transaction.transaction()),
             zec_price: None,
             ironwood_notes,
             orchard_notes,

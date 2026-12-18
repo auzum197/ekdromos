@@ -1504,7 +1504,7 @@ mod slow {
             fee: Some(10_000),
             zip233_amount: 0,
             unrecognized: None,
-            pool_sizes: vec![],
+            pool_io: vec![],
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1550,7 +1550,7 @@ mod slow {
             fee: Some(20_000),
             zip233_amount: 0,
             unrecognized: None,
-            pool_sizes: vec![],
+            pool_io: vec![],
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1591,7 +1591,7 @@ mod slow {
             fee: Some(15_000),
             zip233_amount: 0,
             unrecognized: None,
-            pool_sizes: vec![],
+            pool_io: vec![],
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1674,7 +1674,7 @@ mod slow {
             fee: Some(10_000),
             zip233_amount: 0,
             unrecognized: None,
-            pool_sizes: vec![],
+            pool_io: vec![],
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1720,7 +1720,7 @@ mod slow {
             fee: Some(15_000),
             zip233_amount: 0,
             unrecognized: None,
-            pool_sizes: vec![],
+            pool_io: vec![],
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1765,7 +1765,7 @@ TransactionSummary {
             fee: Some(20_000),
             zip233_amount: 0,
             unrecognized: None,
-            pool_sizes: vec![],
+            pool_io: vec![],
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(
@@ -1817,7 +1817,7 @@ TransactionSummary {
             fee: Some(15_000),
             zip233_amount: 0,
             unrecognized: None,
-            pool_sizes: vec![],
+            pool_io: vec![],
             zec_price: None,
             orchard_notes: vec![],
             ironwood_notes: vec![BasicNoteSummary::from_parts(

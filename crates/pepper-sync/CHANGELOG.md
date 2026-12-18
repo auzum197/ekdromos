@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `events::SyncEvent::WalletScanned` reports it.
 - BREAKING: `error::SyncError::WalletNeeds` variant and `error::SyncNeed`. A wallet that has no
   viewing key and watches a transparent address needs transparent address discovery and a source
-  that can receive the address. A wallet with imported post-quantum receivers needs a source with
+  that can receive the address. A wallet that has no viewing key and watches post-quantum receivers needs a source with
   post-quantum block data. A sync fails at its start if a wallet that is not paused has no such
   data. Before, it was complete and found nothing for the wallet. `SyncNeed::unmet` makes the same
   check for an import.

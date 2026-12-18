@@ -59,10 +59,9 @@ pub struct WatchedReceivers {
     pub birthday: BlockHeight,
     /// Each receiver with its key.
     pub receivers: Vec<(PqKeyId, PqReceiver)>,
-    /// Whether the user imported the receivers. A seed derives the others, and a wallet with a seed
-    /// has other data too, so only imported receivers make a source without post-quantum data an
-    /// error.
-    pub imported: bool,
+    /// Whether the wallet has no viewing key. The receivers are then all that it watches, so a
+    /// source without post-quantum data is an error for it.
+    pub without_keys: bool,
 }
 
 /// An imported list has a different receiver at a key index that the wallet watches.

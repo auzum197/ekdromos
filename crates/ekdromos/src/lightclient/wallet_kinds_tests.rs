@@ -157,7 +157,18 @@ async fn client_without_a_source_stores_an_address_wallet() {
     let mut offline = offline.await.unwrap();
     let imported = offline.import_transparent_address(&address, 1.into()).await;
     assert_eq!(imported.unwrap(), WalletId::FIRST.next().unwrap());
-    assert!(offline.sync_and_await().await.is_err());
+    // the sync gives the reason
+    let failed = offline.sync_and_await().await;
+    assert!(
+        matches!(
+            failed,
+            Err(LightClientError::SyncError(SyncError::WalletNeeds {
+                need: SyncNeed::AddressRequests,
+                ..
+            }))
+        ),
+        "{failed:?}"
+    );
 }
 
 /// A wallet without keys watches more than one address. All its addresses are asked from its
@@ -849,4 +860,41 @@ async fn transaction_gives_its_wallets() {
     let foreign = third.transaction_summaries(false).await.unwrap().txids();
     let foreign = foreign.iter().find(|txid| !all.contains(txid)).unwrap();
     assert!(host.transaction_wallets(*foreign).await.is_empty());
+}
+
+/// An account can be added while the scan of the new blocks is not complete. The other accounts of
+/// the wallet still get all their notes.
+#[tokio::test]
+async fn account_is_added_during_a_sync() {
+    let mut net = MockNet::launch().await;
+    let (mut host, _guest) = host_and_guest(&mut net).await;
+    let mut reference = net.client(HOSPITAL_MUSEUM_SEED).await;
+    let host_address = get_base_address(&host, PoolType::ORCHARD).await;
+    host.sync_and_await().await.unwrap();
+    for value in [40_000, 50_000, 60_000] {
+        net.chain.write().await.mine_empty_blocks(1_300);
+        fund(&net, vec![(&host_address, value)]).await;
+    }
+    net.chain.write().await.mine_empty_blocks(100);
+    let chain_tip = tip(&net).await;
+
+    let mut events = host.subscribe_sync_events();
+    host.sync().await.unwrap();
+    while !matches!(
+        events.recv().await.unwrap().event,
+        SyncEvent::RangeScanned { .. }
+    ) {}
+    host.pause_sync().unwrap();
+    let scanned = host.db().read().await.sync_state().fully_scanned_height();
+    assert!(scanned < Some(chain_tip.into()));
+    let created = host.wallet_mut(WalletId::FIRST);
+    created
+        .create_account((chain_tip + 1).into())
+        .await
+        .unwrap();
+    host.resume_sync().unwrap();
+    host.await_sync().await.unwrap();
+
+    assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
+    assert_eq!(scanned_heights(&host).await, [Some(chain_tip)]);
 }

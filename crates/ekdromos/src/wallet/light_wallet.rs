@@ -296,9 +296,10 @@ impl LightWallet {
         self.unified_key_store.is_empty() && !self.transparent_addresses.is_empty()
     }
 
-    /// Whether the user imported the post-quantum receivers. A seed derives the others.
-    pub(crate) fn watches_imported_pq(&self) -> bool {
-        self.mnemonic.is_none() && !self.pq_receivers.is_empty()
+    /// Whether the wallet has no key and watches a post-quantum receiver, so its payments can only
+    /// come from post-quantum block data.
+    pub(crate) fn watches_pq(&self) -> bool {
+        self.unified_key_store.is_empty() && !self.pq_receivers.is_empty()
     }
 
     /// The network of the wallet.
@@ -800,12 +801,14 @@ impl WalletDb {
     ) -> Result<AccountId, AccountCreationError> {
         let light_wallet = self.light_wallet_mut(wallet_id)?;
         let account = light_wallet.add_account()?;
-        let first_block = first_block.max(light_wallet.birthday);
-        let next_block = self
-            .chain
-            .next_blocks
-            .entry(wallet_id)
-            .or_insert(first_block);
+        let birthday = light_wallet.birthday;
+        // The blocks above the fully scanned height can have ranges that are not scanned for the
+        // other accounts of the wallet, so the wallet is never recorded as scanned above it.
+        let scanned = self.chain.sync_state.fully_scanned_height();
+        let unscanned = scanned.map_or(birthday, |height| height + 1);
+        let first_block = first_block.min(unscanned).max(birthday);
+        let next_blocks = &mut self.chain.next_blocks;
+        let next_block = next_blocks.entry(wallet_id).or_insert(first_block);
         *next_block = first_block.min(*next_block);
         self.mark_dirty();
         Ok(account)
@@ -1528,12 +1531,14 @@ mod tests {
     fn wallet_without_keys_watches_addresses() {
         let other = seed_wallet(CHIMNEY_BETTER_SEED);
         let addresses: Vec<_> = other.transparent_addresses().collect();
+        // the sequence of the two addresses is not that of their text
+        assert!(addresses[0] > addresses[1]);
         let mut wallet =
-            LightWallet::from_transparent_address(CHAIN, addresses[1], BIRTHDAY).unwrap();
-        wallet.watch_transparent_address(addresses[0]).unwrap();
+            LightWallet::from_transparent_address(CHAIN, addresses[0], BIRTHDAY).unwrap();
+        wallet.watch_transparent_address(addresses[1]).unwrap();
         wallet.watch_pq_address(&pq_address()).unwrap();
         assert!(matches!(
-            wallet.watch_transparent_address(addresses[1]),
+            wallet.watch_transparent_address(addresses[0]),
             Err(WalletImportError::AlreadyInWallet(_))
         ));
         assert!(matches!(
@@ -1548,14 +1553,14 @@ mod tests {
             wallet.watch_pq_address(addresses[0]),
             Err(WalletImportError::Address(_))
         ));
-        assert!(wallet.watches_transparent() && wallet.watches_imported_pq());
+        assert!(wallet.watches_transparent() && wallet.watches_pq());
 
         // the sequence of the addresses is stored, because the coins have their positions
         let bytes = serialize_wallets(std::slice::from_ref(&wallet), None).unwrap();
         let read_back = deserialize_wallets(&bytes, CHAIN, None).unwrap();
         assert_eq!(content(&read_back[0]), content(&wallet));
         let watched: Vec<_> = read_back[0].transparent_addresses().collect();
-        assert_eq!(watched, [addresses[1], addresses[0]]);
+        assert_eq!(watched, [addresses[0], addresses[1]]);
         assert_eq!(read_back[0].pq_addresses().count(), 1);
 
         let mut with_keys = seed_wallet(HOSPITAL_MUSEUM_SEED);
@@ -1567,6 +1572,6 @@ mod tests {
             with_keys.watch_pq_address(&pq_address()),
             Err(WalletImportError::HasKeys)
         ));
-        assert!(!with_keys.watches_transparent() && !with_keys.watches_imported_pq());
+        assert!(!with_keys.watches_transparent() && !with_keys.watches_pq());
     }
 }

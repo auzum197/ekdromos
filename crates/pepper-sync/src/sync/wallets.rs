@@ -96,31 +96,24 @@ pub(super) fn behind<W: SyncWallet>(
     Ok(scan_states)
 }
 
-/// The first wallet that is not paused and that `sources` and `config` give no data for. Before
-/// `is_pq_active`, no block has post-quantum data.
+/// The first wallet that is not paused, has no viewing key and watches a transparent address that
+/// `sources` and `config` give no data for. The post-quantum scan has its own check, because it
+/// knows whether NU8 is active.
 #[cfg(not(feature = "darkside_test"))]
 pub(super) fn unmet_need<W: SyncWallet>(
     wallet: &W,
     sources: &SourceSet,
     config: &SyncConfig,
-    is_pq_active: bool,
 ) -> Result<Option<(WalletId, SyncNeed)>, W::Error> {
     let ufvks = wallet.get_unified_full_viewing_keys()?;
     let has_keys = |wallet_id| ufvks.keys().any(|account| account.wallet_id == wallet_id);
-    let scan_states = wallet.get_wallet_scan_states()?;
     // a wallet without keys has a scan state only for its transparent addresses
-    let transparent = scan_states
+    let scan_states = wallet.get_wallet_scan_states()?;
+    let mut watching = scan_states
         .iter()
-        .filter(|state| !state.is_paused && !has_keys(state.wallet_id))
-        .map(|state| (state.wallet_id, true, false));
-    let watched = wallet.get_watched_pq_receivers()?;
-    let post_quantum = watched
-        .iter()
-        .filter(|receivers| is_pq_active && receivers.imported)
-        .map(|receivers| (receivers.wallet_id, false, true));
-    let mut needs = transparent.chain(post_quantum).filter_map(|(id, t, pq)| {
-        let need = SyncNeed::unmet(sources, config, t, pq)?;
-        Some((id, need))
-    });
-    Ok(needs.next())
+        .filter(|state| !state.is_paused && !has_keys(state.wallet_id));
+    Ok(watching.find_map(|state| {
+        let need = SyncNeed::unmet(sources, config, true, false)?;
+        Some((state.wallet_id, need))
+    }))
 }

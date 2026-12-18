@@ -35,7 +35,7 @@ const BATCH_SIZE: u32 = 1_000;
 /// Brings the ledger of the wallet to `chain_tip`. The wallet is not locked during a request.
 ///
 /// A source without post-quantum data leaves the ledger at its height. It stops the sync only if a
-/// wallet has imported receivers, see [`SyncNeed::PqBlocks`].
+/// wallet has no viewing key, see [`SyncNeed::PqBlocks`].
 pub(super) async fn update_ledger<P, W>(
     consensus_parameters: &P,
     wallet: &RwLock<W>,
@@ -86,7 +86,7 @@ where
             Err(ServerError::RequestFailed(
                 e @ (SourceError::Unsupported(_) | SourceError::NoSource),
             )) => {
-                if let Some(receivers) = watched.iter().find(|receivers| receivers.imported) {
+                if let Some(receivers) = watched.iter().find(|receivers| receivers.without_keys) {
                     return Err(SyncError::WalletNeeds {
                         wallet_id: receivers.wallet_id,
                         need: SyncNeed::PqBlocks,

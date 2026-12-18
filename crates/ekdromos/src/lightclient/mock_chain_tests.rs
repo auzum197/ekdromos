@@ -2944,7 +2944,7 @@ mod nu8 {
         #[tokio::test]
         async fn pq_import_fails_without_a_source_of_pq_data() {
             use crate::lightclient::error::WalletChangeError;
-            use crate::wallet::{error::WalletImportError, pq::PqKeyError};
+            use crate::wallet::error::WalletImportError;
             use pepper_sync::error::SyncNeed;
 
             let net = net_at_activation().await;
@@ -2960,7 +2960,7 @@ mod nu8 {
             info.capabilities.pq_blocks = false;
             let config = WalletConfig::Ufvk {
                 ufvk: ufvk.unwrap(),
-                birthday: Birthday::Height(1),
+                birthday: Birthday::Height(ACTIVATION + 1),
                 wallet_settings: default_test_wallet_settings(),
             };
             let builder = LightClient::builder(net.chain_type()).source(WithoutPqData(info));
@@ -2973,11 +2973,9 @@ mod nu8 {
                 imported,
                 Err(WalletImportError::Needs(SyncNeed::PqBlocks))
             ));
+            // a wallet with a viewing key has other data, so it has no such need
             let imported = client.import_pq_viewing_key(ACCOUNT, &viewing_key).await;
-            assert!(matches!(
-                imported,
-                Err(PqKeyError::Needs(SyncNeed::PqBlocks))
-            ));
+            assert!(imported.is_ok());
             // a wallet that is in the store has the same rule
             let wallet = crate::wallet::LightWallet::from_pq_address(
                 net.chain_type(),
@@ -2993,6 +2991,33 @@ mod nu8 {
                     SyncNeed::PqBlocks
                 )))
             ));
+        }
+
+        /// A copy without the seed has the receivers that the seed derived. It has viewing keys,
+        /// so a source without post-quantum data does not stop its sync.
+        #[tokio::test]
+        async fn view_only_copy_syncs_without_pq_data() {
+            use crate::lightclient::{Unlock, store::WalletStore as _};
+
+            let net = net_at_activation().await;
+            let mut seed = seed_client(&net).await;
+            mine(&net, vec![]).await;
+            seed.sync_and_await().await.unwrap();
+            let view_only = seed.export_view_only(Encryption::None).await.unwrap();
+            let store = MemoryStore::default();
+            store.write(&view_only).unwrap();
+            let uri = net.indexer_uri();
+            let viewer = LightClient::open(store, net.chain_type(), uri, Unlock::Plaintext);
+            let mut viewer = viewer.await.unwrap();
+
+            let (_, payment) = pq_transaction(&[], &[(derived(0), VALUE)]);
+            mine(&net, vec![payment]).await;
+            net.chain.write().await.pq_support = PqSupport::Refused;
+            viewer.sync_and_await().await.unwrap();
+            assert_eq!(balance(&viewer).await, (0, Some(ACTIVATION)));
+            net.chain.write().await.pq_support = PqSupport::Served;
+            viewer.sync_and_await().await.unwrap();
+            assert_eq!(balance(&viewer).await, (VALUE, Some(ACTIVATION + 1)));
         }
 
         #[tokio::test]

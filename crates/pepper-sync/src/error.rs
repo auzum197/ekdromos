@@ -63,7 +63,8 @@ where
     /// Transparent address derivation error.
     #[error("transparent address derivation error. {0}")]
     TransparentAddressDerivationError(bip32::Error),
-    /// A wallet has only watched addresses, and the settings or the sources give no data for them.
+    /// A wallet has no viewing key and watches addresses, and the settings or the sources give no
+    /// data for them.
     #[error("wallet {wallet_id} cannot be synced. it needs {need}")]
     WalletNeeds {
         /// The wallet. Pause or remove it to sync the others.
@@ -76,8 +77,9 @@ where
     WalletError(E),
 }
 
-/// What the sync of a wallet with only watched addresses needs. Such a wallet has no viewing key, so
-/// a block scan finds nothing for it.
+/// What the sync of a wallet without a viewing key needs. A block scan finds nothing for it, so
+/// the data of its watched addresses can only come from this. A wallet with a viewing key has no
+/// such need, also if it watches post-quantum receivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SyncNeed {
     /// Transparent address discovery is off in the sync settings.
@@ -93,7 +95,7 @@ pub enum SyncNeed {
 
 impl SyncNeed {
     /// What `sources` and `config` do not give to a wallet that watches transparent addresses
-    /// (`watches_transparent`) or imported post-quantum receivers (`watches_pq`).
+    /// (`watches_transparent`) or post-quantum receivers (`watches_pq`), and has no viewing key.
     #[must_use]
     pub fn unmet(
         sources: &chain_router::SourceSet,

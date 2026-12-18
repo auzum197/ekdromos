@@ -741,8 +741,6 @@ impl LightClient {
         account_id: impl Into<WalletAccountId>,
         viewing_key: &str,
     ) -> Result<(), PqKeyError> {
-        let unmet = self.check_needs(false, true).await;
-        unmet.map_err(PqKeyError::Needs)?;
         self.db()
             .write()
             .await
@@ -776,7 +774,7 @@ impl LightClient {
         &mut self,
         wallet: LightWallet,
     ) -> Result<WalletId, WalletImportError> {
-        let unmet = self.check_needs(wallet.watches_transparent(), wallet.watches_imported_pq());
+        let unmet = self.check_needs(wallet.watches_transparent(), wallet.watches_pq());
         unmet.await.map_err(WalletImportError::Needs)?;
         self.db().write().await.import_wallet(wallet)
     }
@@ -854,9 +852,9 @@ impl LightClient {
         watches_pq: bool,
     ) -> Result<(), SyncNeed> {
         let db = self.db().read().await;
-        let nu8 = self.chain_type().activation_height(NetworkUpgrade::Nu8);
         let config = &db.wallet_settings.sync_config;
-        let watches_pq = watches_pq && nu8.is_some();
+        // before NU8, no block has post-quantum data and the sync asks for none
+        let watches_pq = watches_pq && db.is_nu8_active();
         match SyncNeed::unmet(&self.sources, config, watches_transparent, watches_pq) {
             Some(SyncNeed::AddressDiscovery) => Err(SyncNeed::AddressDiscovery),
             // a client without sources only stores wallets, so it has no source to refuse

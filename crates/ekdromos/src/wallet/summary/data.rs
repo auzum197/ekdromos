@@ -14,7 +14,7 @@ use pepper_sync::keys::{
     transparent::{TransparentAddressId, TransparentScope},
 };
 
-use crate::wallet::keys::unified::WalletUnifiedAddressId;
+use crate::wallet::keys::unified::{UnifiedAddressId, WalletUnifiedAddressId};
 use crate::wallet::output::SpendStatus;
 
 /// Scope enum with `std::fmt::Display` impl for use with summaries.
@@ -530,6 +530,8 @@ pub struct NoteSummary {
     pub output_index: u32,
     pub account_id: WalletAccountId,
     pub scope: Scope,
+    /// The unified address of the wallet that the note pays. `None` for change.
+    pub address_id: Option<UnifiedAddressId>,
 }
 
 impl std::fmt::Display for NoteSummary {
@@ -553,6 +555,7 @@ impl std::fmt::Display for NoteSummary {
                 output index: {}
                 account id: {}
                 scope: {}
+                address index: {}
             }}",
             self.value,
             self.status,
@@ -563,7 +566,9 @@ impl std::fmt::Display for NoteSummary {
             self.txid,
             self.output_index,
             self.account_id,
-            self.scope
+            self.scope,
+            self.address_id
+                .map_or_else(|| "none".to_string(), |id| id.address_index.to_string())
         )
     }
 }

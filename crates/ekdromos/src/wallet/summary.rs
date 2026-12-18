@@ -7,15 +7,15 @@ use zcash_protocol::memo::Memo;
 use ekdromos_common::keys::{decode_address, default_encoding};
 use pepper_sync::keys::transparent;
 use pepper_sync::wallet::{
-    KeyIdInterface, NoteInterface, OutgoingNoteInterface, OutputInterface, TransparentCoin,
-    WalletTransaction,
+    IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OutgoingNoteInterface,
+    OutputInterface, SaplingNote, TransparentCoin, WalletTransaction,
 };
 use zcash_keys::address::Address;
 use zcash_primitives::transaction::TxId;
 
 use super::WalletDb;
 use super::error::{KeyError, SummaryError};
-use super::keys::unified::WalletUnifiedAddressId;
+use super::keys::unified::{UnifiedAddressId, WalletUnifiedAddressId};
 use data::finsight::{
     TotalMemoBytesToAddress, TotalSendsToAddress, TotalValueToAddress, ValuesSentToAddress,
 };
@@ -27,6 +27,35 @@ use data::{
 };
 
 pub mod data;
+
+/// A note that can pay a unified address of the wallet.
+pub trait ReceivedNote {
+    /// The unified address with the receiver that the note pays. `None` for change.
+    fn address_id(&self, wallet: &WalletDb) -> Option<UnifiedAddressId>;
+}
+
+impl ReceivedNote for SaplingNote {
+    fn address_id(&self, wallet: &WalletDb) -> Option<UnifiedAddressId> {
+        let recipient = self.note().recipient();
+        wallet
+            .shielded_addresses()
+            .find(|(_, address)| address.address().sapling() == Some(&recipient))
+            .map(|(id, _)| *id)
+    }
+}
+
+impl ReceivedNote for OrchardNote {
+    fn address_id(&self, wallet: &WalletDb) -> Option<UnifiedAddressId> {
+        wallet.orchard_address_id(&self.note().recipient())
+    }
+}
+
+// Ironwood notes pay the Orchard receiver of an address.
+impl ReceivedNote for IronwoodNote {
+    fn address_id(&self, wallet: &WalletDb) -> Option<UnifiedAddressId> {
+        wallet.orchard_address_id(&self.note().recipient())
+    }
+}
 
 impl WalletDb {
     /// Returns summaries of all transactions in the wallet, sorted by confirmation status (confirmed first), then
@@ -549,10 +578,16 @@ impl WalletDb {
         Ok(WalletEvents::new(wallet_events))
     }
 
+    fn orchard_address_id(&self, recipient: &orchard::Address) -> Option<UnifiedAddressId> {
+        self.shielded_addresses()
+            .find(|(_, address)| address.address().orchard() == Some(recipient))
+            .map(|(id, _)| *id)
+    }
+
     #[must_use]
     pub fn note_summaries<N>(&self, include_spent_notes: bool) -> NoteSummaries
     where
-        N: NoteInterface<KeyId = pepper_sync::keys::KeyId>,
+        N: NoteInterface<KeyId = pepper_sync::keys::KeyId> + ReceivedNote,
     {
         let note_summaries = self
             .wallet_outputs::<N>()
@@ -579,6 +614,7 @@ impl WalletDb {
                     output_index: note.output_id().output_index(),
                     account_id: note.key_id().account_id,
                     scope: note.key_id().scope.into(),
+                    address_id: note.address_id(self),
                 }
             })
             .collect();

@@ -119,6 +119,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `TransactionSummary` has the new field `pool_sizes`, so code that builds one with a struct literal
   must give it.
+- `transaction_summaries` sorts the transactions of one block by their sequence in the block, and
+  no longer by txid. A transaction with only transparent or post-quantum transparent data is not in
+  the block data of the sync. It comes after the wallet transaction of the same block that it
+  spends from, so the two steps of a send to a TEX address are in chain sequence.
 - `note_summaries` of `LightClient` and of the wallet also needs `ReceivedNote` for its note type.
   `SaplingNote`, `OrchardNote` and `IronwoodNote` have it.
 - Each account of a new wallet with a seed has its first unified address and its first transparent

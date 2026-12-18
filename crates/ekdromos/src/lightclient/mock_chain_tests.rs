@@ -2838,6 +2838,26 @@ mod nu8 {
             assert_eq!(balance(&client).await, (0, Some(ACTIVATION)));
         }
 
+        /// The block request of the sync has no post-quantum transparent data, so the wallet block
+        /// has none of these txids.
+        #[tokio::test]
+        async fn spends_in_one_block_are_summarized_in_chain_sequence() {
+            let net = net_at_activation().await;
+            let mut client = seed_client(&net).await;
+            let to_wallet = [(derived(0), VALUE)];
+            let mut steps = vec![pq_transaction(&[], &to_wallet)];
+            for _ in 0..3 {
+                let funding = steps[steps.len() - 1].0;
+                steps.push(pq_transaction(&[(funding, 0)], &to_wallet));
+            }
+            let (txids, block): (Vec<_>, Vec<_>) = steps.into_iter().unzip();
+            mine(&net, block).await;
+
+            client.sync_and_await().await.unwrap();
+            let summaries = client.transaction_summaries(false).await.unwrap();
+            assert_eq!(summaries.txids(), txids);
+        }
+
         #[tokio::test]
         async fn view_wallet_finds_a_payment_below_its_tip_after_the_import() {
             let net = net_at_activation().await;

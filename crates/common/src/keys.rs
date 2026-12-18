@@ -169,7 +169,7 @@ impl UnifiedAddressId {
 }
 
 /// In-memory store for wallet spending or viewing keys
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum UnifiedKeyStore {
     /// Wallet with spend capability
     Spend(Box<UnifiedSpendingKey>),

@@ -91,6 +91,9 @@ pub struct AccountRecord {
     pub transparent_addresses: BTreeSet<TransparentPath>,
     /// Watched post-quantum receivers. The position of a receiver is its key index.
     pub pq_receivers: Vec<PqReceiver>,
+    /// Encoded transparent addresses that are watched without a key that derives them. Only an
+    /// account with [`UnifiedKeyStore::Empty`] has them.
+    pub watched_transparent: Vec<String>,
 }
 
 /// The derivation path of a transparent address in its account.
@@ -309,6 +312,8 @@ pub struct AccountRecordRef<'a> {
     pub transparent_addresses: BTreeSet<TransparentPath>,
     /// Watched post-quantum receivers.
     pub pq_receivers: &'a [PqReceiver],
+    /// Encoded transparent addresses that are watched without a key.
+    pub watched_transparent: Vec<&'a str>,
 }
 
 impl<'a> From<&'a WalletFile> for WalletFileRef<'a> {
@@ -350,6 +355,11 @@ impl<'a> From<&'a AccountRecord> for AccountRecordRef<'a> {
             unified_addresses: account.unified_addresses.clone(),
             transparent_addresses: account.transparent_addresses.clone(),
             pq_receivers: &account.pq_receivers,
+            watched_transparent: account
+                .watched_transparent
+                .iter()
+                .map(String::as_str)
+                .collect(),
         }
     }
 }
@@ -420,11 +430,25 @@ impl AccountRecord {
                 "transparent address",
             )?,
             pq_receivers: Vector::read(&mut reader, |r| PqReceiver::read(r))?,
+            watched_transparent: collect_unique::<_, BTreeSet<_>>(
+                Vector::read(&mut reader, |r| {
+                    let bytes = Vector::read(r, |r| r.read_u8())?;
+                    String::from_utf8(bytes).map_err(invalid_data)
+                })?,
+                BTreeSet::len,
+                "watched transparent address",
+            )?
+            .into_iter()
+            .collect(),
         };
+        let has_keys = !matches!(account.keys, UnifiedKeyStore::Empty);
         let has_addresses =
             !account.unified_addresses.is_empty() || !account.transparent_addresses.is_empty();
-        if has_addresses && matches!(account.keys, UnifiedKeyStore::Empty) {
+        if has_addresses && !has_keys {
             return Err(invalid_data("addresses of an account without keys"));
+        }
+        if has_keys && !account.watched_transparent.is_empty() {
+            return Err(invalid_data("watched addresses in an account with keys"));
         }
         Ok(account)
     }
@@ -451,6 +475,9 @@ impl AccountRecordRef<'_> {
         )?;
         Vector::write(&mut writer, self.pq_receivers, |w, receiver| {
             receiver.write(w)
+        })?;
+        Vector::write(&mut writer, &self.watched_transparent, |w, address| {
+            Vector::write(w, address.as_bytes(), |w, byte| w.write_u8(*byte))
         })
     }
 }
@@ -741,6 +768,7 @@ mod tests {
             unified_addresses: BTreeMap::from([(0, spec)]),
             transparent_addresses: BTreeSet::from([FIRST_PATH]),
             pq_receivers: Vec::new(),
+            watched_transparent: Vec::new(),
         };
         let light_wallet = WalletRecord {
             name: String::new(),
@@ -776,6 +804,7 @@ mod tests {
             &'a BTreeMap<u32, UnifiedAddressSpec>,
             &'a BTreeSet<TransparentPath>,
             &'a [PqReceiver],
+            &'a [String],
         )>,
     );
 
@@ -799,6 +828,7 @@ mod tests {
                                 &account.unified_addresses,
                                 &account.transparent_addresses,
                                 account.pq_receivers.as_slice(),
+                                account.watched_transparent.as_slice(),
                             )
                         })
                         .collect(),
@@ -1068,7 +1098,8 @@ mod tests {
         let unified = accounts + 1 + 4 + keys.len();
         let transparent = unified + 1 + 7;
         let receivers = transparent + 1 + 5;
-        let blocks = receivers + 1;
+        let watched = receivers + 1;
+        let blocks = watched + 1;
         let current = Layout {
             written: bytes(file),
             wallet_vectors: vec![
@@ -1105,6 +1136,7 @@ mod tests {
             unified_addresses: BTreeMap::new(),
             transparent_addresses: BTreeSet::from([FIRST_PATH]),
             pq_receivers: Vec::new(),
+            watched_transparent: Vec::new(),
         };
         let pq_account = AccountRecord {
             keys: UnifiedKeyStore::Empty,
@@ -1114,8 +1146,19 @@ mod tests {
                 parameters: ParameterSet::Bonsai,
                 commitment: [3; 32],
             }],
+            watched_transparent: Vec::new(),
         };
+        let watched = "t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs".to_string();
+        let address_account = AccountRecord {
+            keys: UnifiedKeyStore::Empty,
+            unified_addresses: BTreeMap::new(),
+            transparent_addresses: BTreeSet::new(),
+            pq_receivers: Vec::new(),
+            watched_transparent: vec![watched],
+        };
+        let address_wallet = post_quantum.next().unwrap();
         for (id, name, is_paused, account) in [
+            (address_wallet, "t1", false, address_account),
             (viewing, "Ahorros \u{1f4b0}", true, viewing_account),
             (post_quantum, "", false, pq_account),
         ] {
@@ -1154,7 +1197,7 @@ mod tests {
 
     #[test]
     fn data_of_an_unknown_wallet_is_rejected() {
-        let removed: [fn(&mut WalletFile); 4] = [
+        let removed: [fn(&mut WalletFile); 5] = [
             |file| {
                 file.wallets.pop_first();
             },
@@ -1162,11 +1205,15 @@ mod tests {
                 file.wallets.remove(&WalletId::from(1));
             },
             |file| {
-                file.wallets.pop_last();
+                file.wallets.remove(&WalletId::from(2));
             },
             |file| {
                 let light_wallet = file.wallets.get_mut(&WalletId::from(2)).unwrap();
                 light_wallet.accounts.clear();
+            },
+            |file| {
+                let account = first_account(file);
+                account.watched_transparent = vec!["t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs".into()];
             },
         ];
         for remove in removed {

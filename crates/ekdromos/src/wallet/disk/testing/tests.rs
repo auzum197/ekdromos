@@ -1,5 +1,5 @@
 use crate::testutils::vectors::seeds::CHIMNEY_BETTER_SEED;
-use crate::wallet::disk::WalletEncoder;
+use crate::wallet::disk::WalletSerializer;
 use bip0039::Mnemonic;
 use zcash_keys::keys::Era;
 
@@ -122,9 +122,9 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
     .unwrap();
 
     // Backward compat: a plaintext save still loads with no passphrase.
-    let mut encoder = WalletEncoder::new(None).unwrap();
-    let plaintext = encoder
-        .encode_changes(&wallet)
+    let mut serializer = WalletSerializer::new(None).unwrap();
+    let plaintext = serializer
+        .serialize_changes(&wallet)
         .unwrap()
         .expect("save produced bytes");
     assert!(!is_encrypted(&plaintext));
@@ -135,10 +135,10 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
 
     // Encrypt an already-open wallet via the runtime setter, then save.
     let passphrase = "correct horse battery staple".to_string();
-    encoder.set_passphrase(passphrase.clone()).unwrap();
-    assert!(encoder.is_encrypted());
-    let encrypted = encoder
-        .encode_changes(&wallet)
+    serializer.set_passphrase(passphrase.clone()).unwrap();
+    assert!(serializer.is_encrypted());
+    let encrypted = serializer
+        .serialize_changes(&wallet)
         .unwrap()
         .expect("encrypted save produced bytes");
     assert!(is_encrypted(&encrypted));
@@ -146,10 +146,10 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
     assert!(!contains_subsequence(&encrypted, &seed_entropy));
 
     // Round-trip with the correct passphrase. The session is carried forward.
-    let (reloaded, encoder) =
+    let (reloaded, serializer) =
         WalletDb::read_encrypted(encrypted.as_slice(), network, Some(passphrase.clone()))
             .expect("decrypt with correct passphrase");
-    assert!(encoder.is_encrypted());
+    assert!(serializer.is_encrypted());
     assert_eq!(
         reloaded.mnemonic().unwrap().clone().into_entropy(),
         seed_entropy
@@ -187,14 +187,14 @@ fn construction_encryption_records_custom_memory_and_round_trips() {
         },
     )
     .unwrap();
-    let mut encoder = WalletEncoder::new(Some(EncryptionConfig::with_params(
+    let mut serializer = WalletSerializer::new(Some(EncryptionConfig::with_params(
         passphrase.clone(),
         Argon2Params::with_memory_mib(32),
     )))
     .unwrap();
 
-    let bytes = encoder
-        .encode_changes(&wallet)
+    let bytes = serializer
+        .serialize_changes(&wallet)
         .unwrap()
         .expect("encrypted save produced bytes");
     assert!(is_encrypted(&bytes));

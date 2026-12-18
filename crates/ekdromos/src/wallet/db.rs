@@ -15,13 +15,13 @@ use crate::config::ChainType;
 /// [`crate::lightclient::LightClient`].
 ///
 /// Every change due to sync, send or creating addresses is counted. A
-/// [`super::disk::WalletEncoder`] returns the bytes to be persisted when the count has moved since
+/// [`super::disk::WalletSerializer`] returns the bytes to be persisted when the count has moved since
 /// the last save.
 #[derive(Debug)]
 pub struct WalletDb {
     /// Blockchain network type
     pub(super) chain_type: ChainType,
-    /// It always has [`WalletId::FIRST`]. Only that one can have a mnemonic.
+    /// It always has [`WalletId::FIRST`].
     pub(super) wallets: BTreeMap<WalletId, LightWallet>,
     pub(crate) chain: ChainState,
     pub wallet_settings: WalletSettings,

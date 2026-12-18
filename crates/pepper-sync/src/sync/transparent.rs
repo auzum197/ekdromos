@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use tokio::sync::mpsc;
 
-use crate::keys::WalletAccountId;
+use crate::keys::{WalletAccountId, WalletId};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zcash_transparent::keys::NonHardenedChildIndex;
@@ -44,11 +44,13 @@ pub(crate) async fn update_addresses_and_scan_targets<W: SyncWallet>(
         start: checked_block_range_start,
         end: chain_height + 1,
     };
+    let wallet_ids = super::wallets::active_ids(wallet).map_err(SyncError::WalletError)?;
     let scan_targets = find_scan_targets(
         consensus_parameters,
         wallet,
         fetch_request_sender,
         ufvks,
+        &wallet_ids,
         block_range,
         config,
     )
@@ -62,12 +64,14 @@ pub(crate) async fn update_addresses_and_scan_targets<W: SyncWallet>(
     Ok(())
 }
 
-/// Discovers the addresses of `ufvks` in use and returns their transactions in `block_range`.
+/// Returns the transactions in `block_range` of the known addresses of `wallet_ids`, and of the
+/// addresses of `ufvks` that it discovers.
 pub(super) async fn find_scan_targets<W: SyncWallet>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     ufvks: &HashMap<WalletAccountId, UnifiedFullViewingKey>,
+    wallet_ids: &BTreeSet<WalletId>,
     block_range: Range<BlockHeight>,
     config: &TransparentAddressDiscovery,
 ) -> Result<BTreeSet<ScanTarget>, SyncError<W::Error>> {
@@ -78,7 +82,7 @@ pub(super) async fn find_scan_targets<W: SyncWallet>(
     let mut wallet_addresses = wallet
         .get_transparent_addresses()
         .map_err(SyncError::WalletError)?;
-    wallet_addresses.retain(|id, _| ufvks.contains_key(&id.account_id()));
+    wallet_addresses.retain(|id, _| wallet_ids.contains(&id.account_id().wallet_id));
 
     // find scan_targets for any new transactions relevant to known addresses
     for address in wallet_addresses.values() {

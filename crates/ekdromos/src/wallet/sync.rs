@@ -59,7 +59,7 @@ impl SyncWallet for WalletDb {
         Ok(self
             .wallets
             .iter()
-            .filter(|(_, light_wallet)| !light_wallet.unified_key_store.is_empty())
+            .filter(|(_, light_wallet)| light_wallet.has_scanned_outputs())
             .map(|(wallet_id, light_wallet)| WalletScanState {
                 wallet_id: *wallet_id,
                 birthday: light_wallet.birthday,

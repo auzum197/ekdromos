@@ -79,6 +79,7 @@ pub fn fresh(chain_type: ChainType, seed: u8) -> WalletFile {
             NonHardenedChildIndex::ZERO,
         )]),
         pq_receivers: Vec::new(),
+        watched_transparent: Vec::new(),
     };
     let light_wallet = WalletRecord {
         name: String::new(),

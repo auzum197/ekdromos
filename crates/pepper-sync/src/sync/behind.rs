@@ -127,6 +127,9 @@ where
             if mode == SyncMode::Shutdown {
                 return Ok(Outcome::Stopped);
             }
+            if !self.scan_address_wallets().await? {
+                return Ok(Outcome::ChainChanged);
+            }
             let Some(plan) = self.plan().await? else {
                 self.extend_to_birthday().await?;
                 return Ok(Outcome::Complete);
@@ -188,6 +191,114 @@ where
         }
     }
 
+    /// Finds the missed transactions of the wallets that are behind and have no viewing key, only
+    /// transparent addresses. These need no blocks, because a source lists the transactions of an
+    /// address. Returns `false` if the wallet data has another block than the source at a height.
+    async fn scan_address_wallets(&self) -> Result<bool, SyncError<W::Error>> {
+        loop {
+            let mut wallet = self.wallet.write().await;
+            let last_block = wallet
+                .get_sync_state()
+                .map_err(SyncError::WalletError)?
+                .fully_scanned_height()
+                .expect("the normal scan is complete");
+            let ufvks = wallet
+                .get_unified_full_viewing_keys()
+                .map_err(SyncError::WalletError)?;
+            let behind = wallets::behind(&*wallet).map_err(SyncError::WalletError)?;
+            let Some(scan_state) = behind.into_iter().find(|state| {
+                !ufvks
+                    .keys()
+                    .any(|account| account.wallet_id == state.wallet_id)
+            }) else {
+                return Ok(true);
+            };
+            let wallet_id = scan_state.wallet_id;
+            let wallet_ids = BTreeSet::from([wallet_id]);
+            let next_block = scan_state.next_block.unwrap_or(scan_state.birthday);
+
+            let scan_targets = transparent::find_scan_targets(
+                self.consensus_parameters,
+                &mut *wallet,
+                self.fetch_request_sender.clone(),
+                &HashMap::new(),
+                &wallet_ids,
+                next_block..last_block + 1,
+                &self.config.transparent_address_discovery,
+            )
+            .await?;
+            let mut blocks = BTreeMap::new();
+            for height in scan_targets.iter().map(|target| target.block_height) {
+                if blocks.contains_key(&height) {
+                    continue;
+                }
+                let fetch_request_sender = self.fetch_request_sender.clone();
+                let block = client::get_compact_block(fetch_request_sender.clone(), height).await?;
+                let block = wallet_block_from_compact_block(
+                    self.consensus_parameters,
+                    fetch_request_sender,
+                    &block,
+                )
+                .await
+                .map_err(SyncError::ServerError)?;
+                let is_replaced = wallet
+                    .get_wallet_block(height)
+                    .is_ok_and(|stored| stored.block_hash() != block.block_hash());
+                if is_replaced {
+                    return Ok(false);
+                }
+                blocks.insert(height, block);
+            }
+            let transparent_addresses = wallet
+                .get_transparent_addresses()
+                .map_err(SyncError::WalletError)?
+                .into_iter()
+                .filter(|(id, _)| id.account_id().wallet_id == wallet_id)
+                .map(|(id, address)| (address, id))
+                .collect();
+            let mut outpoints = BTreeMap::new();
+            let transactions = scan_transactions(
+                self.fetch_request_sender.clone(),
+                self.consensus_parameters,
+                &HashMap::new(),
+                scan_targets,
+                DecryptedNoteData::new(),
+                &blocks,
+                &mut outpoints,
+                transparent_addresses,
+                &HashMap::new(),
+                last_block,
+            )
+            .await?;
+            check_bundles(self.config.unrecognized_bundles, &transactions)?;
+            let found: Vec<_> = transactions
+                .iter()
+                .map(|(txid, transaction)| (*txid, transaction.status()))
+                .collect();
+            add_transactions(&mut *wallet, &HashMap::new(), transactions)
+                .map_err(SyncError::WalletError)?;
+            spend::update_transparent_spends(&mut *wallet, &wallet_ids, Some(&mut outpoints))
+                .map_err(SyncError::WalletError)?;
+            wallet
+                .append_wallet_blocks(blocks)
+                .map_err(SyncError::WalletError)?;
+            wallet
+                .set_next_block(wallet_id, None)
+                .map_err(SyncError::WalletError)?;
+            wallet.set_save_flag().map_err(SyncError::WalletError)?;
+            drop(wallet);
+
+            for (txid, status) in found {
+                self.events.emit(SyncEvent::TxDiscovered { txid, status });
+            }
+            self.events.emit(SyncEvent::WalletScanned {
+                wallet_id,
+                scanned_height: last_block,
+                end_height: last_block,
+            });
+        }
+    }
+
     /// Plans the batch at the lowest next block. Returns `None` if no wallet is behind.
     async fn plan(&self) -> Result<Option<Plan>, SyncError<W::Error>> {
         let mut wallet = self.wallet.write().await;
@@ -196,8 +307,15 @@ where
             .map_err(SyncError::WalletError)?
             .fully_scanned_height()
             .expect("the normal scan is complete");
+        let mut ufvks = wallet
+            .get_unified_full_viewing_keys()
+            .map_err(SyncError::WalletError)?;
+        let has_keys = |wallet_id| ufvks.keys().any(|account| account.wallet_id == wallet_id);
         let mut next_blocks = BTreeMap::new();
         for scan_state in wallets::behind(&*wallet).map_err(SyncError::WalletError)? {
+            if !has_keys(scan_state.wallet_id) {
+                continue;
+            }
             match scan_state.next_block {
                 Some(next_block) if next_block <= last_block => {
                     next_blocks.insert(scan_state.wallet_id, next_block);
@@ -217,9 +335,6 @@ where
             .map_or(last_block + 1, |next_block| *next_block);
         next_blocks.retain(|_, next_block| *next_block == start);
         let wallet_ids: BTreeSet<_> = next_blocks.into_keys().collect();
-        let mut ufvks = wallet
-            .get_unified_full_viewing_keys()
-            .map_err(SyncError::WalletError)?;
         ufvks.retain(|account_id, _| wallet_ids.contains(&account_id.wallet_id));
         Ok(Some(Plan {
             wallet_ids,
@@ -243,6 +358,7 @@ where
             &mut *wallet,
             self.fetch_request_sender.clone(),
             &ufvks,
+            &BTreeSet::from([wallet_id]),
             plan.range.start..plan.last_block + 1,
             &self.config.transparent_address_discovery,
         )
@@ -349,7 +465,7 @@ where
             .get_transparent_addresses()
             .map_err(SyncError::WalletError)?
             .into_iter()
-            .filter(|(id, _)| plan.ufvks.contains_key(&id.account_id()))
+            .filter(|(id, _)| plan.wallet_ids.contains(&id.account_id().wallet_id))
             .map(|(id, address)| (address, id))
             .collect();
         let mut scan_task = ScanTask::from_parts(
@@ -448,7 +564,7 @@ where
             .await?;
         spend::update_spent_notes(&mut *wallet, sapling, orchard, ironwood, true)
             .map_err(SyncError::WalletError)?;
-        spend::update_transparent_spends(&mut *wallet, &plan.ufvks, Some(&mut outpoints))
+        spend::update_transparent_spends(&mut *wallet, &plan.wallet_ids, Some(&mut outpoints))
             .map_err(SyncError::WalletError)?;
 
         let last_block = scanned_blocks.values().next_back().cloned();

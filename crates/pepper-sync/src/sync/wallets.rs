@@ -3,14 +3,14 @@
 //! A wallet without a next block is active: the shared scan ranges apply to it. The others are
 //! behind. They were imported or paused while the wallet scanned blocks without their keys.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::BlockHeight;
 
 use crate::{
-    keys::WalletAccountId,
-    wallet::traits::{SyncWallet, WalletScanState},
+    keys::{WalletAccountId, WalletId},
+    wallet::traits::SyncWallet,
 };
 
 /// Selects the active wallets at the start of a session.
@@ -58,6 +58,15 @@ pub(super) fn rewind<W: SyncWallet>(wallet: &mut W, height: BlockHeight) -> Resu
     Ok(())
 }
 
+/// The active wallets. Some can have transparent addresses and no viewing key.
+pub(super) fn active_ids<W: SyncWallet>(wallet: &W) -> Result<BTreeSet<WalletId>, W::Error> {
+    let scan_states = wallet.get_wallet_scan_states()?;
+    let active = scan_states
+        .iter()
+        .filter(|state| state.next_block.is_none());
+    Ok(active.map(|state| state.wallet_id).collect())
+}
+
 /// The viewing keys of the active wallets.
 pub(super) fn active_ufvks<W: SyncWallet>(
     wallet: &W,
@@ -75,7 +84,9 @@ pub(super) fn active_ufvks<W: SyncWallet>(
 
 /// The wallets that are behind and that the user did not pause.
 #[cfg(not(feature = "darkside_test"))]
-pub(super) fn behind<W: SyncWallet>(wallet: &W) -> Result<Vec<WalletScanState>, W::Error> {
+pub(super) fn behind<W: SyncWallet>(
+    wallet: &W,
+) -> Result<Vec<crate::wallet::traits::WalletScanState>, W::Error> {
     let mut scan_states = wallet.get_wallet_scan_states()?;
     scan_states.retain(|scan_state| scan_state.next_block.is_some() && !scan_state.is_paused);
     Ok(scan_states)

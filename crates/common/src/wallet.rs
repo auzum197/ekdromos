@@ -23,7 +23,7 @@ use zcash_transparent::address::Script;
 use zcash_transparent::bundle::OutPoint;
 
 use crate::{
-    keys::{KeyId, TransparentAddressId, default_encoding},
+    keys::{KeyId, KeyringAccountId, TransparentAddressId, default_encoding},
     status::ConfirmationStatus,
     transaction::UnrecognizedParts,
 };
@@ -561,7 +561,7 @@ impl<N, Nf: Copy, P> WalletNote<N, Nf, P> {
     /// Creates a minimal received note for testing purposes.
     pub fn new_for_test(
         output_id: OutputId,
-        account_id: zip32::AccountId,
+        account_id: KeyringAccountId,
         scope: zip32::Scope,
         note: N,
         memo: Memo,
@@ -696,7 +696,7 @@ impl std::fmt::Debug for WalletTransaction {
 /// Provides a common API for all key identifiers.
 pub trait KeyIdInterface {
     /// Account ID.
-    fn account_id(&self) -> zip32::AccountId;
+    fn account_id(&self) -> KeyringAccountId;
 }
 
 /// Provides a common API for all output types.

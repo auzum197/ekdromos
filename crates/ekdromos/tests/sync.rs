@@ -18,7 +18,7 @@ use incrementalmerkletree::Position;
 use lightwallet_grpc_client::lightwallet_protocol::GetSubtreeRootsArg;
 use lightwallet_grpc_client::{GrpcIndexer, Indexer};
 use pepper_sync::sync::ScanPriority;
-use pepper_sync::wallet::ShardTrees;
+use pepper_sync::wallet::{ShardTrees, traits::SyncShardTrees as _};
 use shardtree::store::ShardStore;
 use zcash_protocol::consensus::BlockHeight;
 
@@ -162,7 +162,7 @@ async fn add_subtree_roots() {
         .wallet()
         .read()
         .await
-        .sync_state
+        .sync_state()
         .scan_ranges()
         .iter()
         .any(|range| range.priority() == ScanPriority::Scanning)
@@ -174,7 +174,8 @@ async fn add_subtree_roots() {
     let _ = lightclient.await_sync().await;
 
     {
-        let shard_trees = &mut lightclient.wallet().write().await.shard_trees;
+        let mut wallet = lightclient.wallet().write().await;
+        let shard_trees = wallet.get_shard_trees_mut().unwrap();
 
         assert_subtree_roots_match_server(
             shard_trees,
@@ -204,7 +205,7 @@ async fn add_subtree_roots() {
         .wallet()
         .read()
         .await
-        .sync_state
+        .sync_state()
         .scan_ranges()
         .iter()
         .any(|range| range.priority() == ScanPriority::Scanning)
@@ -216,7 +217,8 @@ async fn add_subtree_roots() {
     let _ = lightclient.await_sync().await;
 
     {
-        let shard_trees = &mut lightclient.wallet().write().await.shard_trees;
+        let mut wallet = lightclient.wallet().write().await;
+        let shard_trees = wallet.get_shard_trees_mut().unwrap();
 
         assert_subtree_roots_match_server(
             shard_trees,
@@ -257,7 +259,7 @@ async fn mock_chain_keeps_checkpoints_between_pool_updates() {
     for height in [orchard_height, sapling_height] {
         assert!(
             wallet
-                .shard_trees
+                .shard_trees()
                 .sapling
                 .store()
                 .get_checkpoint(&BlockHeight::from_u32(height))
@@ -267,7 +269,7 @@ async fn mock_chain_keeps_checkpoints_between_pool_updates() {
         );
         assert!(
             wallet
-                .shard_trees
+                .shard_trees()
                 .orchard
                 .store()
                 .get_checkpoint(&BlockHeight::from_u32(height))

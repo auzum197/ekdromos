@@ -2602,6 +2602,7 @@ pub async fn faucet_funding_transaction_for(
     assert_eq!(txids.len(), 1, "funding sends are single-step");
     let mut bytes = vec![];
     wallet
+        .chain
         .wallet_transactions
         .get(txids.first())
         .expect("the built transaction is stored")

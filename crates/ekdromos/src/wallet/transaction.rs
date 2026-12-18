@@ -104,12 +104,13 @@ impl LightWallet {
     /// Returns error if transaction is not `Failed` or does not exist in the wallet.
     pub fn remove_failed_transaction(&mut self, txid: TxId) -> Result<(), WalletError> {
         match self
+            .chain
             .wallet_transactions
             .get(&txid)
             .map(|tx| tx.status().is_failed())
         {
             Some(true) => {
-                self.wallet_transactions.remove(&txid);
+                self.chain.wallet_transactions.remove(&txid);
                 self.mark_dirty();
                 Ok(())
             }
@@ -335,7 +336,7 @@ mod tests {
     use crate::{
         config::{Birthday, ChainType, WalletConfig},
         testutils::default_test_wallet_settings,
-        wallet::{LightWallet, error::WalletError},
+        wallet::{LightWallet, disk::WalletEncoder, error::WalletError},
     };
 
     fn test_wallet() -> LightWallet {
@@ -347,7 +348,6 @@ mod tests {
                 birthday: Birthday::Height(419_200),
                 wallet_settings: default_test_wallet_settings(),
             },
-            None,
         )
         .unwrap()
     }
@@ -368,13 +368,14 @@ mod tests {
         let txid = TxId::from_bytes([1u8; 32]);
         let status = ConfirmationStatus::Calculated(1.into());
         wallet
+            .chain
             .wallet_transactions
             .insert(txid, WalletTransaction::new_for_test(txid, status));
 
         let result = wallet.remove_failed_transaction(txid);
 
         assert!(matches!(result, Err(WalletError::RemovalError)));
-        assert!(wallet.wallet_transactions.contains_key(&txid));
+        assert!(wallet.chain.wallet_transactions.contains_key(&txid));
     }
 
     #[test]
@@ -383,13 +384,16 @@ mod tests {
         let txid = TxId::from_bytes([2u8; 32]);
         let status = ConfirmationStatus::Failed(1.into());
         wallet
+            .chain
             .wallet_transactions
             .insert(txid, WalletTransaction::new_for_test(txid, status));
 
+        let mut encoder = WalletEncoder::new(None).unwrap();
+        encoder.encode_changes(&wallet).unwrap();
         let result = wallet.remove_failed_transaction(txid);
 
         assert!(result.is_ok());
-        assert!(!wallet.wallet_transactions.contains_key(&txid));
-        assert!(wallet.save().unwrap().is_some());
+        assert!(!wallet.chain.wallet_transactions.contains_key(&txid));
+        assert!(encoder.encode_changes(&wallet).unwrap().is_some());
     }
 }

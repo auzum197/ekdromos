@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 
-use pepper_sync::{error::ScanError, wallet::OutputId};
+use pepper_sync::{error::ScanError, keys::KeyringAccountId, wallet::OutputId};
 use shardtree::error::ShardTreeError;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::{PoolType, ShieldedPool, consensus::BlockHeight};
@@ -66,6 +66,35 @@ pub enum WalletError {
     /// At-rest encryption setup failed (e.g. key derivation).
     #[error("Wallet encryption error. {0}")]
     Encryption(#[from] crate::wallet::encryption::WalletEncryptionError),
+}
+
+/// Keys were not imported into the wallet as a keyring.
+#[derive(Debug, thiserror::Error)]
+pub enum KeyringImportError {
+    /// The string is not a unified address of the chain.
+    #[error("not a unified address of the chain: {0}")]
+    Address(std::io::Error),
+    /// The viewing key is not valid.
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    /// The address has no post-quantum receiver.
+    #[error("the address has no post-quantum receiver")]
+    NoPqReceiver,
+    /// The scheme of the post-quantum receiver is unknown.
+    #[error("the post-quantum receiver has an unknown scheme")]
+    UnknownPqScheme,
+    /// An account of the wallet already has the keys.
+    #[error("account {0} of the wallet already has the keys")]
+    AlreadyInWallet(KeyringAccountId),
+    /// The birthday is before the sapling activation.
+    #[error("birthday {0} is below sapling activation at {1}")]
+    BirthdayBelowSapling(BlockHeight, BlockHeight),
+    /// No keyring ID is free.
+    #[error("the wallet has the maximum number of keyrings")]
+    TooManyKeyrings,
+    /// The receivers of the wallet were not derived for the comparison.
+    #[error(transparent)]
+    PqReceiver(#[from] ekdromos_common::pq::PqReceiverError),
 }
 
 #[derive(Debug, thiserror::Error)]

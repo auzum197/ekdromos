@@ -1,22 +1,27 @@
 //! Scan of the post-quantum transparent coins of the wallet.
 //!
 //! The scan tasks run out of height order, but a spend follows its coin. This scan reads the
-//! blocks in height order and has its own progress in the [`PqLedger`]. It matches receivers
-//! locally, so the source gets no receiver.
+//! blocks in height order and has its own progress for each keyring in the [`PqLedger`]. It matches
+//! receivers locally, so the source gets no receiver.
 
-use std::{cmp, collections::HashMap};
+use std::{
+    cmp,
+    collections::{BTreeSet, HashMap},
+};
 
 use chain_router::{
     SourceError,
     chain::{BlockId, CompactBlock},
 };
 use tokio::sync::{RwLock, mpsc};
+use zcash_primitives::block::BlockHash;
 use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade};
 
 use crate::{
     client::{self, FetchRequest},
     error::{ServerError, SyncError},
-    pq::{PqKeyId, PqLedger, PqSpend},
+    keys::KeyringId,
+    pq::{PqKeyId, PqLedger, PqSpend, WatchedReceivers},
     sync::{MAX_REORG_ALLOWANCE, ScanPriority},
     wallet::{
         OutputId, ScanTarget, SyncState,
@@ -43,30 +48,36 @@ where
     let Some(activation) = consensus_parameters.activation_height(NetworkUpgrade::Nu8) else {
         return Ok(());
     };
-    let first_height = {
+    {
         let mut wallet = wallet.write().await;
-        let birthday = wallet.get_birthday().map_err(SyncError::WalletError)?;
+        let watched = wallet
+            .get_watched_pq_receivers()
+            .map_err(SyncError::WalletError)?;
         let ledger = wallet.get_pq_ledger_mut().map_err(SyncError::WalletError)?;
-        rewind_from_other_chain(ledger, chain_tip);
-        cmp::max(activation, birthday)
-    };
+        for receivers in watched {
+            rewind_from_other_chain(ledger, receivers.keyring_id, chain_tip);
+        }
+    }
 
-    let mut reorged = false;
+    let mut reorged = BTreeSet::new();
     loop {
-        let mut ledger = {
+        let (watched, mut ledger) = {
             let mut wallet = wallet.write().await;
             wallet.add_pq_receivers().map_err(SyncError::WalletError)?;
-            wallet
-                .get_pq_ledger()
-                .map_err(SyncError::WalletError)?
-                .clone()
+            let watched = wallet
+                .get_watched_pq_receivers()
+                .map_err(SyncError::WalletError)?;
+            let ledger = wallet.get_pq_ledger().map_err(SyncError::WalletError)?;
+            (watched, ledger.clone())
         };
-        let start = ledger.scanned().map_or(first_height, |scanned| {
-            cmp::max(scanned.height + 1, first_height)
-        });
-        if ledger.receivers().values().all(Vec::is_empty) || start > chain_tip.height {
+        let scans: Vec<_> = watched
+            .iter()
+            .map(|receivers| KeyringScan::new(receivers, &ledger, activation))
+            .filter(|scan| scan.start <= chain_tip.height)
+            .collect();
+        let Some(start) = scans.iter().map(|scan| scan.start).min() else {
             return Ok(());
-        }
+        };
 
         let end = cmp::min(start + BATCH_SIZE, chain_tip.height + 1);
         let blocks = match client::get_pq_blocks(fetch_request_sender.clone(), start..end).await {
@@ -81,33 +92,81 @@ where
         };
         check_links(&blocks, start, end)?;
 
-        let follows_ledger = ledger
-            .scanned()
-            .filter(|scanned| scanned.height + 1 == start)
-            .and_then(|scanned| scanned.hash)
-            .is_none_or(|hash| blocks[0].prev_hash == hash);
-        if follows_ledger {
-            add_blocks(&mut ledger, &blocks);
-        } else if reorged {
-            return Err(invalid("the blocks do not follow one chain").into());
-        } else {
-            ledger.rewind(start.saturating_sub(MAX_REORG_ALLOWANCE + 1));
-            reorged = true;
+        let replaced: Vec<_> = scans
+            .iter()
+            .filter(|scan| !scan.is_followed_by(&blocks))
+            .collect();
+        if replaced.is_empty() {
+            for scan in &scans {
+                add_blocks(&mut ledger, scan, &blocks);
+            }
+        }
+        for scan in replaced {
+            if !reorged.insert(scan.keyring_id) {
+                return Err(invalid("the blocks do not follow one chain").into());
+            }
+            ledger.rewind(
+                scan.keyring_id,
+                scan.start.saturating_sub(MAX_REORG_ALLOWANCE + 1),
+            );
         }
 
         let mut wallet = wallet.write().await;
-        let stored = wallet.get_pq_ledger_mut().map_err(SyncError::WalletError)?;
         // receivers that were imported during the request need the blocks again
-        if stored.receivers() == ledger.receivers() {
-            *stored = ledger;
+        if wallet
+            .get_watched_pq_receivers()
+            .map_err(SyncError::WalletError)?
+            == watched
+        {
+            *wallet.get_pq_ledger_mut().map_err(SyncError::WalletError)? = ledger;
             wallet.set_save_flag().map_err(SyncError::WalletError)?;
         }
     }
 }
 
-/// Rewinds a ledger that has the block of a different chain at or above `chain_tip`.
-fn rewind_from_other_chain(ledger: &mut PqLedger, chain_tip: BlockId) {
-    let is_other_chain = ledger.scanned().is_some_and(|scanned| {
+/// The next blocks to scan for a keyring.
+struct KeyringScan {
+    keyring_id: KeyringId,
+    /// The first block that is not scanned.
+    start: BlockHeight,
+    /// The hash of the block before `start`, if it is known.
+    prev_hash: Option<BlockHash>,
+    key_ids: HashMap<(u8, [u8; 32]), PqKeyId>,
+}
+
+impl KeyringScan {
+    fn new(watched: &WatchedReceivers, ledger: &PqLedger, activation: BlockHeight) -> Self {
+        let first_height = cmp::max(activation, watched.birthday);
+        let scanned = ledger
+            .scanned(watched.keyring_id)
+            .filter(|scanned| scanned.height + 1 >= first_height);
+        Self {
+            keyring_id: watched.keyring_id,
+            start: scanned.map_or(first_height, |scanned| scanned.height + 1),
+            prev_hash: scanned.and_then(|scanned| scanned.hash),
+            key_ids: watched
+                .receivers
+                .iter()
+                .map(|(key_id, receiver)| {
+                    ((receiver.parameters.scheme(), receiver.commitment), *key_id)
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether the block at `start` follows the last scanned one. It does if `blocks` end before it.
+    fn is_followed_by(&self, blocks: &[CompactBlock]) -> bool {
+        let first = blocks.iter().find(|block| block.height == self.start);
+        match (first, self.prev_hash) {
+            (Some(block), Some(hash)) => block.prev_hash == hash,
+            _ => true,
+        }
+    }
+}
+
+/// Rewinds the data of a keyring that has the block of a different chain at or above `chain_tip`.
+fn rewind_from_other_chain(ledger: &mut PqLedger, keyring_id: KeyringId, chain_tip: BlockId) {
+    let is_other_chain = ledger.scanned(keyring_id).is_some_and(|scanned| {
         let differs = match (scanned.hash, chain_tip.hash) {
             (Some(scanned_hash), Some(tip_hash)) => scanned_hash != tip_hash,
             _ => false,
@@ -115,7 +174,10 @@ fn rewind_from_other_chain(ledger: &mut PqLedger, chain_tip: BlockId) {
         scanned.height > chain_tip.height || (scanned.height == chain_tip.height && differs)
     });
     if is_other_chain {
-        ledger.rewind(chain_tip.height.saturating_sub(MAX_REORG_ALLOWANCE));
+        ledger.rewind(
+            keyring_id,
+            chain_tip.height.saturating_sub(MAX_REORG_ALLOWANCE),
+        );
     }
 }
 
@@ -143,33 +205,20 @@ fn check_links(
     }
 }
 
-fn add_blocks(ledger: &mut PqLedger, blocks: &[CompactBlock]) {
-    let key_ids: HashMap<_, _> = ledger
-        .receivers()
-        .iter()
-        .flat_map(|(account_id, receivers)| {
-            (0..).zip(receivers).map(|(key_index, receiver)| {
-                let key_id = PqKeyId {
-                    account_id: *account_id,
-                    key_index,
-                };
-                ((receiver.parameters.scheme(), receiver.commitment), key_id)
-            })
-        })
-        .collect();
-
-    for block in blocks {
+/// Adds the `blocks` from the start of `scan` to the data of its keyring.
+fn add_blocks(ledger: &mut PqLedger, scan: &KeyringScan, blocks: &[CompactBlock]) {
+    for block in blocks.iter().filter(|block| block.height >= scan.start) {
         for transaction in &block.transactions {
             let spend = PqSpend {
                 txid: transaction.txid,
                 height: block.height,
             };
             for outpoint in &transaction.pq_inputs {
-                ledger.spend_coin(OutputId::from(outpoint), spend);
+                ledger.spend_coin(scan.keyring_id, OutputId::from(outpoint), spend);
             }
             for (output_index, output) in &transaction.pq_outputs {
                 let receiver = (output.scheme(), *output.commitment());
-                if let Some(key_id) = key_ids.get(&receiver) {
+                if let Some(key_id) = scan.key_ids.get(&receiver) {
                     ledger.add_coin(
                         OutputId::new(transaction.txid, *output_index),
                         *key_id,
@@ -179,7 +228,7 @@ fn add_blocks(ledger: &mut PqLedger, blocks: &[CompactBlock]) {
                 }
             }
         }
-        ledger.set_scanned(block.height, block.hash);
+        ledger.set_scanned(scan.keyring_id, block.height, block.hash);
     }
 }
 
@@ -215,23 +264,25 @@ where
 }
 
 /// Whether the scan tasks are done with the block at `height`, so that they will not scan a
-/// target there.
+/// target there. They do not scan blocks below the birthday of the shielded keys.
 pub(super) fn is_scanned(sync_state: &SyncState, height: BlockHeight) -> bool {
-    sync_state.scan_ranges().iter().any(|range| {
-        range.block_range().contains(&height)
-            && matches!(
-                range.priority(),
-                ScanPriority::Scanned
-                    | ScanPriority::ScannedWithoutMapping
-                    | ScanPriority::RefetchingNullifiers
-            )
-    })
+    let is_below = sync_state
+        .wallet_birthday()
+        .is_some_and(|birthday| height < birthday);
+    is_below
+        || sync_state.scan_ranges().iter().any(|range| {
+            range.block_range().contains(&height)
+                && matches!(
+                    range.priority(),
+                    ScanPriority::Scanned
+                        | ScanPriority::ScannedWithoutMapping
+                        | ScanPriority::RefetchingNullifiers
+                )
+        })
 }
 
 #[cfg(test)]
 mod tests {
-    use zcash_primitives::block::BlockHash;
-
     use super::*;
 
     fn block(height: u32, hash: u8, prev_hash: u8) -> CompactBlock {

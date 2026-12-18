@@ -1,7 +1,10 @@
 //! Wallet key material: the unified key store, the ids that name addresses derived from it,
 //! and the transparent scope shared with the sync engine.
 
-use std::io::{self, Read, Write};
+use std::{
+    fmt,
+    io::{self, Read, Write},
+};
 
 use bip0039::Mnemonic;
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
@@ -21,7 +24,7 @@ use zcash_transparent::keys::{IncomingViewingKey, NonHardenedChildIndex, Transpa
 use zip32::{AccountId, DiversifierIndex};
 
 use crate::chain::ChainType;
-use crate::serialization::ReadableWriteable;
+use crate::serialization::{ReadableWriteable, invalid_data};
 use crate::wallet::KeyIdInterface;
 
 /// Wallet-file tag for a key store without keys.
@@ -31,11 +34,118 @@ pub const KEY_TYPE_VIEW: u8 = 1;
 /// Wallet-file tag for a spending key store.
 pub const KEY_TYPE_SPEND: u8 = 2;
 
+/// Identifies a keyring: the keys that entered a wallet together.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KeyringId(u32);
+
+impl KeyringId {
+    /// The keyring that the wallet was created with.
+    pub const FIRST: Self = Self(0);
+
+    /// The ID after this one, or `None` after the last.
+    #[must_use]
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+
+    /// The account `account_id` of this keyring.
+    #[must_use]
+    pub fn account(self, account_id: AccountId) -> KeyringAccountId {
+        KeyringAccountId {
+            keyring_id: self,
+            account_id,
+        }
+    }
+
+    /// The account of a keyring with one account.
+    #[must_use]
+    pub fn first_account(self) -> KeyringAccountId {
+        self.account(AccountId::ZERO)
+    }
+}
+
+impl From<u32> for KeyringId {
+    fn from(index: u32) -> Self {
+        Self(index)
+    }
+}
+
+impl From<KeyringId> for u32 {
+    fn from(keyring_id: KeyringId) -> Self {
+        keyring_id.0
+    }
+}
+
+impl fmt::Display for KeyringId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Identifies an account in a wallet. Two keyrings can have the same ZIP 32 account.
+///
+/// A bare [`AccountId`] converts to the account of [`KeyringId::FIRST`].
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KeyringAccountId {
+    /// The keyring that has the account.
+    pub keyring_id: KeyringId,
+    /// The ZIP 32 account in the keyring.
+    pub account_id: AccountId,
+}
+
+impl KeyringAccountId {
+    /// ZIP 32 accounts are below 2^31, so this bit marks an account that a keyring ID follows.
+    /// Files without it, from before keyrings, have only accounts of the first keyring.
+    const KEYRING_FLAG: u32 = 1 << 31;
+
+    /// Unversioned: the account, then the keyring if it is not the first.
+    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
+        let tagged = reader.read_u32::<LittleEndian>()?;
+        let account_id = AccountId::try_from(tagged & !Self::KEYRING_FLAG)
+            .map_err(|e| invalid_data(format!("failed to read account id. {e}")))?;
+        let keyring_id = if tagged & Self::KEYRING_FLAG == 0 {
+            KeyringId::FIRST
+        } else {
+            match reader.read_u32::<LittleEndian>()? {
+                0 => return Err(invalid_data("the first keyring has a keyring flag")),
+                index => KeyringId(index),
+            }
+        };
+        Ok(keyring_id.account(account_id))
+    }
+
+    /// Serialize into `writer`
+    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
+        let account = u32::from(self.account_id);
+        if self.keyring_id == KeyringId::FIRST {
+            return writer.write_u32::<LittleEndian>(account);
+        }
+        writer.write_u32::<LittleEndian>(account | Self::KEYRING_FLAG)?;
+        writer.write_u32::<LittleEndian>(self.keyring_id.0)
+    }
+}
+
+impl From<AccountId> for KeyringAccountId {
+    fn from(account_id: AccountId) -> Self {
+        KeyringId::FIRST.account(account_id)
+    }
+}
+
+/// The ZIP 32 account, with the keyring before it if it is not the first: `0` or `1/0`.
+impl fmt::Display for KeyringAccountId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.keyring_id != KeyringId::FIRST {
+            write!(f, "{}/", self.keyring_id)?;
+        }
+        u32::from(self.account_id).fmt(f)
+    }
+}
+
 /// Unique ID for unified addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UnifiedAddressId {
     /// Account the address was derived for.
-    pub account_id: AccountId,
+    pub account_id: KeyringAccountId,
     /// Index of the address within the account.
     pub address_index: u32,
 }
@@ -43,12 +153,7 @@ pub struct UnifiedAddressId {
 impl UnifiedAddressId {
     /// Unversioned: the account id followed by the address index.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let account_id = AccountId::try_from(reader.read_u32::<LittleEndian>()?).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("failed to read account id. {e}"),
-            )
-        })?;
+        let account_id = KeyringAccountId::read(&mut reader)?;
         let address_index = reader.read_u32::<LittleEndian>()?;
         Ok(Self {
             account_id,
@@ -58,7 +163,7 @@ impl UnifiedAddressId {
 
     /// Serialize into `writer`
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
-        writer.write_u32::<LittleEndian>(self.account_id.into())?;
+        self.account_id.write(&mut writer)?;
         writer.write_u32::<LittleEndian>(self.address_index)
     }
 }
@@ -881,13 +986,13 @@ pub type AddressIndex = u32;
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct KeyId {
     /// Account ID
-    pub account_id: zip32::AccountId,
+    pub account_id: KeyringAccountId,
     /// Scope
     pub scope: zip32::Scope,
 }
 
 impl KeyIdInterface for KeyId {
-    fn account_id(&self) -> zip32::AccountId {
+    fn account_id(&self) -> KeyringAccountId {
         self.account_id
     }
 }
@@ -973,7 +1078,7 @@ pub fn decode_address(
 /// Unique ID for transparent addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TransparentAddressId {
-    account_id: zip32::AccountId,
+    account_id: KeyringAccountId,
     scope: TransparentScope,
     address_index: NonHardenedChildIndex,
 }
@@ -982,7 +1087,7 @@ impl TransparentAddressId {
     /// Construct from parts
     #[must_use]
     pub fn new(
-        account_id: zip32::AccountId,
+        account_id: KeyringAccountId,
         scope: TransparentScope,
         address_index: NonHardenedChildIndex,
     ) -> Self {
@@ -1007,7 +1112,30 @@ impl TransparentAddressId {
 }
 
 impl KeyIdInterface for TransparentAddressId {
-    fn account_id(&self) -> zip32::AccountId {
+    fn account_id(&self) -> KeyringAccountId {
         self.account_id
+    }
+}
+
+#[cfg(test)]
+mod keyring_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_account_of_a_later_keyring_has_the_flag() {
+        let account_id = AccountId::try_from(5).unwrap();
+        let later = KeyringId::from(3).account(account_id);
+        for (id, bytes, name) in [
+            (account_id.into(), "05000000", "5"),
+            (later, "0500008003000000", "3/5"),
+        ] {
+            let mut written = vec![];
+            id.write(&mut written).unwrap();
+            assert_eq!(hex::encode(&written), bytes);
+            assert_eq!(KeyringAccountId::read(&written[..]).unwrap(), id);
+            assert_eq!(id.to_string(), name);
+        }
+        let first_with_flag = hex::decode("0500008000000000").unwrap();
+        assert!(KeyringAccountId::read(&first_with_flag[..]).is_err());
     }
 }

@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use crate::keys::KeyringAccountId;
 use chain_router::{
     SourceError,
     chain::{BlockNullifiers, CompactAction, CompactBlock, CompactOutputDescription},
@@ -17,7 +18,6 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_note_encryption::Domain;
 use zcash_primitives::block::BlockHash;
 use zcash_protocol::consensus::{self, BlockHeight};
-use zip32::AccountId;
 
 use crate::{
     client::{self, FetchRequest},
@@ -45,7 +45,7 @@ mod runners;
 pub(super) fn scan_compact_blocks<P>(
     compact_blocks: Vec<CompactBlock>,
     consensus_parameters: &P,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: &HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     initial_scan_data: InitialScanData,
     trial_decrypt_task_size: usize,
     checkpoint_heights: &BTreeSet<BlockHeight>,

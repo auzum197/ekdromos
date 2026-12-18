@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use zip32::DiversifierIndex;
 
+use crate::keys::{KeyringAccountId, KeyringId};
 use orchard::tree::MerkleHashOrchard;
 use shardtree::ShardTree;
 use shardtree::store::memory::MemoryShardStore;
@@ -14,12 +15,11 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::{PoolType, ShieldedPool};
-use zip32::AccountId;
 
 use crate::client::FetchRequest;
 use crate::error::{ServerError, SyncError};
 use crate::keys::transparent::TransparentAddressId;
-use crate::pq::PqLedger;
+use crate::pq::{PqLedger, WatchedReceivers};
 use crate::sync::{SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, ScanRange};
 use crate::wallet::{
     NullifierMap, OutputId, ShardTrees, SyncState, WalletBlock, WalletTransaction,
@@ -34,7 +34,7 @@ pub trait SyncWallet {
     /// Errors associated with interfacing the sync engine with wallet data
     type Error: std::fmt::Debug + std::fmt::Display + std::error::Error;
 
-    /// Returns the block height wallet was created.
+    /// Returns the first block that can have a shielded or transparent output of the wallet.
     fn get_birthday(&self) -> Result<BlockHeight, Self::Error>;
 
     /// Returns a reference to wallet sync state.
@@ -42,6 +42,12 @@ pub trait SyncWallet {
 
     /// Returns a mutable reference to wallet sync state.
     fn get_sync_state_mut(&mut self) -> Result<&mut SyncState, Self::Error>;
+
+    /// Returns the next block to scan for each keyring that was imported after the first sync. The
+    /// other keyrings have no entry.
+    fn get_pending_keyrings_mut(
+        &mut self,
+    ) -> Result<&mut BTreeMap<KeyringId, BlockHeight>, Self::Error>;
 
     /// Returns a reference to the post-quantum transparent coins of the wallet.
     fn get_pq_ledger(&self) -> Result<&PqLedger, Self::Error>;
@@ -53,15 +59,18 @@ pub trait SyncWallet {
     /// whose seed the wallet holds.
     fn add_pq_receivers(&mut self) -> Result<(), Self::Error>;
 
+    /// Returns the post-quantum receivers of each keyring that has any.
+    fn get_watched_pq_receivers(&self) -> Result<Vec<WatchedReceivers>, Self::Error>;
+
     /// Returns all unified full viewing keys known to this wallet.
     fn get_unified_full_viewing_keys(
         &self,
-    ) -> Result<HashMap<AccountId, UnifiedFullViewingKey>, Self::Error>;
+    ) -> Result<HashMap<KeyringAccountId, UnifiedFullViewingKey>, Self::Error>;
 
     /// Add orchard address to wallet's unified address list.
     fn add_orchard_address(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: KeyringAccountId,
         address: orchard::Address,
         diversifier_index: DiversifierIndex,
     ) -> Result<(), Self::Error>;
@@ -69,20 +78,22 @@ pub trait SyncWallet {
     /// Add sapling address to wallet's unified address list.
     fn add_sapling_address(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: KeyringAccountId,
         address: sapling_crypto::PaymentAddress,
         diversifier_index: DiversifierIndex,
     ) -> Result<(), Self::Error>;
 
-    /// Returns a reference to all transparent addresses known to this wallet.
+    /// Returns all transparent addresses known to this wallet.
     fn get_transparent_addresses(
         &self,
-    ) -> Result<&BTreeMap<TransparentAddressId, String>, Self::Error>;
+    ) -> Result<BTreeMap<TransparentAddressId, String>, Self::Error>;
 
-    /// Returns a mutable reference to all transparent addresses known to this wallet.
-    fn get_transparent_addresses_mut(
+    /// Add transparent address to the wallet's transparent address list.
+    fn add_transparent_address(
         &mut self,
-    ) -> Result<&mut BTreeMap<TransparentAddressId, String>, Self::Error>;
+        address_id: TransparentAddressId,
+        address: String,
+    ) -> Result<(), Self::Error>;
 
     /// Aids in-memory wallets to only save when the wallet state has changed by setting a flag to mark that save is
     /// required.

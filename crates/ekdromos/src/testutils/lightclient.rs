@@ -116,6 +116,7 @@ pub async fn lookup_statuses(
 
     txids.map(|txid| {
         wallet
+            .chain
             .wallet_transactions
             .get(&txid)
             .map(pepper_sync::wallet::WalletTransaction::status)

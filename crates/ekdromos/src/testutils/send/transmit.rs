@@ -85,8 +85,7 @@ impl LightWallet {
     ) -> Result<NonEmpty<TxId>, CalculateTransactionError<NoteRef>> {
         let chain_type = self.chain_type();
         let usk: zcash_keys::keys::UnifiedSpendingKey = self
-            .unified_key_store
-            .get(&sending_account)
+            .account_keys(sending_account)
             .ok_or(KeyError::NoAccountKeys)?
             .try_into()?;
 
@@ -223,6 +222,7 @@ impl LightClient {
         let mut wallet = self.wallet().write().await;
         for txid in calculated_txids.iter() {
             let calculated_transaction = wallet
+                .chain
                 .wallet_transactions
                 .get(txid)
                 .ok_or(WalletError::TransactionNotFound(*txid))?;
@@ -243,7 +243,7 @@ impl LightClient {
                 .write(&mut transaction_bytes)
                 .map_err(|e| {
                     pepper_sync::set_transactions_failed(
-                        &mut wallet.wallet_transactions,
+                        &mut wallet.chain.wallet_transactions,
                         vec![*txid],
                     );
                     wallet.mark_dirty();
@@ -259,7 +259,7 @@ impl LightClient {
                 {
                     Err(SourceError::NoSource | SourceError::IdentifierNotAllowed(_)) => {
                         pepper_sync::set_transactions_failed(
-                            &mut wallet.wallet_transactions,
+                            &mut wallet.chain.wallet_transactions,
                             vec![*txid],
                         );
                         wallet.mark_dirty();
@@ -277,6 +277,7 @@ impl LightClient {
             // reply is an error. Sync sets the status from the mempool and the chain, and sets
             // `Failed` if the transaction is not in a block at its expiry height.
             wallet
+                .chain
                 .wallet_transactions
                 .get_mut(txid)
                 .ok_or(WalletError::TransactionNotFound(*txid))?

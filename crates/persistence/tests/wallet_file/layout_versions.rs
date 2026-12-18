@@ -133,9 +133,9 @@ fn struct_versions_are_pinned() {
 
     assert_eq!(
         <PqLedger as ReadableWriteable>::VERSION,
-        0,
+        1,
         "PqLedger::VERSION"
     );
 
-    assert_eq!(WalletFile::VERSION, 43, "WalletFile::VERSION");
+    assert_eq!(WalletFile::VERSION, 44, "WalletFile::VERSION");
 }

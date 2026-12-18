@@ -152,14 +152,14 @@ fn account(index: u32) -> AccountId {
 
 fn unified_id(account_index: u32, address_index: u32) -> UnifiedAddressId {
     UnifiedAddressId {
-        account_id: account(account_index),
+        account_id: account(account_index).into(),
         address_index,
     }
 }
 
 fn transparent_id(account_index: u32, scope: TransparentScope, index: u32) -> TransparentAddressId {
     TransparentAddressId::new(
-        account(account_index),
+        account(account_index).into(),
         scope,
         NonHardenedChildIndex::from_index(index).unwrap(),
     )
@@ -401,7 +401,7 @@ fn check(
 }
 
 /// The bytes of a pinned file with the current layout version, the revision of each unified address
-/// of `fresh`, and the empty post-quantum ledger that the current layout appends.
+/// of `fresh`, and the post-quantum data and the imported keyrings that the current layout appends.
 fn in_current_layout(mut bytes: Vec<u8>, fresh: &WalletFile) -> Vec<u8> {
     let addresses: Vec<_> = fresh.unified_addresses.iter().collect();
     let mut pinned = Vec::new();
@@ -424,6 +424,8 @@ fn in_current_layout(mut bytes: Vec<u8>, fresh: &WalletFile) -> Vec<u8> {
 
     bytes[..8].copy_from_slice(&WalletFile::VERSION.to_le_bytes());
     PqLedger::default().write(&mut bytes, ()).unwrap();
+    // no receivers, no imported keyrings and no pending keyrings
+    bytes.extend([0; 3]);
     bytes
 }
 
@@ -462,6 +464,9 @@ fn wallet(
         wallet_settings: WalletSettings::default(),
         price_list: PriceList::new(),
         pq_ledger: PqLedger::default(),
+        pq_receivers: BTreeMap::new(),
+        imported_keyrings: BTreeMap::new(),
+        pending_keyrings: BTreeMap::new(),
     }
 }
 
@@ -610,7 +615,7 @@ fn outgoing_record(
     let mut out = vec![1];
     output_id.write(&mut out).unwrap();
     KeyId {
-        account_id: AccountId::ZERO,
+        account_id: AccountId::ZERO.into(),
         scope: Scope::External,
     }
     .write(&mut out)
@@ -658,7 +663,7 @@ fn notes(chain_type: ChainType, ironwood: bool) -> WalletFile {
     let orchard = |output_id, note, memo, position: Option<u64>| {
         OrchardNote::new_for_test(
             output_id,
-            AccountId::ZERO,
+            AccountId::ZERO.into(),
             Scope::External,
             note,
             memo,
@@ -668,7 +673,7 @@ fn notes(chain_type: ChainType, ironwood: bool) -> WalletFile {
     let sapling = |output_id, note, memo, position: Option<u64>| {
         SaplingNote::new_for_test(
             output_id,
-            AccountId::ZERO,
+            AccountId::ZERO.into(),
             Scope::External,
             note,
             memo,
@@ -785,7 +790,7 @@ fn notes(chain_type: ChainType, ironwood: bool) -> WalletFile {
             vec![
                 IronwoodNote::new_for_test(
                     OutputId::new(ironwood_txid, 0),
-                    AccountId::ZERO,
+                    AccountId::ZERO.into(),
                     Scope::External,
                     orchard_note(orchard_to, 55_000, 9, NoteVersion::V3),
                     text("ironwood kept"),

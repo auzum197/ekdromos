@@ -19,7 +19,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             birthday: Birthday::Height(419_200),
             wallet_settings: WalletSettings::default(),
         },
-        None,
     )?;
     let unified_addresses = wallet.unified_addresses();
     let unified = unified_addresses.values().next().ok_or("no address")?;

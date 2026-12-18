@@ -11,16 +11,19 @@ use zcash_address::unified::{
     Revision, Uitem, Uivk,
 };
 use zcash_keys::address::UnifiedAddress;
-use zcash_protocol::consensus::{NetworkUpgrade, Parameters as _};
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
 use zcash_transparent::pq::{ParameterSet, single_key};
 use zip32::AccountId;
 use zpq_keys::{PqKeyIndex, PqKeyPolicy, PqSigner as _, PqSignerError, SeedPqSigner};
 
-use crate::chain::ChainType;
+use crate::{chain::ChainType, keys::KeyringId};
 
 mod ledger;
 
-pub use ledger::{ChangedReceiver, PqCoin, PqKeyId, PqLedger, PqScannedBlock, PqSpend};
+pub use ledger::{
+    PqCoin, PqKeyId, PqLedger, PqReceivers, PqScannedBlock, PqSpend, read_receivers,
+    write_receivers,
+};
 
 /// The key indices that a wallet with the seed derives and watches.
 ///
@@ -48,6 +51,47 @@ impl PqReceiver {
             None,
         )
     }
+}
+
+/// The receivers that a keyring watches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchedReceivers {
+    /// The keyring.
+    pub keyring_id: KeyringId,
+    /// The first block that can pay a receiver.
+    pub birthday: BlockHeight,
+    /// Each receiver with its key.
+    pub receivers: Vec<(PqKeyId, PqReceiver)>,
+}
+
+/// An imported list has a different receiver at a key index that the wallet watches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the viewing key has a different receiver at key index {key_index}")]
+pub struct ChangedReceiver {
+    /// The first key index that is different.
+    pub key_index: u32,
+}
+
+/// Replaces `watched` with `imported` if that only adds receivers at the end. Returns whether it
+/// adds any.
+///
+/// `imported` is the full list from key index 0 (ZIP 273, "Append-only re-exports"). A list that is
+/// a prefix of the present one changes nothing.
+pub fn append_receivers(
+    watched: &mut Vec<PqReceiver>,
+    imported: Vec<PqReceiver>,
+) -> Result<bool, ChangedReceiver> {
+    if let Some(key_index) = (0..)
+        .zip(watched.iter().zip(&imported))
+        .find_map(|(key_index, (known, imported))| (known != imported).then_some(key_index))
+    {
+        return Err(ChangedReceiver { key_index });
+    }
+    let is_longer = imported.len() > watched.len();
+    if is_longer {
+        *watched = imported;
+    }
+    Ok(is_longer)
 }
 
 /// A receiver was not derived.
@@ -169,12 +213,29 @@ pub fn decode_viewing_key(
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
-    use zcash_protocol::consensus::BlockHeight;
 
     use super::*;
     use crate::chain::{LocalNetwork, REGTEST_NETWORK};
 
     const REGULAR_MODE: u64 = 0;
+
+    #[test]
+    fn import_only_appends_receivers() {
+        let receiver = |tag| PqReceiver {
+            parameters: ParameterSet::Bonsai,
+            commitment: [tag; 32],
+        };
+        let mut watched = vec![receiver(1)];
+        assert_eq!(
+            append_receivers(&mut watched, vec![receiver(2), receiver(1)]),
+            Err(ChangedReceiver { key_index: 0 })
+        );
+        assert_eq!(append_receivers(&mut watched, vec![receiver(1)]), Ok(false));
+        let longer = vec![receiver(1), receiver(2)];
+        assert_eq!(append_receivers(&mut watched, longer.clone()), Ok(true));
+        assert_eq!(append_receivers(&mut watched, vec![receiver(1)]), Ok(false));
+        assert_eq!(watched, longer);
+    }
 
     fn bytes(field: &Value) -> Vec<u8> {
         hex::decode(field.as_str().unwrap()).unwrap()

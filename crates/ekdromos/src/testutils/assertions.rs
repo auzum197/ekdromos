@@ -83,7 +83,7 @@ pub async fn for_each_proposed_transaction<N, Res>(
     for (step_number, step) in proposal.steps().iter().enumerate() {
         step_results.push({
             if let Some(txid) = txids.get(step_number) {
-                if let Some(transaction) = wallet.wallet_transactions.get(txid) {
+                if let Some(transaction) = wallet.chain.wallet_transactions.get(txid) {
                     Ok(f(&wallet, transaction, step))
                 } else {
                     Err(LookupRecordsPairStepsError::MissingRecord(*txid))

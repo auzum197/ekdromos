@@ -635,7 +635,8 @@ mod fast {
         use super::*;
 
         fn first_taddr_to_tex(wallet: &LightWallet) -> ZcashAddress {
-            let taddr = wallet.transparent_addresses().values().next().unwrap();
+            let taddrs = wallet.transparent_addresses();
+            let taddr = taddrs.values().next().unwrap();
             let Address::Transparent(taddr) =
                 decode_address(&wallet.chain_type(), taddr.as_str()).unwrap()
             else {
@@ -675,7 +676,7 @@ mod fast {
                 .wallet()
                 .read()
                 .await
-                .wallet_transactions
+                .wallet_transactions()
                 .keys()
                 .copied()
                 .collect::<Vec<TxId>>();
@@ -683,7 +684,7 @@ mod fast {
                 .await
                 .unwrap();
             assert_eq!(
-                sender.wallet().read().await.wallet_transactions.len(),
+                sender.wallet().read().await.wallet_transactions().len(),
                 3usize
             );
         }
@@ -876,7 +877,7 @@ mod fast {
         assert_eq!(
             new_address_id,
             UnifiedAddressId {
-                account_id: zip32::AccountId::ZERO,
+                account_id: zip32::AccountId::ZERO.into(),
                 address_index: 5
             }
         );
@@ -901,7 +902,7 @@ s8ldntck2ku9huggr2wnmfj4uv75lwk3tlwkppqmq0n59d6t33ryla5eaply7dwu45"
         assert_eq!(
             sapling_address_id,
             UnifiedAddressId {
-                account_id: zip32::AccountId::ZERO,
+                account_id: zip32::AccountId::ZERO.into(),
                 address_index: 6
             }
         );
@@ -921,7 +922,7 @@ uregtest1y94pplhf0lkgdy8ae7062h454qv6038rhd6mgw7x74muy8hqcqz02qvg8pal79kel2089t9
         assert_eq!(
             taddress_id,
             TransparentAddressId::new(
-                zip32::AccountId::ZERO,
+                zip32::AccountId::ZERO.into(),
                 TransparentScope::External,
                 NonHardenedChildIndex::from_index(1).unwrap()
             )
@@ -1303,8 +1304,7 @@ mod slow {
         let original_wallet = original_recipient.wallet().read().await;
         let [o_fvk, s_fvk, t_fvk] = build_fvks_from_unified_keystore(
             original_wallet
-                .unified_key_store
-                .get(&zip32::AccountId::ZERO)
+                .account_keys(zip32::AccountId::ZERO)
                 .unwrap(),
         );
         let fvks_sets = [
@@ -1362,10 +1362,7 @@ mod slow {
 
                 check_view_capability_bounds(
                     &balance,
-                    watch_wallet
-                        .unified_key_store
-                        .get(&zip32::AccountId::ZERO)
-                        .unwrap(),
+                    watch_wallet.account_keys(zip32::AccountId::ZERO).unwrap(),
                     fvks,
                     &o_fvk,
                     &s_fvk,
@@ -1576,7 +1573,7 @@ mod slow {
                  memo: None,
                  recipient: "zregtestsapling1sa4rckrf4zs6ny3l3ljnezupacvxfnjjn90lpeaa4ddtjeyww2ypzqr3jxfsta3t8dn3jk8cm4f".to_string(),
                  recipient_unified_address: Some(ekdromos::testutils::history_form(recipient.chain_type(), "uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht")),
-                 account_id: AccountId::ZERO,
+                 account_id: AccountId::ZERO.into(),
                  scope: summary::data::Scope::from(zip32::Scope::External),
              }],
             outgoing_transparent_coins: vec![],
@@ -1785,7 +1782,7 @@ TransactionSummary {
                 memo: None,
                  recipient: "zregtestsapling1sa4rckrf4zs6ny3l3ljnezupacvxfnjjn90lpeaa4ddtjeyww2ypzqr3jxfsta3t8dn3jk8cm4f".to_string(),
                  recipient_unified_address: Some(ekdromos::testutils::history_form(recipient.chain_type(), "uregtest183rtm3qhxxermx3nxwa706va0xnypt3td648tayetchlp28hue08vrcnwq02ryyk5rh3y0xhftay8a5ynjdg8kr3juq5x0d9ygd5ffht")),
-                 account_id: AccountId::ZERO,
+                 account_id: AccountId::ZERO.into(),
                  scope: summary::data::Scope::from(zip32::Scope::External),
             }],
             outgoing_transparent_coins: vec![],
@@ -1885,7 +1882,7 @@ TransactionSummary {
             .wallet()
             .read()
             .await
-            .sync_state
+            .sync_state()
             .fully_scanned_height()
             .unwrap();
         assert_eq!(wallet_fully_scanned_height, BASE_HEIGHT.into());
@@ -2125,7 +2122,7 @@ TransactionSummary {
                 .wallet()
                 .read()
                 .await
-                .sync_state
+                .sync_state()
                 .fully_scanned_height()
                 .unwrap(),
             4.into()
@@ -2149,7 +2146,7 @@ TransactionSummary {
                 .get(
                     &UnifiedAddressId {
                         address_index: 1,
-                        account_id: zip32::AccountId::ZERO,
+                        account_id: zip32::AccountId::ZERO.into(),
                     }
                     .into(),
                 )
@@ -2157,7 +2154,8 @@ TransactionSummary {
                 .address()
                 .sapling()
                 .unwrap();
-            let transactions = &recipient.wallet().read().await.wallet_transactions;
+            let wallet = recipient.wallet().read().await;
+            let transactions = wallet.wallet_transactions();
             assert_eq!(transactions.len(), 1);
             let received_transaction = transactions
                 .get(&txid_from_hex_encoded_str(&faucet_funding_txid).unwrap())
@@ -2246,7 +2244,8 @@ TransactionSummary {
         }
 
         {
-            let transactions = &recipient.wallet().read().await.wallet_transactions;
+            let wallet = recipient.wallet().read().await;
+            let transactions = wallet.wallet_transactions();
             assert_eq!(transactions.len(), 2);
             let sent_transaction = transactions
                 .get(&txid_from_hex_encoded_str(&sent_transaction_id).unwrap())
@@ -2265,7 +2264,7 @@ TransactionSummary {
                 .get(
                     &UnifiedAddressId {
                         address_index: 1,
-                        account_id: zip32::AccountId::ZERO,
+                        account_id: zip32::AccountId::ZERO.into(),
                     }
                     .into(),
                 )
@@ -2293,7 +2292,8 @@ TransactionSummary {
             .unwrap();
 
         {
-            let transactions = &recipient.wallet().read().await.wallet_transactions;
+            let wallet = recipient.wallet().read().await;
+            let transactions = wallet.wallet_transactions();
             let sent_transaction = transactions
                 .get(&txid_from_hex_encoded_str(&sent_transaction_id).unwrap())
                 .unwrap();
@@ -2336,7 +2336,7 @@ TransactionSummary {
             assert_eq!(txid.to_string(), sent_transaction_id);
             assert_eq!(
                 recipient_wallet
-                    .wallet_transactions
+                    .wallet_transactions()
                     .get(&txid)
                     .unwrap()
                     .status()
@@ -2968,7 +2968,7 @@ TransactionSummary {
             .wallet()
             .read()
             .await
-            .wallet_transactions
+            .wallet_transactions()
             .get(&sent_txid)
             .unwrap()
             .ironwood_notes()

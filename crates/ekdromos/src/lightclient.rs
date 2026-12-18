@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use tokio::{
     sync::{RwLock, watch},
@@ -16,8 +20,12 @@ use chain_router::{
 };
 use lightwallet_grpc_client::{GrpcIndexer, TcpConnector};
 use pepper_sync::{
-    SyncStrategy, error::SyncError, events::SyncEmitter, keys::transparent::TransparentAddressId,
-    sync::SyncResult, wallet::SyncMode,
+    SyncStrategy,
+    error::SyncError,
+    events::SyncEmitter,
+    keys::{KeyringAccountId, KeyringId, transparent::TransparentAddressId},
+    sync::SyncResult,
+    wallet::SyncMode,
 };
 
 use crate::wallet::pq::{PqBalance, PqKeyError, PqReceiveAddress};
@@ -27,8 +35,9 @@ use crate::{
     wallet::{
         LightWallet,
         balance::AccountBalance,
+        disk::WalletEncoder,
         encryption::{self, EncryptionConfig, WalletEncryptionError},
-        error::{BalanceError, KeyError, SummaryError, WalletError},
+        error::{BalanceError, KeyError, KeyringImportError, SummaryError, WalletError},
         keys::unified::{
             ReceiverSelection, Revision, UnifiedAddressId, WalletUnifiedAddress,
             WalletUnifiedAddressId,
@@ -111,6 +120,7 @@ pub struct LightClient {
     sync_handle: Option<JoinHandle<Result<SyncResult, SyncError<WalletError>>>>,
     sync_events: SyncEmitter,
     changes: watch::Receiver<u64>,
+    encoder: Arc<Mutex<WalletEncoder>>,
     save_state: watch::Receiver<SaveState>,
 }
 
@@ -200,8 +210,9 @@ impl LightClientBuilder {
             Encryption::None => None,
             Encryption::Passphrase(config) => Some(config),
         };
-        let mut wallet = LightWallet::new(chain_type, wallet_config, encryption)?;
-        if let Some(bytes) = wallet.save()? {
+        let wallet = LightWallet::new(chain_type, wallet_config)?;
+        let mut encoder = WalletEncoder::new(encryption).map_err(WalletError::from)?;
+        if let Some(bytes) = encoder.encode_changes(&wallet)? {
             store.write(&bytes)?;
         }
 
@@ -211,6 +222,7 @@ impl LightClientBuilder {
             self.strategy,
             self.events,
             wallet,
+            encoder,
         ))
     }
 
@@ -228,13 +240,15 @@ impl LightClientBuilder {
             (Unlock::Plaintext, true) => return Err(OpenError::PassphraseRequired),
             (Unlock::Passphrase(_), false) => return Err(OpenError::NotEncrypted),
         };
-        let wallet = LightWallet::read_encrypted(bytes.as_slice(), self.chain_type, passphrase)
-            .map_err(|e| match e {
-                WalletError::File(WalletFileError::Encryption(
-                    WalletEncryptionError::DecryptionFailed,
-                )) => OpenError::DecryptionFailed,
-                e => OpenError::Wallet(e),
-            })?;
+        let (wallet, encoder) =
+            LightWallet::read_encrypted(bytes.as_slice(), self.chain_type, passphrase).map_err(
+                |e| match e {
+                    WalletError::File(WalletFileError::Encryption(
+                        WalletEncryptionError::DecryptionFailed,
+                    )) => OpenError::DecryptionFailed,
+                    e => OpenError::Wallet(e),
+                },
+            )?;
         let sources = source_set(self.sources, self.router, &self.events);
 
         Ok(LightClient::assemble(
@@ -243,6 +257,7 @@ impl LightClientBuilder {
             self.strategy,
             self.events,
             wallet,
+            encoder,
         ))
     }
 }
@@ -304,15 +319,18 @@ impl LightClient {
         strategy: Arc<dyn SyncStrategy<ChainType, LightWallet>>,
         events: Option<Arc<dyn EventReceiver>>,
         wallet: LightWallet,
+        encoder: WalletEncoder,
     ) -> Self {
         let (sync_events, _root_receiver) =
             SyncEmitter::new(wallet.wallet_settings.sync_config.event_channel_capacity);
 
         let changes = wallet.subscribe_changes();
         let wallet = WalletMeta::new(wallet);
+        let encoder = Arc::new(Mutex::new(encoder));
         let save_state = save::spawn(
             Arc::downgrade(&wallet.wallet_data),
             changes.clone(),
+            encoder.clone(),
             Arc::new(store),
         );
 
@@ -325,6 +343,7 @@ impl LightClient {
             sync_handle: None,
             sync_events,
             changes,
+            encoder,
             save_state,
         }
     }
@@ -384,7 +403,7 @@ impl LightClient {
         &mut self,
         receivers: ReceiverSelection,
         revision: Revision,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
     ) -> Result<(UnifiedAddressId, WalletUnifiedAddress), KeyError> {
         self.wallet()
             .write()
@@ -395,7 +414,7 @@ impl LightClient {
     /// Wrapper for [`crate::wallet::LightWallet::generate_transparent_address`].
     pub async fn generate_transparent_address(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
         enforce_no_gap: bool,
     ) -> Result<(TransparentAddressId, TransparentAddress), KeyError> {
         self.wallet()
@@ -440,13 +459,13 @@ impl LightClient {
 
     /// Returns the wallet's transparent addresses and their derivation identifiers.
     pub async fn transparent_addresses(&self) -> BTreeMap<TransparentAddressId, String> {
-        self.wallet().read().await.transparent_addresses().clone()
+        self.wallet().read().await.transparent_addresses()
     }
 
     /// Wrapper for [`crate::wallet::LightWallet::account_balance`].
     pub async fn account_balance(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
     ) -> Result<AccountBalance, BalanceError> {
         self.wallet().read().await.account_balance(account_id)
     }
@@ -454,7 +473,7 @@ impl LightClient {
     /// Wrapper for [`crate::wallet::LightWallet::pq_balance`].
     pub async fn pq_balance(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
     ) -> Result<Option<PqBalance>, zcash_protocol::value::BalanceError> {
         self.wallet().read().await.pq_balance(account_id)
     }
@@ -462,7 +481,7 @@ impl LightClient {
     /// Wrapper for [`crate::wallet::LightWallet::pq_receive_address`].
     pub async fn pq_receive_address(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
     ) -> Result<PqReceiveAddress, PqKeyError> {
         self.wallet().write().await.pq_receive_address(account_id)
     }
@@ -470,7 +489,7 @@ impl LightClient {
     /// Wrapper for [`crate::wallet::LightWallet::export_pq_viewing_key`].
     pub async fn export_pq_viewing_key(
         &self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
     ) -> Result<String, PqKeyError> {
         self.wallet().read().await.export_pq_viewing_key(account_id)
     }
@@ -478,13 +497,34 @@ impl LightClient {
     /// Wrapper for [`crate::wallet::LightWallet::import_pq_viewing_key`].
     pub async fn import_pq_viewing_key(
         &mut self,
-        account_id: zip32::AccountId,
+        account_id: impl Into<KeyringAccountId>,
         viewing_key: &str,
     ) -> Result<(), PqKeyError> {
         self.wallet()
             .write()
             .await
             .import_pq_viewing_key(account_id, viewing_key)
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::import_ufvk`].
+    pub async fn import_ufvk(
+        &mut self,
+        ufvk: String,
+        birthday: BlockHeight,
+    ) -> Result<KeyringId, KeyringImportError> {
+        self.wallet().write().await.import_ufvk(ufvk, birthday)
+    }
+
+    /// Wrapper for [`crate::wallet::LightWallet::import_pq_address`].
+    pub async fn import_pq_address(
+        &mut self,
+        address: &str,
+        birthday: BlockHeight,
+    ) -> Result<KeyringId, KeyringImportError> {
+        self.wallet()
+            .write()
+            .await
+            .import_pq_address(address, birthday)
     }
 
     /// Wrapper for [`crate::wallet::LightWallet::transaction_summaries`].
@@ -571,6 +611,8 @@ impl std::fmt::Debug for LightClient {
 
 #[cfg(test)]
 mod darkside;
+#[cfg(test)]
+mod imported_keys_tests;
 #[cfg(test)]
 mod mock_chain_tests;
 

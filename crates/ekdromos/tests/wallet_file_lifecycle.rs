@@ -213,10 +213,8 @@ fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
 
 fn key_stores(wallet: &LightWallet) -> Vec<u8> {
     let mut bytes = vec![];
-    for (account, keys) in &wallet.unified_key_store {
-        bytes
-            .write_u32::<LittleEndian>(u32::from(*account))
-            .expect("in-memory writes succeed");
+    for (account, keys) in wallet.accounts() {
+        account.write(&mut bytes).expect("in-memory writes succeed");
         keys.write(&mut bytes, wallet.chain_type())
             .expect("a key store encodes in memory");
     }
@@ -286,14 +284,13 @@ async fn assert_twins(scenario: &str, step: &str, original: &LightClient, restor
         None,
         "{scenario}: the reloaded wallet's file diverges after {step}"
     );
-    let accounts: Vec<AccountId> = original
-        .wallet()
-        .read()
-        .await
-        .unified_key_store
-        .keys()
-        .copied()
-        .collect();
+    let accounts: Vec<_> = {
+        let wallet = original.wallet().read().await;
+        wallet
+            .accounts()
+            .map(|(account_id, _)| account_id)
+            .collect()
+    };
     for account in accounts {
         assert_eq!(
             original.account_balance(account).await.ok(),
@@ -608,12 +605,10 @@ async fn multi() {
 }
 
 async fn seal(client: &LightClient) -> Vec<u8> {
-    let mut wallet = client.wallet().write().await;
-    wallet.mark_dirty();
-    wallet
-        .save()
-        .expect("an encrypted wallet saves")
-        .expect("a save is due")
+    client
+        .encoded_wallet()
+        .await
+        .expect("an encrypted wallet encodes")
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -637,7 +632,7 @@ async fn assert_sealed(scenario: &str, client: &LightClient, plaintext: &[u8], e
         .expect("the wallet's phrase parses")
         .entropy()
         .to_vec();
-    let keys = &wallet.unified_key_store[&AccountId::ZERO];
+    let keys = wallet.account_keys(AccountId::ZERO).unwrap();
     let usk = UnifiedSpendingKey::try_from(keys)
         .expect("the wallet holds spending keys")
         .to_bytes(Era::Orchard);
@@ -663,10 +658,13 @@ async fn assert_sealed(scenario: &str, client: &LightClient, plaintext: &[u8], e
     }
 
     let expected = plaintext.to_vec();
-    let reloaded = LightWallet::read_encrypted(envelope, chain_type, Some(PASSPHRASE.to_string()))
-        .unwrap_or_else(|e| panic!("{scenario}: the passphrase does not open the envelope: {e}"));
+    let (reloaded, encoder) =
+        LightWallet::read_encrypted(envelope, chain_type, Some(PASSPHRASE.to_string()))
+            .unwrap_or_else(|e| {
+                panic!("{scenario}: the passphrase does not open the envelope: {e}")
+            });
     assert!(
-        reloaded.is_encrypted(),
+        encoder.is_encrypted(),
         "{scenario}: a wallet opened from an envelope keeps encrypting"
     );
     assert_eq!(
@@ -723,10 +721,39 @@ async fn encrypted() {
 
     let mut restored = restore(&net, &envelope, Some(PASSPHRASE)).await;
     assert!(
-        restored.wallet().read().await.is_encrypted(),
+        restored.is_encrypted(),
         "encrypted: the reloaded client keeps encrypting"
     );
     assert_reload_invisible("encrypted", &net, &mut client, &mut restored).await;
+}
+
+/// A change of the passphrase alone saves the wallet again.
+#[tokio::test]
+async fn passphrase_of_an_open_client_is_changed() {
+    let net = launch().await;
+    let store = store();
+    let mut client = LightClient::create(
+        store.clone(),
+        net.chain_type(),
+        net.indexer_uri(),
+        from_seed(1, default_test_wallet_settings()),
+        Encryption::None,
+    )
+    .await
+    .unwrap();
+    let stored = || store.load().unwrap().unwrap();
+    assert!(!encryption::is_encrypted(&stored()));
+
+    let encryption = EncryptionConfig::with_params(PASSPHRASE.to_string(), KDF);
+    client.set_passphrase(encryption).await.unwrap();
+    client.flush().await.unwrap();
+    assert!(client.is_encrypted());
+    assert!(read_encrypted_any(&stored()).is_ok());
+
+    client.remove_passphrase().await;
+    client.flush().await.unwrap();
+    assert!(!client.is_encrypted());
+    assert!(!encryption::is_encrypted(&stored()));
 }
 
 fn custom_settings() -> WalletSettings {

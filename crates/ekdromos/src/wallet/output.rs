@@ -1,5 +1,6 @@
 //! All things needed to create, manaage, and use notes
 
+use pepper_sync::keys::KeyringAccountId;
 use pepper_sync::wallet::KeyIdInterface;
 use shardtree::store::ShardStore;
 use zcash_primitives::transaction::TxId;
@@ -124,7 +125,8 @@ impl std::fmt::Display for SpendStatus {
 impl LightWallet {
     /// Returns the transaction the given `output` belongs to.
     pub fn output_transaction(&self, output: &impl OutputInterface) -> &WalletTransaction {
-        self.wallet_transactions
+        self.chain
+            .wallet_transactions
             .get(&output.output_id().txid())
             .expect("transaction should exist in the wallet")
     }
@@ -132,6 +134,7 @@ impl LightWallet {
     pub fn output_spend_status(&self, output: &impl OutputInterface) -> SpendStatus {
         if let Some(txid) = output.spending_transaction() {
             match self
+                .chain
                 .wallet_transactions
                 .get(&txid)
                 .expect("transaction should exist in the wallet")
@@ -151,7 +154,8 @@ impl LightWallet {
     /// Gets all outputs of a given type in the wallet.
     #[must_use]
     pub fn wallet_outputs<Op: OutputInterface>(&self) -> Vec<&Op> {
-        self.wallet_transactions
+        self.chain
+            .wallet_transactions
             .values()
             .flat_map(|transaction| Op::transaction_outputs(transaction))
             .collect()
@@ -160,7 +164,8 @@ impl LightWallet {
     /// Sum the values of all outputs in the wallet which match the given `query`.
     #[must_use]
     pub fn sum_queried_output_values(&self, query: OutputQuery) -> u64 {
-        self.wallet_transactions
+        self.chain
+            .wallet_transactions
             .values()
             .fold(0, |acc, transaction| {
                 acc + self.sum_queried_transaction_output_values(transaction, query)
@@ -214,6 +219,7 @@ impl LightWallet {
     ) -> bool {
         if let Some(txid) = output.spending_transaction() {
             match self
+                .chain
                 .wallet_transactions
                 .get(&txid)
                 .expect("transaction should exist in the wallet")
@@ -240,13 +246,14 @@ impl LightWallet {
         &'a self,
         anchor_height: BlockHeight,
         exclude: &'a [OutputId],
-        account: zip32::AccountId,
+        account: KeyringAccountId,
         include_potentially_spent_notes: bool,
     ) -> Result<Vec<&'a N>, WalletError> {
         let Some(spend_horizon) = self.spend_horizon(false) else {
             return Err(WalletError::NoSyncData);
         };
         if self
+            .chain
             .shard_trees
             .orchard
             .store()
@@ -260,6 +267,7 @@ impl LightWallet {
             });
         }
         if self
+            .chain
             .shard_trees
             .sapling
             .store()
@@ -273,6 +281,7 @@ impl LightWallet {
             });
         }
         if self
+            .chain
             .shard_trees
             .ironwood
             .store()
@@ -287,6 +296,7 @@ impl LightWallet {
         }
 
         Ok(self
+            .chain
             .wallet_transactions
             .values()
             .flat_map(|transaction| {
@@ -308,6 +318,7 @@ impl LightWallet {
                                 && note.key_id().account_id() == account
                                 && (include_potentially_spent_notes
                                     || self.note_spends_confirmed(
+                                        account.keyring_id,
                                         transaction.status().get_height(),
                                         spend_horizon,
                                         note.refetch_nullifier_ranges(),
@@ -340,7 +351,8 @@ impl LightWallet {
             return Vec::new();
         };
 
-        self.wallet_transactions
+        self.chain
+            .wallet_transactions
             .values()
             .flat_map(|transaction| {
                 let additional_confirmations = transaction
@@ -363,6 +375,10 @@ impl LightWallet {
                                     // scanned as all relevant transactions containing transparent spends are known and
                                     // targetted before scanning begins.
                                     transaction.status().get_height() >= spend_horizon
+                                        && !self
+                                            .chain
+                                            .pending_keyrings
+                                            .contains_key(&coin.key_id().account_id().keyring_id)
                                 }
                         })
                         .collect()
@@ -384,7 +400,7 @@ impl LightWallet {
         remaining_value_needed: &mut RemainingNeeded,
         anchor_height: BlockHeight,
         exclude: &'a [OutputId],
-        account: zip32::AccountId,
+        account: KeyringAccountId,
         include_potentially_spent_notes: bool,
     ) -> Result<Vec<&'a N>, WalletError> {
         let target_value = match remaining_value_needed {

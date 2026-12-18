@@ -23,7 +23,7 @@ mod load_wallet {
             .wallet()
             .read()
             .await
-            .sync_state
+            .sync_state()
             .fully_scanned_height()
             .unwrap();
 

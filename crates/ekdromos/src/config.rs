@@ -124,7 +124,6 @@ impl WalletConfig {
                     mnemonic: Some(mnemonic),
                     birthday: birthday.height(chain_type)?,
                     wallet_settings,
-                    encryption: None,
                 })
             }
             WalletConfig::Ufvk {
@@ -142,7 +141,6 @@ impl WalletConfig {
                     mnemonic: None,
                     birthday: birthday.height(chain_type)?,
                     wallet_settings,
-                    encryption: None,
                 })
             }
             WalletConfig::Usk {
@@ -160,7 +158,6 @@ impl WalletConfig {
                     mnemonic: None,
                     birthday: birthday.height(chain_type)?,
                     wallet_settings,
-                    encryption: None,
                 })
             }
         }

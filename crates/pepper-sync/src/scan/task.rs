@@ -12,12 +12,12 @@ use tokio::{
     task::JoinSet,
 };
 
+use crate::keys::KeyringAccountId;
 use chain_router::{ResponseStream, SourceError, SourceId, chain::CompactBlock};
 use futures::TryStreamExt as _;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
-use zip32::AccountId;
 
 use crate::{
     client::{self, BlockStream, FetchRequest},
@@ -46,7 +46,7 @@ const MAX_BATCH_NULLIFIERS: usize = 2usize.pow(14);
 
 const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const STREAM_MSG_TIMEOUT: Duration = Duration::from_secs(15);
-const STREAM_RETRY_DELAY: Duration = Duration::from_secs(3);
+pub(crate) const STREAM_RETRY_DELAY: Duration = Duration::from_secs(3);
 const SCAN_TASK_TIMEOUT: Duration = Duration::from_secs(120);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -78,7 +78,7 @@ pub(crate) struct Scanner<P> {
     scan_results_sender: mpsc::UnboundedSender<(ScanRange, Result<ScanResults, ScanError>)>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: P,
-    ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     events: SyncEmitter,
     last_scan_plan: Vec<ScanRange>,
 }
@@ -91,7 +91,7 @@ where
         consensus_parameters: P,
         scan_results_sender: mpsc::UnboundedSender<(ScanRange, Result<ScanResults, ScanError>)>,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-        ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+        ufvks: HashMap<KeyringAccountId, UnifiedFullViewingKey>,
         events: SyncEmitter,
     ) -> Self {
         let workers: Vec<ScanWorker<P>> = Vec::with_capacity(MAX_WORKER_POOLSIZE);
@@ -129,12 +129,7 @@ where
     }
 
     pub(crate) fn launch(&mut self, performance_level: PerformanceLevel) {
-        let max_batch_outputs = match performance_level {
-            PerformanceLevel::Low => 2usize.pow(11),
-            PerformanceLevel::Medium => 2usize.pow(13),
-            PerformanceLevel::High => 2usize.pow(13),
-            PerformanceLevel::Maximum => 2usize.pow(15),
-        };
+        let max_batch_outputs = max_batch_outputs(performance_level);
 
         self.spawn_batcher(max_batch_outputs);
         self.spawn_workers(max_batch_outputs);
@@ -561,7 +556,16 @@ where
     }
 }
 
-async fn open_stream<T>(
+/// The number of outputs that ends a batch.
+pub(crate) fn max_batch_outputs(performance_level: PerformanceLevel) -> usize {
+    match performance_level {
+        PerformanceLevel::Low => 2usize.pow(11),
+        PerformanceLevel::Medium | PerformanceLevel::High => 2usize.pow(13),
+        PerformanceLevel::Maximum => 2usize.pow(15),
+    }
+}
+
+pub(crate) async fn open_stream<T>(
     stream_request: impl Future<Output = Result<BlockStream<T>, ServerError>>,
 ) -> Result<BlockStream<T>, ServerError> {
     tokio::time::timeout(STREAM_OPEN_TIMEOUT, stream_request)
@@ -569,7 +573,9 @@ async fn open_stream<T>(
         .map_err(|_| SourceError::Timeout("open stream timeout".into()))?
 }
 
-async fn next_block<T>(blocks: &mut ResponseStream<T>) -> Result<Option<T>, SourceError> {
+pub(crate) async fn next_block<T>(
+    blocks: &mut ResponseStream<T>,
+) -> Result<Option<T>, SourceError> {
     tokio::time::timeout(STREAM_MSG_TIMEOUT, blocks.try_next())
         .await
         .map_err(|_| SourceError::Timeout("stream message timeout".into()))?
@@ -625,7 +631,7 @@ pub(crate) struct ScanWorker<P> {
     batch_sender: Option<mpsc::Sender<ScanBatch>>,
     scan_results_sender: mpsc::UnboundedSender<(ScanRange, Result<ScanResults, ScanError>)>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+    ufvks: HashMap<KeyringAccountId, UnifiedFullViewingKey>,
     events: SyncEmitter,
 }
 
@@ -638,7 +644,7 @@ where
         consensus_parameters: P,
         scan_results_sender: mpsc::UnboundedSender<(ScanRange, Result<ScanResults, ScanError>)>,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-        ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+        ufvks: HashMap<KeyringAccountId, UnifiedFullViewingKey>,
         events: SyncEmitter,
     ) -> Self {
         Self {

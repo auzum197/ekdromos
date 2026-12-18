@@ -20,9 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mutation sweeps, golden bytes, a struct version pin table and property round trips.
 
 ### Changed
+- `WalletFile::VERSION` is 44. `WalletFile` and `WalletFileRef` have `pq_receivers`, `imported_keyrings`
+  and `pending_keyrings`. The mnemonic, the birthday and the key store are those of the first keyring.
 
-- `WalletFile::VERSION` is 43. Version 42 appends the post-quantum ledger, and version 43 adds the
-  revision of each unified address. Layouts 41 and 42 are still read, and
+- Version 42 of the layout appends the post-quantum ledger, and version 43 adds the revision of each
+  unified address. Layouts 41 to 43 are still read, and
   `WalletFile::read_version` gives the layout of the file.
 - `WalletFile::unified_addresses` and `WalletFileRef::unified_addresses` hold a
   `UnifiedAddressSpec`, formerly a `ReceiverSelection`. An address from layout 41 or 42 has

@@ -112,8 +112,8 @@ where
     let transparent_addresses: HashMap<String, TransparentAddressId> = wallet
         .get_transparent_addresses()
         .map_err(SyncError::WalletError)?
-        .iter()
-        .map(|(id, address)| (address.clone(), *id))
+        .into_iter()
+        .map(|(id, address)| (address, id))
         .collect();
 
     let known_transactions = wallet

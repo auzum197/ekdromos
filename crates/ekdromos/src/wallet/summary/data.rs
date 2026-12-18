@@ -9,7 +9,10 @@ use ekdromos_common::transaction::UnrecognizedParts;
 use zcash_protocol::{PoolType, ShieldedPool, TxId, consensus::BlockHeight};
 
 use ekdromos_common::status::ConfirmationStatus;
-use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
+use pepper_sync::keys::{
+    KeyringAccountId,
+    transparent::{TransparentAddressId, TransparentScope},
+};
 
 use crate::wallet::keys::unified::WalletUnifiedAddressId;
 use crate::wallet::output::SpendStatus;
@@ -525,7 +528,7 @@ pub struct NoteSummary {
     pub time: u32,
     pub txid: TxId,
     pub output_index: u32,
-    pub account_id: zip32::AccountId,
+    pub account_id: KeyringAccountId,
     pub scope: Scope,
 }
 
@@ -559,7 +562,7 @@ impl std::fmt::Display for NoteSummary {
             time,
             self.txid,
             self.output_index,
-            u32::from(self.account_id),
+            self.account_id,
             self.scope
         )
     }
@@ -687,7 +690,7 @@ pub struct CoinSummary {
     pub time: u32,
     pub txid: TxId,
     pub output_index: u32,
-    pub account_id: zip32::AccountId,
+    pub account_id: KeyringAccountId,
     pub scope: TransparentScope,
     pub address_index: u32,
 }
@@ -720,7 +723,7 @@ impl std::fmt::Display for CoinSummary {
             time,
             self.txid,
             self.output_index,
-            u32::from(self.account_id),
+            self.account_id,
             self.scope,
             self.address_index,
         )
@@ -773,7 +776,7 @@ impl std::fmt::Display for BasicPqCoinSummary {
             self.value,
             self.spend_status,
             self.output_index,
-            u32::from(self.key_id.account_id),
+            self.key_id.account_id,
             self.key_id.key_index,
         )
     }
@@ -863,7 +866,7 @@ pub struct OutgoingNoteSummary {
     pub recipient: String,
     pub recipient_unified_address: Option<String>,
     pub output_index: u32,
-    pub account_id: zip32::AccountId,
+    pub account_id: KeyringAccountId,
     pub scope: Scope,
 }
 
@@ -891,7 +894,7 @@ impl std::fmt::Display for OutgoingNoteSummary {
             self.recipient,
             recipient_unified_address,
             self.output_index,
-            u32::from(self.account_id),
+            self.account_id,
             self.scope,
         )
     }

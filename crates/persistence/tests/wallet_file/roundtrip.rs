@@ -139,7 +139,7 @@ fn unified_addresses_strategy()
             .map(|(account_id, address_index, spec)| {
                 (
                     UnifiedAddressId {
-                        account_id,
+                        account_id: account_id.into(),
                         address_index,
                     },
                     spec,
@@ -171,7 +171,7 @@ fn transparent_addresses_strategy() -> impl Strategy<Value = BTreeSet<Transparen
             .into_iter()
             .map(|(account_id, scope, index)| {
                 TransparentAddressId::new(
-                    account_id,
+                    account_id.into(),
                     scope,
                     NonHardenedChildIndex::from_index(index).unwrap(),
                 )
@@ -820,7 +820,7 @@ where
 {
     let mut wallet_note = WalletNote::new_for_test(
         OutputId::new(txid, spec.output_index),
-        AccountId::ZERO,
+        AccountId::ZERO.into(),
         spec.scope,
         note,
         spec.memo.clone(),
@@ -841,7 +841,7 @@ fn outgoing_record(spec: &OutgoingSpec, txid: TxId, note: &[u8], to_self: &str) 
         .write(&mut out)
         .unwrap();
     KeyId {
-        account_id: AccountId::ZERO,
+        account_id: AccountId::ZERO.into(),
         scope: spec.scope,
     }
     .write(&mut out)
@@ -905,7 +905,7 @@ fn coin(
         .unwrap();
     let mut coin = TransparentCoin::new_for_test(
         OutputId::new(txid, spec.output_index),
-        TransparentAddressId::new(AccountId::ZERO, spec.scope, index),
+        TransparentAddressId::new(AccountId::ZERO.into(), spec.scope, index),
         encode_address(chain_type, address),
         TransparentAddress::script(&address).into(),
         Zatoshis::from_u64(spec.value).unwrap(),

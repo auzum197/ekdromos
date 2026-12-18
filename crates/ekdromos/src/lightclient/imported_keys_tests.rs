@@ -35,7 +35,7 @@ use crate::{
         LightWallet, WalletDb,
         encryption::{Argon2Params, EncryptionConfig},
         error::WalletImportError,
-        light_wallet::{WalletRemovalError, decode_wallets, encode_wallets},
+        light_wallet::{WalletRemovalError, deserialize_wallets, serialize_wallets},
         output::SpendStatus,
     },
 };
@@ -385,7 +385,7 @@ async fn stopped_scan_continues_after_a_reload() {
         assert_eq!(spendable.unwrap().into_u64(), 0);
     }
 
-    let bytes = host.encoded_wallet().await.unwrap();
+    let bytes = host.serialized_wallets().await.unwrap();
     *host.db().write().await = WalletDb::read(&bytes[..], net.chain_type()).unwrap();
     let mut events = host.subscribe_sync_events();
     assert_same_data(&mut host, account_id, &mut guest).await;
@@ -798,7 +798,7 @@ async fn removed_wallet_leaves_no_data() {
     let (mut host, mut guest, imported) = host_with_guest(&mut net).await;
     let mut reference = net.client(HOSPITAL_MUSEUM_SEED).await;
     let guest_key = ufvk(&guest).await;
-    let stored = host.encoded_wallet().await.unwrap();
+    let stored = host.serialized_wallets().await.unwrap();
     assert!(contains(&stored, guest_key.as_bytes()));
 
     let first = host.wallet_mut(WalletId::FIRST).remove().await;
@@ -830,7 +830,7 @@ async fn removed_wallet_leaves_no_data() {
         let reference = reference.db().read().await;
         assert_eq!(transactions.len(), reference.wallet_transactions().len());
         drop(wallet);
-        let stored = host.encoded_wallet().await.unwrap();
+        let stored = host.serialized_wallets().await.unwrap();
         assert!(!contains(&stored, guest_key.as_bytes()));
         let reloaded = WalletDb::read(&stored[..], net.chain_type()).unwrap();
         *host.db().write().await = reloaded;
@@ -924,7 +924,7 @@ async fn view_only_copy_has_no_secrets_and_needs_no_rescan() {
         .rename("Guest".into())
         .await
         .unwrap();
-    let original = host.encoded_wallet().await.unwrap();
+    let original = host.serialized_wallets().await.unwrap();
     let phrase = host.mnemonic_phrase().unwrap();
     let entropy = bip0039::Mnemonic::<bip0039::English>::from_phrase(phrase)
         .unwrap()
@@ -944,7 +944,10 @@ async fn view_only_copy_has_no_secrets_and_needs_no_rescan() {
     for secret in [&entropy, &spending_key] {
         assert!(!contains(&copy, secret));
     }
-    assert_eq!(host.encoded_wallet().await.unwrap().len(), original.len());
+    assert_eq!(
+        host.serialized_wallets().await.unwrap().len(),
+        original.len()
+    );
 
     let store = MemoryStore::default();
     store.write(&copy).unwrap();
@@ -1038,12 +1041,12 @@ async fn wallet_with_a_seed_is_imported() {
     // the seed is stored with its wallet, and the export has it
     let exported = host.wallet(imported).export().await.unwrap();
     assert_eq!(exported.mnemonic_phrase(), Some(phrase.clone()));
-    let stored = host.encoded_wallet().await.unwrap();
-    let wallets = decode_wallets(&stored, net.chain_type(), None).unwrap();
+    let stored = host.serialized_wallets().await.unwrap();
+    let wallets = deserialize_wallets(&stored, net.chain_type(), None).unwrap();
     let phrases: Vec<_> = wallets.iter().map(LightWallet::mnemonic_phrase).collect();
     assert_eq!(phrases, [host.mnemonic_phrase(), Some(phrase)]);
     let view_only = host.export_view_only(Encryption::None).await.unwrap();
-    let wallets = decode_wallets(&view_only, net.chain_type(), None).unwrap();
+    let wallets = deserialize_wallets(&view_only, net.chain_type(), None).unwrap();
     assert!(wallets.iter().all(|wallet| !wallet.has_spending_keys()));
 }
 
@@ -1120,7 +1123,7 @@ async fn wallet_with_only_a_transparent_address_finds_its_coins() {
             }
             // the address is stored
             _ => {
-                let bytes = host.encoded_wallet().await.unwrap();
+                let bytes = host.serialized_wallets().await.unwrap();
                 let reloaded = WalletDb::read(&bytes[..], net.chain_type()).unwrap();
                 *host.db().write().await = reloaded;
                 net.chain.write().await.mine_empty_blocks(2);
@@ -1142,7 +1145,7 @@ async fn client_can_have_only_a_transparent_address() {
     guest.sync_and_await().await.unwrap();
 
     let wallet = LightWallet::from_transparent_address(net.chain_type(), &address, 1.into());
-    let bytes = encode_wallets(&[wallet.unwrap()], None).unwrap();
+    let bytes = serialize_wallets(&[wallet.unwrap()], None).unwrap();
     let store = MemoryStore::default();
     store.write(&bytes).unwrap();
     let mut watcher = LightClient::open(
@@ -1178,7 +1181,7 @@ async fn name_and_pause_of_a_wallet_are_stored() {
         .await
         .unwrap();
     host.wallet_mut(first).set_paused(true).await.unwrap();
-    let bytes = host.encoded_wallet().await.unwrap();
+    let bytes = host.serialized_wallets().await.unwrap();
     let reloaded = WalletDb::read(&bytes[..], net.chain_type()).unwrap();
     let stored: Vec<_> = reloaded.wallets().collect();
     let [stored] = &stored[..] else {

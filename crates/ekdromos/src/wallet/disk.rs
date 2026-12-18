@@ -15,9 +15,9 @@ use zcash_protocol::consensus;
 use ekdromos_common::{chain::ChainType, keys::KeyError};
 pub use ekdromos_persistence::{WalletFile, WalletFileRef};
 #[cfg(any(test, feature = "testutils"))]
-pub use encoder::WalletEncoder;
+pub use serializer::WalletSerializer;
 #[cfg(not(any(test, feature = "testutils")))]
-pub(crate) use encoder::WalletEncoder;
+pub(crate) use serializer::WalletSerializer;
 
 use super::{
     WalletDb,
@@ -98,17 +98,17 @@ impl WalletDb {
     /// Read a wallet, transparently decrypting it first if the file is an encrypted envelope.
     ///
     /// If the file begins with the encryption magic, `passphrase` is required. The returned
-    /// encoder keeps the key, so it encrypts later saves with the same passphrase. Otherwise the
+    /// serializer keeps the key, so it encrypts later saves with the same passphrase. Otherwise the
     /// file is read as a plaintext wallet and `passphrase` is ignored.
     pub fn read_encrypted<R: Read>(
         reader: R,
         chain_type: ChainType,
         passphrase: Option<String>,
-    ) -> Result<(Self, WalletEncoder), WalletError> {
+    ) -> Result<(Self, WalletSerializer), WalletError> {
         let (file, session) = WalletFile::read_encrypted(reader, chain_type, passphrase)?;
         let wallet = Self::from_file(file)?;
-        let encoder = WalletEncoder::for_stored(session, &wallet.subscribe_changes());
-        Ok((wallet, encoder))
+        let serializer = WalletSerializer::for_stored(session, &wallet.subscribe_changes());
+        Ok((wallet, serializer))
     }
 
     pub fn read<R: Read>(reader: R, chain_type: ChainType) -> Result<Self, WalletError> {
@@ -116,6 +116,6 @@ impl WalletDb {
     }
 }
 
-mod encoder;
+mod serializer;
 #[cfg(any(test, feature = "testutils"))]
 pub mod testing;

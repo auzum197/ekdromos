@@ -82,7 +82,7 @@ pub struct UnknownWallet(pub WalletId);
 /// network.
 ///
 /// A wallet is a key store on its own: make one from a seed, a viewing key or an address, derive its
-/// addresses, and store it with [`encode_wallets`]. A [`crate::lightclient::LightClient`] can have
+/// addresses, and store it with [`serialize_wallets`]. A [`crate::lightclient::LightClient`] can have
 /// many wallets. It finds their transactions and has their balances.
 ///
 /// A rescan does not change a wallet. The data that its keys find is in the chain data of the client.
@@ -936,13 +936,13 @@ impl WalletDb {
     }
 }
 
-/// Encodes wallets as a wallet file without chain data. [`decode_wallets`] and a
+/// Serializes wallets as a wallet file without chain data. [`deserialize_wallets`] and a
 /// [`crate::lightclient::LightClient`] can read it. The first wallet of the list is the first wallet
 /// of such a client.
 ///
 /// With `encryption`, the bytes are an envelope that needs the passphrase. Its key derivation is slow
 /// on purpose.
-pub fn encode_wallets(
+pub fn serialize_wallets(
     wallets: &[LightWallet],
     encryption: Option<EncryptionConfig>,
 ) -> Result<Vec<u8>, WalletError> {
@@ -981,8 +981,8 @@ pub fn encode_wallets(
 }
 
 /// Reads the wallets of a wallet file, in the sequence of their IDs. The file can be from
-/// [`encode_wallets`] or from the store of a client. The chain data of the file is not used.
-pub fn decode_wallets(
+/// [`serialize_wallets`] or from the store of a client. The chain data of the file is not used.
+pub fn deserialize_wallets(
     bytes: &[u8],
     chain_type: ChainType,
     passphrase: Option<String>,
@@ -1182,21 +1182,21 @@ mod tests {
             (Some(encryption), Some(PASSPHRASE.to_string())),
         ] {
             let is_encrypted = encryption.is_some();
-            let bytes = encode_wallets(&wallets, encryption).unwrap();
+            let bytes = serialize_wallets(&wallets, encryption).unwrap();
             assert_eq!(encryption::is_encrypted(&bytes), is_encrypted);
-            let read_back = decode_wallets(&bytes, CHAIN, passphrase).unwrap();
+            let read_back = deserialize_wallets(&bytes, CHAIN, passphrase).unwrap();
             assert_eq!(read_back.len(), wallets.len());
             for (read_back, wallet) in read_back.iter().zip(&wallets) {
                 assert_eq!(content(read_back), content(wallet));
             }
-            assert!(decode_wallets(&bytes, ChainType::Testnet, None).is_err());
+            assert!(deserialize_wallets(&bytes, ChainType::Testnet, None).is_err());
             if is_encrypted {
-                assert!(decode_wallets(&bytes, CHAIN, None).is_err());
-                assert!(decode_wallets(&bytes, CHAIN, Some("wrong".into())).is_err());
+                assert!(deserialize_wallets(&bytes, CHAIN, None).is_err());
+                assert!(deserialize_wallets(&bytes, CHAIN, Some("wrong".into())).is_err());
             }
         }
         assert!(matches!(
-            encode_wallets(&[], None),
+            serialize_wallets(&[], None),
             Err(WalletError::Import(WalletImportError::NoWallets))
         ));
         let other_chain = LightWallet::from_mnemonic(
@@ -1207,7 +1207,7 @@ mod tests {
         );
         let mixed = [wallets[0].clone(), other_chain.unwrap()];
         assert!(matches!(
-            encode_wallets(&mixed, None),
+            serialize_wallets(&mixed, None),
             Err(WalletError::Import(WalletImportError::WrongChain(_)))
         ));
     }
@@ -1223,9 +1223,9 @@ mod tests {
             bytes.windows(secret.len()).any(|window| window == secret)
         };
 
-        let stored = encode_wallets(std::slice::from_ref(&seed), None).unwrap();
+        let stored = serialize_wallets(std::slice::from_ref(&seed), None).unwrap();
         let view_only = seed.to_view_only().unwrap();
-        let stored_view = encode_wallets(std::slice::from_ref(&view_only), None).unwrap();
+        let stored_view = serialize_wallets(std::slice::from_ref(&view_only), None).unwrap();
         for secret in [&entropy, &spending_key] {
             assert!(contains(&stored, secret));
             assert!(!contains(&stored_view, secret));

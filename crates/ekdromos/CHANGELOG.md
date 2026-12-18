@@ -36,13 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `wallet::LightWallet` is a key store that needs no client and no network. `from_mnemonic`,
   `from_ufvk`, `from_pq_address` and `from_transparent_address` make one. It gives its accounts,
   viewing keys and addresses, and `to_view_only` gives a copy without the seed and the spending keys.
-  `wallet::light_wallet::encode_wallets` and `decode_wallets` store a list of wallets, with a
+  `wallet::light_wallet::serialize_wallets` and `deserialize_wallets` store a list of wallets, with a
   passphrase if you give one. The bytes are a wallet file without chain data, so a `LightClient` can
-  open them, and `decode_wallets` reads the wallets of a file that a client stored.
+  open them, and `deserialize_wallets` reads the wallets of a file that a client stored.
 - The example `key_store`.
-- `LightClient::export_view_only`: the wallets without their seed and spending keys, in the encoding
+- `LightClient::export_view_only`: the wallets without their seed and spending keys, as the bytes
   of a store. The copy has all wallets and all scanned data.
-- `LightClient::encoded_wallet`: the wallets in the encoding of the store, for a backup.
+- `LightClient::serialized_wallets`: the bytes of the store, for a backup.
 - `LightClient::has_spending_keys`, `sync_status`, `note_summaries`, `coin_summaries` and
   `pq_coin_summaries`.
 - `LightClient::is_encrypted`, `set_passphrase` and `remove_passphrase`.

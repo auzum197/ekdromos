@@ -247,7 +247,7 @@ impl WalletDb {
         Ok(())
     }
 
-    /// Records a change to the wallet state, so the next [`disk::WalletEncoder::encode_changes`]
+    /// Records a change to the wallet state, so the next [`disk::WalletSerializer::serialize_changes`]
     /// returns bytes.
     pub fn mark_dirty(&mut self) {
         self.changes.send_modify(|count| *count += 1);

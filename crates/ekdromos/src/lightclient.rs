@@ -35,7 +35,7 @@ use crate::{
     wallet::{
         LightWallet, WalletDb,
         balance::AccountBalance,
-        disk::WalletEncoder,
+        disk::WalletSerializer,
         encryption::{self, EncryptionConfig, WalletEncryptionError},
         error::{
             BalanceError, KeyError, SummaryError, ViewOnlyExportError, WalletError,
@@ -256,7 +256,7 @@ pub struct LightClient {
     sync_handle: Option<JoinHandle<Result<SyncResult, SyncError<WalletError>>>>,
     sync_events: SyncEmitter,
     changes: watch::Receiver<u64>,
-    encoder: Arc<Mutex<WalletEncoder>>,
+    serializer: Arc<Mutex<WalletSerializer>>,
     save_state: watch::Receiver<SaveState>,
 }
 
@@ -347,8 +347,8 @@ impl LightClientBuilder {
             Encryption::Passphrase(config) => Some(config),
         };
         let wallet = WalletDb::new(chain_type, wallet_config)?;
-        let mut encoder = WalletEncoder::new(encryption).map_err(WalletError::from)?;
-        if let Some(bytes) = encoder.encode_changes(&wallet)? {
+        let mut serializer = WalletSerializer::new(encryption).map_err(WalletError::from)?;
+        if let Some(bytes) = serializer.serialize_changes(&wallet)? {
             store.write(&bytes)?;
         }
 
@@ -358,7 +358,7 @@ impl LightClientBuilder {
             self.strategy,
             self.events,
             wallet,
-            encoder,
+            serializer,
         ))
     }
 
@@ -376,7 +376,7 @@ impl LightClientBuilder {
             (Unlock::Plaintext, true) => return Err(OpenError::PassphraseRequired),
             (Unlock::Passphrase(_), false) => return Err(OpenError::NotEncrypted),
         };
-        let (wallet, encoder) =
+        let (wallet, serializer) =
             WalletDb::read_encrypted(bytes.as_slice(), self.chain_type, passphrase).map_err(
                 |e| match e {
                     WalletError::File(WalletFileError::Encryption(
@@ -393,7 +393,7 @@ impl LightClientBuilder {
             self.strategy,
             self.events,
             wallet,
-            encoder,
+            serializer,
         ))
     }
 }
@@ -455,18 +455,18 @@ impl LightClient {
         strategy: Arc<dyn SyncStrategy<ChainType, WalletDb>>,
         events: Option<Arc<dyn EventReceiver>>,
         wallet: WalletDb,
-        encoder: WalletEncoder,
+        serializer: WalletSerializer,
     ) -> Self {
         let (sync_events, _root_receiver) =
             SyncEmitter::new(wallet.wallet_settings.sync_config.event_channel_capacity);
 
         let changes = wallet.subscribe_changes();
         let wallet = WalletMeta::new(wallet);
-        let encoder = Arc::new(Mutex::new(encoder));
+        let serializer = Arc::new(Mutex::new(serializer));
         let save_state = save::spawn(
             Arc::downgrade(&wallet.wallet_data),
             changes.clone(),
-            encoder.clone(),
+            serializer.clone(),
             Arc::new(store),
         );
 
@@ -479,7 +479,7 @@ impl LightClient {
             sync_handle: None,
             sync_events,
             changes,
-            encoder,
+            serializer,
             save_state,
         }
     }
@@ -795,7 +795,7 @@ impl LightClient {
         changed.map_err(WalletChangeError::LightWallet)
     }
 
-    /// The wallet without its seed and spending keys, in the encoding of a wallet store. A client
+    /// The wallet without its seed and spending keys, as the bytes of a wallet store. A client
     /// that opens it can watch all wallets and needs no rescan.
     ///
     /// The viewing keys in it show all transactions, so give an `encryption` if the bytes leave the
@@ -808,8 +808,8 @@ impl LightClient {
             Encryption::None => None,
             Encryption::Passphrase(config) => Some(config),
         };
-        let encoder = WalletEncoder::new(encryption)?;
-        encoder.encode_view_only(&mut *self.db().write().await)
+        let serializer = WalletSerializer::new(encryption)?;
+        serializer.serialize_view_only(&mut *self.db().write().await)
     }
 
     /// Watches the post-quantum receiver of `address` in a new wallet, which shares the blocks and

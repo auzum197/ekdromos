@@ -15,7 +15,7 @@ use crate::config::ChainType;
 /// [`crate::lightclient::LightClient`].
 ///
 /// Every change due to sync, send or creating addresses is counted. A
-/// [`super::disk::WalletEncoder`] returns the bytes to be persisted when the count has moved since
+/// [`super::disk::WalletSerializer`] returns the bytes to be persisted when the count has moved since
 /// the last save.
 #[derive(Debug)]
 pub struct WalletDb {

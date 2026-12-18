@@ -11,7 +11,7 @@ use tokio::sync::{RwLock, watch};
 use super::{LightClient, error::SaveError, store::WalletStore};
 use crate::wallet::{
     WalletDb,
-    disk::WalletEncoder,
+    disk::WalletSerializer,
     encryption::{EncryptionConfig, WalletEncryptionError},
 };
 
@@ -19,11 +19,11 @@ use crate::wallet::{
 pub type SaveState = Result<u64, SaveError>;
 
 /// Starts the task that saves `wallet` to `store`, at most once a second. A failed save is retried.
-/// The task ends when the wallet is dropped. `encoder` must already have encoded `wallet`.
+/// The task ends when the wallet is dropped. `serializer` must already have serialized `wallet`.
 pub(super) fn spawn(
     wallet: Weak<RwLock<WalletDb>>,
     mut changes: watch::Receiver<u64>,
-    encoder: Arc<Mutex<WalletEncoder>>,
+    serializer: Arc<Mutex<WalletSerializer>>,
     store: Arc<dyn WalletStore>,
 ) -> watch::Receiver<SaveState> {
     let (state, save_state) = watch::channel(Ok(*changes.borrow_and_update()));
@@ -37,7 +37,7 @@ pub(super) fn spawn(
             };
             let (count, bytes) = {
                 let wallet = wallet.read().await;
-                let bytes = lock(&encoder).encode_changes(&wallet);
+                let bytes = lock(&serializer).serialize_changes(&wallet);
                 (*changes.borrow_and_update(), bytes)
             };
             let written = bytes.and_then(|bytes| bytes.map_or(Ok(()), |bytes| store.write(&bytes)));
@@ -50,14 +50,14 @@ pub(super) fn spawn(
     save_state
 }
 
-fn lock(encoder: &Mutex<WalletEncoder>) -> MutexGuard<'_, WalletEncoder> {
-    encoder.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock(serializer: &Mutex<WalletSerializer>) -> MutexGuard<'_, WalletSerializer> {
+    serializer.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl LightClient {
     /// Whether the stored wallet is encrypted.
     pub fn is_encrypted(&self) -> bool {
-        lock(&self.encoder).is_encrypted()
+        lock(&self.serializer).is_encrypted()
     }
 
     /// Sets or replaces the passphrase of the stored wallet, which is then saved again.
@@ -68,21 +68,21 @@ impl LightClient {
         encryption: EncryptionConfig,
     ) -> Result<(), WalletEncryptionError> {
         let session = encryption.derive()?;
-        lock(&self.encoder).set_session(Some(session));
+        lock(&self.serializer).set_session(Some(session));
         self.db().write().await.mark_dirty();
         Ok(())
     }
 
     /// Removes the passphrase. The wallet is then stored in the clear.
     pub async fn remove_passphrase(&mut self) {
-        lock(&self.encoder).remove_passphrase();
+        lock(&self.serializer).remove_passphrase();
         self.db().write().await.mark_dirty();
     }
 
-    /// The wallet in the encoding of its store, for a backup. [`LightClient::open`] reads it.
-    pub async fn encoded_wallet(&self) -> io::Result<Vec<u8>> {
+    /// The wallets as the bytes of the store, for a backup. [`LightClient::open`] reads it.
+    pub async fn serialized_wallets(&self) -> io::Result<Vec<u8>> {
         let wallet = self.db().read().await;
-        lock(&self.encoder).encode(&wallet)
+        lock(&self.serializer).serialize(&wallet)
     }
 
     /// The result of the last save. It changes after every save.

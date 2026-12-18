@@ -606,7 +606,7 @@ async fn multi() {
 
 async fn seal(client: &LightClient) -> Vec<u8> {
     client
-        .encoded_wallet()
+        .serialized_wallets()
         .await
         .expect("an encrypted wallet encodes")
 }
@@ -658,13 +658,13 @@ async fn assert_sealed(scenario: &str, client: &LightClient, plaintext: &[u8], e
     }
 
     let expected = plaintext.to_vec();
-    let (reloaded, encoder) =
+    let (reloaded, serializer) =
         WalletDb::read_encrypted(envelope, chain_type, Some(PASSPHRASE.to_string()))
             .unwrap_or_else(|e| {
                 panic!("{scenario}: the passphrase does not open the envelope: {e}")
             });
     assert!(
-        encoder.is_encrypted(),
+        serializer.is_encrypted(),
         "{scenario}: a wallet opened from an envelope keeps encrypting"
     );
     assert_eq!(

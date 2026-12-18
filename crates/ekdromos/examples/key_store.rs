@@ -10,7 +10,7 @@ use std::num::NonZeroU32;
 use ekdromos::config::ChainType;
 use ekdromos::wallet::LightWallet;
 use ekdromos::wallet::encryption::EncryptionConfig;
-use ekdromos::wallet::light_wallet::{decode_wallets, encode_wallets};
+use ekdromos::wallet::light_wallet::{deserialize_wallets, serialize_wallets};
 use zcash_protocol::consensus::BlockHeight;
 
 const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon \
@@ -33,9 +33,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let passphrase = "a strong passphrase".to_string();
     let wallets = [seed, viewing, watched];
     let encryption = EncryptionConfig::new(passphrase.clone());
-    let bytes = encode_wallets(&wallets, Some(encryption))?;
+    let bytes = serialize_wallets(&wallets, Some(encryption))?;
 
-    for wallet in decode_wallets(&bytes, chain_type, Some(passphrase))? {
+    for wallet in deserialize_wallets(&bytes, chain_type, Some(passphrase))? {
         println!(
             "{:?}: {} accounts, can spend: {}, addresses: {}",
             wallet.name(),

@@ -1,4 +1,4 @@
-//! Encodes a [`WalletDb`] for its store.
+//! Serializes a [`WalletDb`] for its store.
 
 use std::io;
 
@@ -11,34 +11,34 @@ use crate::wallet::encryption::{
 };
 use crate::wallet::error::ViewOnlyExportError;
 
-/// Encodes a wallet when it has changes, and encrypts it if a passphrase is set.
+/// Serializes a wallet when it has changes, and encrypts it if a passphrase is set.
 #[derive(Debug)]
-pub struct WalletEncoder {
-    /// The key is derived once, when the passphrase is set. Each encoding then runs only the fast
+pub struct WalletSerializer {
+    /// The key is derived once, when the passphrase is set. Each serialization then runs only the fast
     /// AEAD step.
     encryption: Option<EncryptionSession>,
-    /// The change count of the wallet at the last encoding. `None` if the next one is due in any
+    /// The change count of the wallet at the last serialization. `None` if the next one is due in any
     /// case.
-    encoded: Option<u64>,
+    serialized: Option<u64>,
 }
 
-impl WalletEncoder {
-    /// An encoder for a new wallet. It derives the key of `encryption`, which is slow on purpose.
+impl WalletSerializer {
+    /// A serializer for a new wallet. It derives the key of `encryption`, which is slow on purpose.
     pub fn new(encryption: Option<EncryptionConfig>) -> Result<Self, WalletEncryptionError> {
         Ok(Self {
             encryption: encryption.map(EncryptionConfig::derive).transpose()?,
-            encoded: None,
+            serialized: None,
         })
     }
 
-    /// An encoder for a wallet that was read from its store and has no changes.
+    /// A serializer for a wallet that was read from its store and has no changes.
     pub(super) fn for_stored(
         encryption: Option<EncryptionSession>,
         changes: &watch::Receiver<u64>,
     ) -> Self {
         Self {
             encryption,
-            encoded: Some(*changes.borrow()),
+            serialized: Some(*changes.borrow()),
         }
     }
 
@@ -57,7 +57,7 @@ impl WalletEncoder {
     }
 
     /// Sets or replaces the passphrase. The new key has a new random salt. The next
-    /// [`Self::encode_changes`] returns bytes.
+    /// [`Self::serialize_changes`] returns bytes.
     pub fn set_passphrase_with_params(
         &mut self,
         passphrase: String,
@@ -69,29 +69,29 @@ impl WalletEncoder {
         Ok(())
     }
 
-    /// Removes the passphrase. The next [`Self::encode_changes`] returns the wallet in the clear.
+    /// Removes the passphrase. The next [`Self::serialize_changes`] returns the wallet in the clear.
     pub fn remove_passphrase(&mut self) {
         self.set_session(None);
     }
 
     pub(crate) fn set_session(&mut self, session: Option<EncryptionSession>) {
         self.encryption = session;
-        self.encoded = None;
+        self.serialized = None;
     }
 
-    /// Encodes `wallet` if it has changes since the last call, and else returns `None`.
-    pub fn encode_changes(&mut self, wallet: &WalletDb) -> io::Result<Option<Vec<u8>>> {
+    /// Serializes `wallet` if it has changes since the last call, and else returns `None`.
+    pub fn serialize_changes(&mut self, wallet: &WalletDb) -> io::Result<Option<Vec<u8>>> {
         let changes = *wallet.subscribe_changes().borrow();
-        if self.encoded == Some(changes) {
+        if self.serialized == Some(changes) {
             return Ok(None);
         }
-        let bytes = self.encode(wallet)?;
-        self.encoded = Some(changes);
+        let bytes = self.serialize(wallet)?;
+        self.serialized = Some(changes);
         Ok(Some(bytes))
     }
 
-    /// Encodes `wallet`.
-    pub fn encode(&self, wallet: &WalletDb) -> io::Result<Vec<u8>> {
+    /// Serializes `wallet`.
+    pub fn serialize(&self, wallet: &WalletDb) -> io::Result<Vec<u8>> {
         // The plaintext has the seed and the spending keys, so its buffer is zeroized on drop.
         let mut plaintext = Zeroizing::new(vec![]);
         wallet.write(&mut *plaintext, &wallet.chain_type())?;
@@ -99,10 +99,13 @@ impl WalletEncoder {
             .map_err(|e| io::Error::other(e.to_string()))
     }
 
-    /// Encodes `wallet` without its seed and spending keys, see [`WalletDb::write_view_only`].
-    /// Use an encoder with the passphrase for the copy, which can be another one than that of the
+    /// Serializes `wallet` without its seed and spending keys, see [`WalletDb::write_view_only`].
+    /// Use a serializer with the passphrase for the copy, which can be another one than that of the
     /// wallet.
-    pub fn encode_view_only(&self, wallet: &mut WalletDb) -> Result<Vec<u8>, ViewOnlyExportError> {
+    pub fn serialize_view_only(
+        &self,
+        wallet: &mut WalletDb,
+    ) -> Result<Vec<u8>, ViewOnlyExportError> {
         // The viewing keys show all transactions, so this buffer is zeroized on drop too.
         let mut plaintext = Zeroizing::new(vec![]);
         wallet.write_view_only(&mut *plaintext)?;

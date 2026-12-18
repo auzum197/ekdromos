@@ -1749,6 +1749,22 @@ fn served_block(mut block: CompactBlock, with_pq: bool) -> CompactBlock {
     block
 }
 
+/// Removes the transparent data, as lightwalletd does for a block range without the transparent pool
+/// type. A transaction that has no other data is left out of the block.
+fn without_transparent(mut block: CompactBlock) -> CompactBlock {
+    block.vtx.retain_mut(|transaction| {
+        transaction.vin.clear();
+        transaction.vout.clear();
+        !(transaction.spends.is_empty()
+            && transaction.outputs.is_empty()
+            && transaction.actions.is_empty()
+            && transaction.ironwood_actions.is_empty()
+            && transaction.pq_vin.is_empty()
+            && transaction.pq_vout.is_empty())
+    });
+    block
+}
+
 fn without_pq(mut transaction: CompactTx) -> CompactTx {
     transaction.pq_vin.clear();
     transaction.pq_vout.clear();
@@ -1904,9 +1920,19 @@ impl CompactTxStreamer for MockIndexerService {
             return Err(Status::not_found(format!("no block at height {end}")));
         }
         let with_pq = chain.pq_requested(&range.pool_types)?;
+        let with_transparent = range
+            .pool_types
+            .contains(&(ProtoPoolType::Transparent as i32));
         let blocks: Vec<_> = chain.blocks[start - 1..end]
             .iter()
             .map(|block| served_block(block.clone(), with_pq))
+            .map(|block| {
+                if with_transparent {
+                    block
+                } else {
+                    without_transparent(block)
+                }
+            })
             .collect();
         Ok(Response::new(stream_with_fault(blocks, fault)))
     }

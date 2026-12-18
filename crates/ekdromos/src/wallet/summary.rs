@@ -11,7 +11,7 @@ use pepper_sync::wallet::{
     OutputInterface, SaplingNote, TransparentCoin, WalletTransaction,
 };
 use zcash_keys::address::Address;
-use zcash_primitives::transaction::TxId;
+use zcash_primitives::transaction::{Transaction, TxId};
 
 use super::WalletDb;
 use super::error::{KeyError, SummaryError};
@@ -21,9 +21,9 @@ use data::finsight::{
 };
 use data::{
     BasicCoinSummary, BasicNoteSummary, CoinSummary, NoteSummaries, NoteSummary,
-    OutgoingCoinSummary, OutgoingNoteSummary, ReceivedTotals, Scope, SelfSendWalletEvent, SendType,
-    SentWalletEvent, TransactionKind, TransactionSummaries, TransactionSummary, WalletEvent,
-    WalletEventKind, WalletEvents, WalletPool,
+    OutgoingCoinSummary, OutgoingNoteSummary, PoolIo, ReceivedTotals, Scope, SelfSendWalletEvent,
+    SendType, SentWalletEvent, TransactionKind, TransactionSummaries, TransactionSummary,
+    WalletEvent, WalletEventKind, WalletEvents, WalletPool,
 };
 
 pub mod data;
@@ -57,6 +57,43 @@ impl ReceivedNote for IronwoodNote {
     }
 }
 
+fn pool_io(transaction: &Transaction) -> Vec<PoolIo> {
+    let (vin, vout) = transaction
+        .transparent_bundle()
+        .map_or((0, 0), |bundle| (bundle.vin.len(), bundle.vout.len()));
+    let (pq_inputs, pq_outputs) = transaction
+        .pq_parts()
+        .map_or((0, 0), |pq| (pq.inputs().len(), pq.outputs().len()));
+    let (spends, outputs) = transaction.sapling_bundle().map_or((0, 0), |bundle| {
+        (
+            bundle.shielded_spends().len(),
+            bundle.shielded_outputs().len(),
+        )
+    });
+    let orchard_actions = transaction
+        .orchard_bundle()
+        .map_or(0, |bundle| bundle.actions().len());
+    let ironwood_actions = transaction
+        .ironwood_bundle()
+        .map_or(0, |bundle| bundle.actions().len());
+
+    [
+        (WalletPool::Transparent, vin, vout),
+        (WalletPool::PqTransparent, pq_inputs, pq_outputs),
+        (WalletPool::Sapling, spends, outputs),
+        (WalletPool::Orchard, orchard_actions, orchard_actions),
+        (WalletPool::Ironwood, ironwood_actions, ironwood_actions),
+    ]
+    .into_iter()
+    .filter(|(_, inputs, outputs)| inputs + outputs > 0)
+    .map(|(pool, inputs, outputs)| PoolIo {
+        pool,
+        inputs,
+        outputs,
+    })
+    .collect()
+}
+
 impl WalletDb {
     /// Returns summaries of all transactions in the wallet, sorted by confirmation status (confirmed first), then
     /// blockheight (lowest first), then sequence in the block.
@@ -86,32 +123,49 @@ impl WalletDb {
         Ok(TransactionSummaries::new(transaction_summaries))
     }
 
-    /// Index in the block if confirmed, else the depth in the chain of unconfirmed transparent spends.
-    fn sequence_in_status(&self, transaction: &WalletTransaction) -> usize {
+    /// The place of a transaction among those of the same status: the index in the block, and the
+    /// number of transparent or post-quantum transparent spends that lead to it from the transaction
+    /// with that index.
+    ///
+    /// The txid list of a wallet block does not have a transaction with only transparent data. Such
+    /// a transaction has the index of the nearest wallet transaction of its block that it spends
+    /// from, so it comes after that one. Without one it has no index and comes first, as does a
+    /// transaction that spends from it. If the wallet does not have the block, or the transaction is
+    /// not confirmed, no transaction of that status has an index and only the spends give the
+    /// sequence.
+    fn sequence_in_status(&self, transaction: &WalletTransaction) -> (Option<usize>, usize) {
         let status = transaction.status();
-        if let Some(height) = status.get_confirmed_height() {
-            self.chain
-                .wallet_blocks
-                .get(&height)
-                .and_then(|block| {
-                    block
-                        .txids()
-                        .iter()
-                        .position(|txid| *txid == transaction.txid())
-                })
-                .unwrap_or_default()
-        } else {
-            transaction
-                .transaction()
-                .transparent_bundle()
-                .into_iter()
-                .flat_map(|bundle| &bundle.vin)
-                .filter_map(|input| self.chain.wallet_transactions.get(input.prevout().txid()))
-                .filter(|funding| funding.status() == status)
-                .map(|funding| self.sequence_in_status(funding) + 1)
-                .max()
-                .unwrap_or_default()
+        let index = status
+            .get_confirmed_height()
+            .and_then(|height| self.chain.wallet_blocks.get(&height))
+            .and_then(|block| {
+                block
+                    .txids()
+                    .iter()
+                    .position(|txid| *txid == transaction.txid())
+            });
+        if index.is_some() {
+            return (index, 0);
         }
+        let raw = transaction.transaction();
+        let transparent_inputs = raw
+            .transparent_bundle()
+            .into_iter()
+            .flat_map(|bundle| bundle.vin.iter().map(|input| input.prevout().txid()));
+        let pq_inputs = raw
+            .pq_parts()
+            .into_iter()
+            .flat_map(|pq| pq.inputs().iter().map(|input| input.prevout().txid()));
+        transparent_inputs
+            .chain(pq_inputs)
+            .filter_map(|txid| self.chain.wallet_transactions.get(txid))
+            .filter(|funding| funding.status() == status)
+            .map(|funding| {
+                let (index, spends) = self.sequence_in_status(funding);
+                (index, spends + 1)
+            })
+            .max()
+            .unwrap_or_default()
     }
 
     /// Returns a summary of the wallet transaction with the given `txid`, or `None` if the
@@ -294,6 +348,7 @@ impl WalletDb {
             fee,
             zip233_amount: transaction.zip233_amount(),
             unrecognized: transaction.unrecognized().cloned(),
+            pool_io: pool_io(transaction.transaction()),
             zec_price: None,
             ironwood_notes,
             orchard_notes,

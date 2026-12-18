@@ -51,8 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `events::SyncEvent::WalletScanned` reports it.
 - BREAKING: `error::SyncError::WalletNeeds` variant and `error::SyncNeed`. A wallet that has no
   viewing key and watches a transparent address needs transparent address discovery and a source
-  that can receive the address. A wallet that has no viewing key and watches post-quantum receivers needs a source with
-  post-quantum block data. A sync fails at its start if a wallet that is not paused has no such
+  that can receive the address. A wallet that has no viewing key and watches post-quantum transparent receivers needs a source with
+  post-quantum transparent block data. A sync fails at its start if a wallet that is not paused has no such
   data. Before, it was complete and found nothing for the wallet. `SyncNeed::unmet` makes the same
   check for an import.
 - Sync reads the known bundles of a v7 transaction with unknown bundles and stores its original
@@ -101,7 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `wallet::traits::SyncWallet`: new methods `get_wallet_scan_states`, `set_next_block`,
   `get_watched_pq_receivers` and `add_transparent_address`, which replaces `get_transparent_addresses_mut`.
   `get_transparent_addresses` returns the map by value. The accounts are a `keys::WalletAccountId`.
-- Post-quantum coins are scanned with separate progress for each wallet.
+- Post-quantum transparent coins are scanned with separate progress for each wallet.
 - A wallet can have transparent addresses and no viewing key. Sync asks a source for their
   transactions and does not scan blocks again for such a wallet.
 - The wallet state types, the key identifiers, the scan scheduler, the scan ranges, the sync

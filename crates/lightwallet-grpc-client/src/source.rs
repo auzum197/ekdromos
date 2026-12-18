@@ -322,7 +322,7 @@ fn outpoint(input: proto::CompactTxIn) -> Result<OutPoint, SourceError> {
     ))
 }
 
-/// A post-quantum output with its outpoint index, or `None` if its format or scheme is unknown.
+/// A post-quantum transparent output with its outpoint index, or `None` if its format or scheme is unknown.
 fn pq_output(output: proto::CompactPqTxOut) -> Result<Option<(u32, PqTxOut)>, SourceError> {
     let parameters = match (output.format.try_into(), output.scheme.try_into()) {
         (Ok(format), Ok(scheme)) => pq_parameters(format, scheme),
@@ -507,7 +507,7 @@ impl ChainSource for GrpcIndexer {
                         .await
                         .map_err(source_error)?
                         .into_inner();
-                    // A server from before the post-quantum fields ignores the pool type and
+                    // A server from before the post-quantum transparent fields ignores the pool type and
                     // returns blocks without them.
                     if !info.pq_compact_support {
                         let unsupported = "post-quantum transparent data";

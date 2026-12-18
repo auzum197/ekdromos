@@ -65,8 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bytes, which the wallet file keeps for a later build.
 - `pq`: post-quantum transparent receivers and coins. `external_receivers` derives the ZIP 333
   receivers from the seed. `EXTERNAL_WINDOW` has the key indices that a wallet watches. `PqLedger` holds the watched receivers, the coins and the last scanned
-  block. `encode_viewing_key` and `decode_viewing_key` convert receivers to and from a Revision 2
-  unified incoming viewing key.
+  block. `encode_receivers` and `decode_receivers` convert receivers to and from a receiver list,
+  which has a Revision 2 unified incoming viewing key as its container.
 - `wallet::WalletTransaction::zip233_amount`: the amount a v7 transaction removes from
   circulation.
 

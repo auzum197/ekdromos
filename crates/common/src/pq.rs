@@ -60,13 +60,13 @@ pub struct WatchedReceivers {
     /// Each receiver with its key.
     pub receivers: Vec<(PqKeyId, PqReceiver)>,
     /// Whether the wallet has no viewing key. The receivers are then all that it watches, so a
-    /// source without post-quantum data is an error for it.
+    /// source without post-quantum transparent data is an error for it.
     pub without_keys: bool,
 }
 
 /// An imported list has a different receiver at a key index that the wallet watches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the viewing key has a different receiver at key index {key_index}")]
+#[error("the receiver list has a different receiver at key index {key_index}")]
 pub struct ChangedReceiver {
     /// The first key index that is different.
     pub key_index: u32,
@@ -101,13 +101,13 @@ pub enum PqReceiverError {
     #[error("NU8 has no activation height on {0}")]
     Nu8NotScheduled(ChainType),
     /// The key index is 2^31 or more.
-    #[error("post-quantum key index {0} is out of range")]
+    #[error("post-quantum transparent key index {0} is out of range")]
     KeyIndex(u32),
     /// The signer returned an error.
-    #[error("post-quantum key derivation failed: {0}")]
+    #[error("post-quantum transparent key derivation failed: {0}")]
     Signer(PqSignerError),
     /// The public key does not agree with the signature scheme.
-    #[error("post-quantum public key: {0}")]
+    #[error("post-quantum transparent public key: {0}")]
     PublicKey(#[from] single_key::Error),
 }
 
@@ -140,29 +140,30 @@ pub fn external_receivers(
         .collect()
 }
 
-/// A post-quantum viewing key has a wrong encoding.
+/// A list of post-quantum transparent receivers has a wrong encoding.
 #[derive(Debug, thiserror::Error)]
-pub enum PqViewingKeyError {
-    /// The string is not a unified incoming viewing key.
-    #[error("not a unified incoming viewing key: {0}")]
+pub enum PqReceiverListError {
+    /// The string is not a unified incoming viewing key, which is the container of the list.
+    #[error("not a receiver list in a unified incoming viewing key: {0}")]
     Encoding(#[from] ParseError),
     /// The key belongs to another network.
-    #[error("the viewing key is not for {0}")]
+    #[error("the receiver list is not for {0}")]
     WrongChain(ChainType),
-    /// The key has no post-quantum receivers.
-    #[error("the viewing key has no post-quantum receivers")]
+    /// The key has no post-quantum transparent receivers.
+    #[error("the list has no post-quantum transparent receivers")]
     NoReceivers,
     /// The scheme of a receiver is unknown.
-    #[error("unknown post-quantum scheme {0}")]
+    #[error("unknown post-quantum transparent scheme {0}")]
     UnknownScheme(u8),
 }
 
-/// Encodes `receivers` as the list in a Revision 2 unified incoming viewing key (ZIP 333, "PQ
+/// Encodes `receivers` as a receiver list. Its container is a Revision 2 unified incoming viewing
+/// key, but the list is no key: it has only the receivers, and no key derives them (ZIP 333, "PQ
 /// list export"). The position of a receiver must be its key index.
-pub fn encode_viewing_key(
+pub fn encode_receivers(
     chain_type: ChainType,
     receivers: &[PqReceiver],
-) -> Result<String, PqViewingKeyError> {
+) -> Result<String, PqReceiverListError> {
     let data = receivers
         .iter()
         .flat_map(|receiver| {
@@ -177,14 +178,14 @@ pub fn encode_viewing_key(
     Ok(viewing_key.encode(&chain_type.network_type()))
 }
 
-/// Decodes the receivers of a unified incoming viewing key, in the sequence of their key indices.
-pub fn decode_viewing_key(
+/// Decodes a receiver list from [`encode_receivers`], in the sequence of the key indices.
+pub fn decode_receivers(
     chain_type: ChainType,
-    viewing_key: &str,
-) -> Result<Vec<PqReceiver>, PqViewingKeyError> {
-    let (network_type, _, viewing_key) = Uivk::decode(viewing_key)?;
+    receiver_list: &str,
+) -> Result<Vec<PqReceiver>, PqReceiverListError> {
+    let (network_type, _, viewing_key) = Uivk::decode(receiver_list)?;
     if network_type != chain_type.network_type() {
-        return Err(PqViewingKeyError::WrongChain(chain_type));
+        return Err(PqReceiverListError::WrongChain(chain_type));
     }
     viewing_key
         .items_as_parsed()
@@ -196,14 +197,14 @@ pub fn decode_viewing_key(
             }) => Some(data),
             _ => None,
         })
-        .ok_or(PqViewingKeyError::NoReceivers)?
+        .ok_or(PqReceiverListError::NoReceivers)?
         .as_chunks::<PQ_RECEIVER_BYTES>()
         .0
         .iter()
         .map(|[scheme, commitment @ ..]| {
             Ok(PqReceiver {
                 parameters: ParameterSet::from_scheme(*scheme)
-                    .ok_or(PqViewingKeyError::UnknownScheme(*scheme))?,
+                    .ok_or(PqReceiverListError::UnknownScheme(*scheme))?,
                 commitment: *commitment,
             })
         })
@@ -312,21 +313,21 @@ mod tests {
     }
 
     #[test]
-    fn exported_viewing_key_is_imported_on_its_own_chain_only() {
+    fn exported_receiver_list_is_imported_on_its_own_chain_only() {
         let receivers: Vec<_> = [1, 2]
             .map(|tag| PqReceiver {
                 parameters: ParameterSet::Bonsai,
                 commitment: [tag; 32],
             })
             .into();
-        let viewing_key = encode_viewing_key(ChainType::Mainnet, &receivers).unwrap();
+        let viewing_key = encode_receivers(ChainType::Mainnet, &receivers).unwrap();
         assert_eq!(
-            decode_viewing_key(ChainType::Mainnet, &viewing_key).unwrap(),
+            decode_receivers(ChainType::Mainnet, &viewing_key).unwrap(),
             receivers
         );
         assert!(matches!(
-            decode_viewing_key(ChainType::Testnet, &viewing_key),
-            Err(PqViewingKeyError::WrongChain(ChainType::Testnet))
+            decode_receivers(ChainType::Testnet, &viewing_key),
+            Err(PqReceiverListError::WrongChain(ChainType::Testnet))
         ));
     }
 

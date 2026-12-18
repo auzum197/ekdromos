@@ -91,11 +91,11 @@ pub enum WalletImportError {
     /// The list of wallets is empty.
     #[error("there is no wallet")]
     NoWallets,
-    /// The address has no post-quantum receiver.
-    #[error("the address has no post-quantum receiver")]
+    /// The address has no post-quantum transparent receiver.
+    #[error("the address has no post-quantum transparent receiver")]
     NoPqReceiver,
-    /// The scheme of the post-quantum receiver is unknown.
-    #[error("the post-quantum receiver has an unknown scheme")]
+    /// The scheme of the post-quantum transparent receiver is unknown.
+    #[error("the post-quantum transparent receiver has an unknown scheme")]
     UnknownPqScheme,
     /// An account of the wallet already has the keys.
     #[error("account {0} of the wallet already has the keys")]
@@ -130,7 +130,7 @@ pub enum ViewOnlyExportError {
     /// A viewing key was not derived.
     #[error(transparent)]
     Key(#[from] KeyError),
-    /// The post-quantum receivers of the seed were not derived.
+    /// The post-quantum transparent receivers of the seed were not derived.
     #[error(transparent)]
     PqReceiver(#[from] ekdromos_common::pq::PqReceiverError),
     /// The key of the passphrase was not derived, or the encryption failed.

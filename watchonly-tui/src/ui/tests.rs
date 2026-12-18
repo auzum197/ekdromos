@@ -893,7 +893,7 @@ fn post_quantum_address_shows_its_warnings() {
     let mut s = populated();
     s.screen = Screen::Receive;
     s.receive_kind = ReceiveKind::PqTransparent;
-    assert!(render(&s, 100, 40).contains("No post-quantum address."));
+    assert!(render(&s, 100, 40).contains("No post-quantum transparent address."));
 
     let row = |used, scanned| AddressRow {
         kind: AddressKind::PqTransparent { used, scanned },
@@ -904,7 +904,7 @@ fn post_quantum_address_shows_its_warnings() {
     };
     s.addresses.push(row(false, true));
     let out = render(&s, 100, 40);
-    assert!(out.contains("Show the post-quantum address?"));
+    assert!(out.contains("Show the post-quantum transparent address?"));
     assert!(!out.contains("tu1q"));
     s.screen = Screen::Addresses;
     assert!(!render(&s, 100, 40).contains("tu1q"));
@@ -923,7 +923,7 @@ fn post_quantum_address_shows_its_warnings() {
     assert!(out.contains("Not scanned yet"));
 
     s.screen = Screen::Addresses;
-    assert!(render(&s, 100, 40).contains("post-quantum"));
+    assert!(render(&s, 100, 40).contains("post-quantum transparent"));
 }
 
 #[test]

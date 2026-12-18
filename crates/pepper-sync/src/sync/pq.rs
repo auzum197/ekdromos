@@ -34,7 +34,7 @@ const BATCH_SIZE: u32 = 1_000;
 
 /// Brings the ledger of the wallet to `chain_tip`. The wallet is not locked during a request.
 ///
-/// A source without post-quantum data leaves the ledger at its height. It stops the sync only if a
+/// A source without post-quantum transparent data leaves the ledger at its height. It stops the sync only if a
 /// wallet has no viewing key, see [`SyncNeed::PqBlocks`].
 pub(super) async fn update_ledger<P, W>(
     consensus_parameters: &P,
@@ -208,7 +208,9 @@ fn check_links(
     if has_heights && is_linked {
         Ok(())
     } else {
-        Err(invalid("the post-quantum block range is not continuous"))
+        Err(invalid(
+            "the post-quantum transparent block range is not continuous",
+        ))
     }
 }
 

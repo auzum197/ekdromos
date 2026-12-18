@@ -74,11 +74,11 @@ pub trait SyncWallet {
     /// Returns a mutable reference to the post-quantum transparent coins of the wallet.
     fn get_pq_ledger_mut(&mut self) -> Result<&mut PqLedger, Self::Error>;
 
-    /// Watches each post-quantum receiver below the window end of its account, for the accounts
+    /// Watches each post-quantum transparent receiver below the window end of its account, for the accounts
     /// whose seed the wallet holds.
     fn add_pq_receivers(&mut self) -> Result<(), Self::Error>;
 
-    /// Returns the post-quantum receivers of each wallet that has any and is not paused.
+    /// Returns the post-quantum transparent receivers of each wallet that has any and is not paused.
     fn get_watched_pq_receivers(&self) -> Result<Vec<WatchedReceivers>, Self::Error>;
 
     /// Returns all unified full viewing keys known to this wallet.

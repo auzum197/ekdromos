@@ -254,7 +254,7 @@ impl WalletHandleMut<'_> {
             .await
     }
 
-    /// Watches the post-quantum receiver of one more unified address in a wallet without keys. A
+    /// Watches the post-quantum transparent receiver of one more unified address in a wallet without keys. A
     /// running sync is stopped and started again, and it scans for all receivers of the wallet.
     pub async fn watch_pq_address(
         self,
@@ -666,7 +666,7 @@ impl LightClient {
     /// The unified addresses of the wallet, each with the revision that it was generated at. Those
     /// with shielded receivers are first.
     ///
-    /// From NU8, each watched post-quantum receiver has its own address. To select one for a new
+    /// From NU8, each watched post-quantum transparent receiver has its own address. To select one for a new
     /// payment, use [`Self::pq_receive_address`]. Only Revision 2 of ZIP 316 can encode it, see
     /// [`crate::wallet::keys::unified::DEFAULT_ADDRESS_REVISION`].
     pub async fn unified_addresses(
@@ -691,7 +691,7 @@ impl LightClient {
 
     /// The balance of `account_id`, or `None` if the wallet watches no receivers of the account.
     ///
-    /// A wallet without a seed watches receivers only after [`Self::import_pq_viewing_key`].
+    /// A wallet without a seed watches receivers only after [`Self::import_pq_receivers`].
     pub async fn pq_balance(
         &self,
         account_id: impl Into<WalletAccountId>,
@@ -699,7 +699,7 @@ impl LightClient {
         self.db().read().await.pq_balance(account_id)
     }
 
-    /// The address for post-quantum payments to `account_id`. It is always the one at key index 0,
+    /// The address for post-quantum transparent payments to `account_id`. It is always the one at key index 0,
     /// because the initial restrictions of ZIP 333 permit no other.
     ///
     /// Payments to it are publicly linked. ZIP 333 permits an app to show it again only after the
@@ -707,8 +707,8 @@ impl LightClient {
     /// must do this. A payment to the address also counts as shown, see
     /// [`PqReceiveAddress::is_used`].
     ///
-    /// Fails before NU8, and in a wallet without a seed before [`Self::import_pq_viewing_key`].
-    /// A payment is found only if the server has post-quantum data. [`PqBalance::scanned_height`]
+    /// Fails before NU8, and in a wallet without a seed before [`Self::import_pq_receivers`].
+    /// A payment is found only if the server has post-quantum transparent data. [`PqBalance::scanned_height`]
     /// stays below the chain tip if it has none.
     pub async fn pq_receive_address(
         &self,
@@ -717,34 +717,37 @@ impl LightClient {
         self.db().write().await.pq_receive_address(account_id)
     }
 
-    /// Encodes the watched receivers of `account_id` as a unified incoming viewing key, for
-    /// [`Self::import_pq_viewing_key`] in a wallet without the seed.
-    pub async fn export_pq_viewing_key(
+    /// Encodes the watched receivers of `account_id` as a receiver list, for
+    /// [`Self::import_pq_receivers`] in a wallet without the seed.
+    pub async fn export_pq_receivers(
         &self,
         account_id: impl Into<WalletAccountId>,
     ) -> Result<String, PqKeyError> {
-        self.db().read().await.export_pq_viewing_key(account_id)
+        self.db().read().await.export_pq_receivers(account_id)
     }
 
-    /// Watches the post-quantum receivers in `viewing_key`, a Revision 2 unified incoming viewing
-    /// key, for `account_id`. A unified full viewing key cannot derive them. Other items of the
-    /// key are not used.
+    /// Watches the post-quantum transparent receivers in `receiver_list` for `account_id`.
     ///
-    /// A later key can only add receivers. It fails with [`PqKeyError::ChangedReceiver`] if it
+    /// The list is not a key. Only the seed derives these receivers, and a unified full viewing key
+    /// cannot. The list has the receivers themselves, in a Revision 2 unified incoming viewing key
+    /// as its container. Other items of the container are not used. So the wallet cannot check
+    /// that the receivers belong to the account, and it watches any valid list.
+    ///
+    /// A later list can only add receivers. It fails with [`PqKeyError::ChangedReceiver`] if it
     /// changes one that the wallet watches. The next sync scans for new receivers from the NU8
     /// activation or the birthday.
     ///
-    /// The key must belong to the same owner as the account. To watch an unrelated address, use
+    /// Give only a list from the wallet that has the seed of the account. To watch an unrelated address, use
     /// [`Self::import_pq_address`].
-    pub async fn import_pq_viewing_key(
+    pub async fn import_pq_receivers(
         &mut self,
         account_id: impl Into<WalletAccountId>,
-        viewing_key: &str,
+        receiver_list: &str,
     ) -> Result<(), PqKeyError> {
         self.db()
             .write()
             .await
-            .import_pq_viewing_key(account_id, viewing_key)
+            .import_pq_receivers(account_id, receiver_list)
     }
 
     /// Adds the keys of `ufvk` in a new wallet, which shares the blocks, transactions and note
@@ -853,7 +856,7 @@ impl LightClient {
     ) -> Result<(), SyncNeed> {
         let db = self.db().read().await;
         let config = &db.wallet_settings.sync_config;
-        // before NU8, no block has post-quantum data and the sync asks for none
+        // before NU8, no block has post-quantum transparent data and the sync asks for none
         let watches_pq = watches_pq && db.is_nu8_active();
         match SyncNeed::unmet(&self.sources, config, watches_transparent, watches_pq) {
             Some(SyncNeed::AddressDiscovery) => Err(SyncNeed::AddressDiscovery),
@@ -903,7 +906,7 @@ impl LightClient {
         serializer.serialize_view_only(&mut *self.db().write().await)
     }
 
-    /// Watches the post-quantum receiver of `address` in a new wallet, which shares the blocks and
+    /// Watches the post-quantum transparent receiver of `address` in a new wallet, which shares the blocks and
     /// transactions of the wallet. The address can be unrelated to the other keys. Its other
     /// receivers are not watched.
     ///

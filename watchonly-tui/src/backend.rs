@@ -246,10 +246,10 @@ impl Backend {
                     }
                 }
             }
-            Command::ImportPqViewingKey(viewing_key) => {
+            Command::ImportPqReceivers(receiver_list) => {
                 if let Some(lc) = self.lc.as_mut() {
                     match lc
-                        .import_pq_viewing_key(zip32::AccountId::ZERO, &viewing_key)
+                        .import_pq_receivers(zip32::AccountId::ZERO, &receiver_list)
                         .await
                     {
                         Ok(()) => {
@@ -813,7 +813,7 @@ async fn output_index(lc: &LightClient) -> OutputIndex {
     }
     for coin in lc.pq_coin_summaries(true).await {
         let source_txid = coin.txid.to_string();
-        // The wallet watches external post-quantum keys only.
+        // The wallet watches external post-quantum transparent keys only.
         index.scopes.insert(
             (source_txid.clone(), Pool::PqTransparent, coin.output_index),
             TransparentScope::External.to_string(),

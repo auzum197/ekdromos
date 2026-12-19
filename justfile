@@ -17,3 +17,15 @@ compare before after:
 ab before after runs="3" blocks="3000":
     python3 "{{ justfile_directory() }}/docs/benchmarks/ab_bench.py" {{ before }} {{ after }} \
         --runs {{ runs }} --blocks {{ blocks }}
+
+# Mutation tests need `cargo install cargo-mutants cargo-nextest`. The result is in
+# `mutants.out/`, and `missed.txt` there has the changes that no test found.
+
+# The lines that this branch changed. Run it before a pull request.
+mutants-diff base="origin/stable-auz":
+    git diff {{ base }}...HEAD > "{{ justfile_directory() }}/mutants.diff"
+    cargo mutants --in-diff "{{ justfile_directory() }}/mutants.diff"
+
+# One package. A run after the first does only the mutants that were missed before.
+mutants pkg:
+    cargo mutants -p {{ pkg }} --iterate

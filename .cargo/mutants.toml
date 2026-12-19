@@ -1,0 +1,19 @@
+# cargo-mutants makes one small change to the code at a time and runs the tests. A change that
+# no test finds is behavior without a test. The `mutants` recipes of the justfile run it.
+
+# The `mutants` profile stops a run at the first failed test, which is enough to find a mutant.
+test_tool = "nextest"
+additional_cargo_test_args = ["--profile", "mutants", "-E", "not test(slow)"]
+
+# A mutant can leave a variable or an import without use. With `-D warnings` it would not compile.
+cap_lints = true
+
+# Code that only tests and benchmarks use, and the TUI.
+exclude_globs = [
+    "watchonly-tui/**",
+    "**/testutils.rs",
+    "**/testutils/**",
+    "**/mocks.rs",
+    "**/bench_support.rs",
+    "**/benches/**",
+]

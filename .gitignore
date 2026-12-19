@@ -4,3 +4,6 @@ target
 wallets/*
 crates/ekdromos/proptest-regressions
 .DS_Store
+mutants.out
+mutants.out.old
+mutants.diff

@@ -1,11 +1,4 @@
-//! Ports of chain-bound libtonode tests onto the stateful mock indexer
-//! ([`crate::testutils::mock_indexer`]): the real wallet pipeline
-//! (`GrpcIndexer`, pepper-sync scanning, record building, spend
-//! bookkeeping) driven against a fabricated in-process chain, with no
-//! zebrad or zainod.
-//!
-//! Every port here is an OFFLINE TWIN: the live original stays in
-//! `ekdromos/tests/concrete.rs` as the control group.
+//! Integration tests exercising the LightClient pipeline against the in-process mock indexer (`crate::testutils::mock_indexer`).
 
 use ekdromos_common::status::ConfirmationStatus;
 use nonempty::NonEmpty;
@@ -101,13 +94,9 @@ async fn funded_send_confirms_on_the_mock_chain() {
     net.chain.write().await.mine_mempool();
     recipient.sync_and_await().await.unwrap();
 
-    // 100_000 funding minus the 20_000 payment and its 10_000 one-orchard-
-    // spend, two-logical-action ZIP-317 fee.
     check_client_balances!(recipient, i: 70_000 o: 0 s: 0 t: 0);
 }
 
-/// Tests that max_send_value() returns a non-zero value for a wallet
-/// with funds.
 #[tokio::test]
 async fn max_send_value_to_tex_empties_the_wallet() {
     let funding = 100_000;
@@ -316,8 +305,6 @@ async fn transaction_summaries_have_the_inputs_and_outputs_of_each_pool() {
     assert!(summary.to_string().contains("pool: Sapling"));
 }
 
-/// Tests that max_send_value() to a shielded address
-/// spends the whole balance across the ironwood and sapling pools.
 #[tokio::test]
 async fn max_send_value_to_shielded_empties_the_wallet() {
     let ironwood_funding = 100_000;
@@ -376,10 +363,7 @@ async fn max_send_value_to_shielded_empties_the_wallet() {
     check_client_balances!(sender, i: 0 o: 0 s: 0 t: 0);
 }
 
-/// Mock-chain twin of libtonode `slow::zero_value_receipts` (live
-/// original kept as the control): a zero-value receipt must surface as
-/// exactly one Received{0, Ironwood} value transfer and must not perturb
-/// spendable arithmetic across a subsequent send.
+/// A zero-value receipt surfaces as one Received Ironwood event and leaves spendable arithmetic intact across a subsequent send.
 #[tokio::test]
 async fn zero_value_receipts() {
     use crate::wallet::summary::data::{SentWalletEvent, WalletEventKind};
@@ -393,7 +377,6 @@ async fn zero_value_receipts() {
 
     net.chain.write().await.mine_empty_blocks(1);
     fund(&net, vec![(&recipient_ua, 100_000, None)], 1).await;
-    // The zero-value receipt, in its own block as on the live chain.
     fund(&net, vec![(&recipient_ua, 0, None)], 1).await;
 
     recipient.sync_and_await().await.unwrap();
@@ -407,8 +390,6 @@ async fn zero_value_receipts() {
     net.chain.write().await.mine_empty_blocks(1);
     recipient.sync_and_await().await.unwrap();
 
-    // The recipient holds the 100_000 funding
-    // note less the 1_000 payment and its 10_000 ZIP-317 fee.
     check_client_balances!(recipient, i: 89_000 o: 0 s: 0 t: 0);
 
     let wallet_events = recipient.wallet_events(true).await.unwrap();
@@ -433,12 +414,7 @@ async fn zero_value_receipts() {
     }));
 }
 
-/// Mock-chain twin of libtonode `slow::wallet_events_check_fees`
-/// (live original kept as the control): a two-output cross-pool send to
-/// the wallet's own transparent and sapling addresses costs the exact
-/// composite ZIP-317 fee of 25_000. Every pool
-/// balance lands where the arithmetic says. The
-/// self-receipts arrive through real scanning of the mock blocks.
+/// A two-output cross-pool self-send to the wallet's own transparent and sapling addresses deducts the composite ZIP-317 fee and scans back into each pool.
 #[tokio::test]
 async fn wallet_events_check_fees() {
     let mut net = MockNet::launch().await;
@@ -468,15 +444,10 @@ async fn wallet_events_check_fees() {
     net.chain.write().await.mine_mempool();
     recipient.sync_and_await().await.unwrap();
 
-    // 100_000 − 30_000 − 30_000 − 25_000 fee = 15_000 ironwood change.
     check_client_balances!(recipient, i: 15_000 o: 0 s: 30_000 t: 30_000);
 }
 
-/// Mock-chain twin of libtonode
-/// `slow::send_to_transparent_and_sapling_maintain_balance` (live
-/// original kept as the control): full transaction-summary pinning
-/// across funding waves, cross-pool sends, and the
-/// Transmitted-to-Confirmed transition of an unmined send.
+/// Pins transaction summaries across funding waves, cross-pool sends, and the Transmitted-to-Confirmed transition of an unmined send.
 #[tokio::test]
 async fn send_to_transparent_and_sapling_maintain_balance() {
     use crate::testutils::vectors::TEST_TXID;
@@ -499,8 +470,6 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         .client(crate::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
         .await;
     let recipient_ua = get_base_address(&recipient, PoolType::IRONWOOD).await;
-    // The external destinations: the abandon-art wallet's sapling UA and
-    // first taddr, the same derivations the live faucet answers with.
     let external_sapling = external_address(PoolType::SAPLING);
     let external_taddr = {
         let external_wallet =
@@ -513,7 +482,6 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             .clone()
     };
 
-    // Funding at height 2, as in the live layout (one empty launch block).
     net.chain.write().await.mine_empty_blocks(1);
     fund(
         &net,
@@ -553,7 +521,6 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         outgoing_pq_coins: vec![],
     };
 
-    // Send to external sapling, mined at height 3.
     let first_send_to_sapling = 20_000;
     from_inputs::quick_send(
         &mut recipient,
@@ -600,8 +567,6 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         outgoing_pq_coins: vec![],
     };
 
-    // Send to external transparent, left in the mempool: Transmitted,
-    // targeting height 4.
     let first_send_to_transparent = 20_000;
     let summary_external_transparent = TransactionSummary {
         txid: placeholder_txid,
@@ -651,7 +616,6 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         &summary_external_transparent,
     );
 
-    // Mid-flight balances: everything sits in the unmined send's change.
     let expected_funds = recipient_initial_funds
         - first_send_to_sapling
         - 20_000
@@ -674,11 +638,9 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         );
     }
 
-    // The pending transparent send confirms at height 4.
     net.chain.write().await.mine_mempool();
     recipient.sync_and_await().await.unwrap();
 
-    // Second funding wave, with a memo, at height 5.
     let recipient_second_funding = 1_000_000;
     fund(
         &net,
@@ -720,8 +682,6 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         outgoing_pq_coins: vec![],
     };
 
-    // Second wave of external sends: transparent and sapling mined into
-    // the same block, height 6.
     let second_send_to_transparent = 20_000;
     let second_send_to_sapling = 20_000;
     from_inputs::quick_send(
@@ -803,7 +763,6 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         outgoing_pq_coins: vec![],
     };
 
-    // Third external transparent, mined at height 7.
     let external_transparent_3 = 20_000;
     from_inputs::quick_send(
         &mut recipient,
@@ -846,8 +805,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         &recipient.transaction_summaries(false).await.unwrap().0[3],
         &summary_orchard_receipt_2,
     );
-    // Two sends share height 6, so summary order within the block is
-    // not pinned. Assert existence as the live test does.
+    // Same-block transaction summary order is unspecified, so assert existence.
     assert_transaction_summary_exists(&recipient, &summary_external_transparent_2).await;
     assert_transaction_summary_exists(&recipient, &summary_external_sapling_2).await;
     assert_transaction_summary_equality(
@@ -871,18 +829,13 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
     );
 }
 
-/// Mock-chain twin of libtonode `slow::from_t_z_o_tz_to_zo_tzo_to_orchard`
-/// (live original kept as the control): the full pool-promotion ledger,
-/// every funding source and self-send combination, two shields, exact
-/// per-step balances, and the cumulative confirmed-fee total, driven
-/// through real scanning of the mock chain.
+/// Full pool-promotion ledger covering funding sources, self-send combinations, shields,
+/// per-step balances, and cumulative confirmed fees.
 ///
-/// Ignored because its ledger predates V6 and every step needs
-/// re-deriving. Once re-derived it still meets the `darkside_test` hazard
-/// of zingolabs/zingolib#2447: that subtractive pepper-sync feature
-/// compiles out the transparent-address discovery this test's funding
-/// depends on whenever feature unification enables it in multi-package
-/// builds.
+/// Ignored because its ledger predates V6 and every step needs re-deriving. Once re-derived
+/// it still meets the `darkside_test` hazard of zingolabs/zingolib#2447: that subtractive
+/// pepper-sync feature compiles out the transparent-address discovery this test's funding
+/// depends on whenever feature unification enables it in multi-package builds.
 #[ignore = "The ledger's fees and amounts predate V6. Re-derive every step \
             before un-ignoring (step 10 under-drains, stranding 10_000 in sapling, because \
             V6's two-bundle fees lead the planner to leave the sapling note unspent)"]
@@ -933,18 +886,15 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     check_client_balances!(client, i: 0 o: 0 s: 0 t: 50_000);
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 2 shield 50_000 transparent to orchard: 15_000 (1 t-in, 2 orchard)
     client.quick_shield(zip32::AccountId::ZERO).await.unwrap();
     bump_and_check!(o: 0 i: 35_000 s: 0 t: 0);
     total_expected_fee += 15_000;
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 3 receive 50_000 sapling
     fund(&net, vec![(&pmc_sapling, 50_000, None)], 0).await;
     bump_and_check!(o: 0 i: 35_000 s: 50_000 t: 0);
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 4 migrate sapling to orchard: 20_000 (2 sapling, 2 orchard)
     from_inputs::quick_send(&mut client, vec![(&pmc_unified, 30_000, None)])
         .await
         .unwrap();
@@ -952,7 +902,6 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     total_expected_fee += 20_000;
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 5 orchard self-send: 10_000
     from_inputs::quick_send(&mut client, vec![(&pmc_unified, 55_000, None)])
         .await
         .unwrap();
@@ -960,7 +909,6 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     total_expected_fee += 10_000;
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 6 orchard to own transparent and sapling: 25_000
     from_inputs::quick_send(
         &mut client,
         vec![(&pmc_taddr, 10_000, None), (&pmc_sapling, 10_000, None)],
@@ -971,18 +919,15 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     total_expected_fee += 25_000;
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 7 receive 500_000 transparent
     fund(&net, vec![(&pmc_taddr, 500_000, None)], 0).await;
     bump_and_check!(o: 0 i: 10_000 s: 10_000 t: 510_000);
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 8 shield both coins: 20_000 (2 t-in, 2 orchard)
     client.quick_shield(zip32::AccountId::ZERO).await.unwrap();
     bump_and_check!(o: 0 i: 500_000 s: 10_000 t: 0);
     total_expected_fee += 20_000;
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 9 orchard self-send: 10_000
     from_inputs::quick_send(&mut client, vec![(&pmc_unified, 30_000, None)])
         .await
         .unwrap();
@@ -990,7 +935,6 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     total_expected_fee += 10_000;
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 10 orchard + sapling demoted to own transparent: 30_000
     from_inputs::quick_send(&mut client, vec![(&pmc_taddr, 470_000, None)])
         .await
         .unwrap();
@@ -998,8 +942,6 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     total_expected_fee += 30_000;
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 10b transparent-to-transparent is refused: transparent funds are
-    // not send-spendable.
     match from_inputs::quick_send(&mut client, vec![(&pmc_taddr, 10_000, None)]).await {
         Err(SendError::ProposeSendError(ProposeSendError::Proposal(
             zcash_client_backend::data_api::error::Error::InsufficientFunds {
@@ -1015,7 +957,6 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     bump_and_check!(o: 0 i: 0 s: 0 t: 470_000);
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 11 transparent-to-sapling likewise refused.
     match from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 50_000, None)]).await {
         Err(SendError::ProposeSendError(ProposeSendError::Proposal(
             zcash_client_backend::data_api::error::Error::InsufficientFunds {
@@ -1031,13 +972,11 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     bump_and_check!(o: 0 i: 0 s: 0 t: 470_000);
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 12 shield: 15_000 (1 t-in, 2 orchard)
     client.quick_shield(zip32::AccountId::ZERO).await.unwrap();
     bump_and_check!(o: 0 i: 455_000 s: 0 t: 0);
     total_expected_fee += 15_000;
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 13 orchard to own sapling: 20_000
     from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 10_000, None)])
         .await
         .unwrap();
@@ -1045,7 +984,6 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     total_expected_fee += 20_000;
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 14 orchard self-send: 10_000
     from_inputs::quick_send(&mut client, vec![(&pmc_unified, 20_000, None)])
         .await
         .unwrap();
@@ -1053,7 +991,6 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     total_expected_fee += 10_000;
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 15 orchard + sapling to own sapling: 20_000
     from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 405_000, None)])
         .await
         .unwrap();
@@ -1061,7 +998,6 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     total_expected_fee += 20_000;
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 16 sapling self-send: 10_000
     from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 380_000, None)])
         .await
         .unwrap();
@@ -1120,7 +1056,6 @@ async fn lost_reply_leaves_the_transaction_transmitted_until_sync_confirms_it() 
             .status()
             .is_confirmed()
     );
-    // Identical arithmetic to `funded_send_confirms_on_the_mock_chain`.
     check_client_balances!(recipient, i: 70_000 o: 0 s: 0 t: 0);
 }
 
@@ -2110,7 +2045,6 @@ async fn received_totals_are_kept_for_each_address() {
     );
     assert_eq!(totals.transparent, [(transparent_id, 30_000)].into());
 
-    // a payment to others spends notes and makes change, and changes no total
     let external = external_address(PoolType::ORCHARD);
     from_inputs::quick_send(&mut client, vec![(&external, 1_000, None)])
         .await
@@ -2119,7 +2053,6 @@ async fn received_totals_are_kept_for_each_address() {
     client.sync_and_await().await.unwrap();
     assert_eq!(client.received_totals().await, totals);
 
-    // a payment to the wallet itself counts
     from_inputs::quick_send(&mut client, vec![(&orchard, 2_000, None)])
         .await
         .unwrap();
@@ -2219,7 +2152,6 @@ mod nu8 {
         (net, client, address)
     }
 
-    /// Mines empty blocks until `height` is the next block.
     async fn mine_until_next_is(net: &MockNet, height: u32) {
         let mut chain = net.chain.write().await;
         let count = height - 1 - chain.tip();
@@ -2684,7 +2616,6 @@ mod nu8 {
             );
 
             let wallet = client.db().read().await;
-            // the spent coin stays in the total
             let totals = wallet.received_totals();
             let id = WalletUnifiedAddressId::PqTransparent(key_id);
             assert_eq!(totals.unified, [(id, VALUE + change)].into());
@@ -2936,7 +2867,6 @@ mod nu8 {
                 assert!(wallet.unified_addresses().contains_key(&address_id));
             }
 
-            // the spend of a coin of each wallet in one transaction
             let (_, spend) = pq_transaction(&[(paid, 0), (paid, 1)], &[(derived(1), 9)]);
             mine(&net, vec![spend]).await;
             seed.sync_and_await().await.unwrap();
@@ -3735,7 +3665,6 @@ mod nu8 {
                 assert_eq!(original, payment);
                 assert_eq!(bundles, [bundle]);
                 let summary = client.transaction_summary(txid).await.unwrap().unwrap();
-                // The payment has an Ironwood bundle and one post-quantum transparent output.
                 let pools = summary.pool_io.iter().map(|io| io.pool);
                 assert_eq!(
                     pools.collect::<Vec<_>>(),

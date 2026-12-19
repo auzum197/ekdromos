@@ -10,7 +10,6 @@ pub const EVENT_LOG_CAP: usize = 100;
 /// Progress samples kept for the ETA rate window.
 const PROGRESS_WINDOW: usize = 12;
 
-/// Zcash network the wallet watches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
     Mainnet,
@@ -38,7 +37,6 @@ impl Network {
         }
     }
 
-    /// Default indexer for the network.
     pub fn default_server(self) -> &'static str {
         match self {
             Network::Mainnet => ekdromos::config::DEFAULT_INDEXER_URI,
@@ -56,7 +54,6 @@ impl Network {
         }
     }
 
-    /// The network a unified full viewing key is encoded for, read from its prefix.
     pub fn from_ufvk(ufvk: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -64,7 +61,7 @@ impl Network {
     }
 }
 
-/// Top-level screens, each reachable by a single key from anywhere.
+/// Top-level screens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Home,
@@ -75,7 +72,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    /// Tab order. Each screen's key is the first letter of its title.
+    /// Screens in tab bar display order.
     pub const ALL: [Screen; 5] = [
         Screen::Home,
         Screen::Transactions,
@@ -95,14 +92,13 @@ impl Screen {
     }
 }
 
-/// What the transaction detail view shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DetailMode {
     InputsOutputs,
     WalletEvents,
 }
 
-/// A view layered over the current screen. Esc removes it.
+/// A modal view layered over the active screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Overlay {
     None,
@@ -124,7 +120,6 @@ pub enum Overlay {
     },
 }
 
-/// Which address the Receive screen shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiveKind {
     Unified,
@@ -152,7 +147,6 @@ pub enum WizardStep {
     Confirm,
 }
 
-/// First-run wizard fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wizard {
     pub step: WizardStep,
@@ -184,7 +178,6 @@ impl Wizard {
     }
 }
 
-/// Masked passphrase prompt shown when the wallet file is encrypted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PassphrasePrompt {
     pub input: String,
@@ -201,7 +194,6 @@ pub enum Phase {
     ShuttingDown,
 }
 
-/// Facts about the opened wallet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalletInfo {
     pub network: Network,
@@ -209,7 +201,6 @@ pub struct WalletInfo {
     pub wallet_path: String,
     pub birthday: u32,
     pub server: String,
-    /// Whether the viewing key has an orchard component.
     pub has_orchard: bool,
 }
 
@@ -325,13 +316,10 @@ pub enum OutputRole {
     Change,
 }
 
-/// Whether a wallet output has been spent, and by which transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpendState {
     Unspent,
-    /// Consumed by a confirmed transaction.
     Spent(String),
-    /// A spend exists but is not yet confirmed.
     PendingSpent(String),
 }
 
@@ -352,7 +340,6 @@ impl SpendState {
     }
 }
 
-/// One output of a transaction as the wallet sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputRow {
     pub pool: Pool,
@@ -368,21 +355,16 @@ pub struct OutputRow {
     pub scope: Option<String>,
 }
 
-/// One wallet output consumed by a transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputRow {
     pub pool: Pool,
     pub value: u64,
-    /// The transaction that created the output being spent.
     pub source_txid: String,
-    /// Position of the output within its own transaction.
     pub output_index: u32,
     pub memo: Option<String>,
-    /// The spend has not been confirmed yet.
     pub pending: bool,
 }
 
-/// One wallet event associated with a transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalletEventRow {
     pub kind: String,
@@ -392,7 +374,6 @@ pub struct WalletEventRow {
     pub memos: Vec<String>,
 }
 
-/// One row of the transaction list, with its detail data attached.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxRow {
     pub txid: String,
@@ -402,7 +383,6 @@ pub struct TxRow {
     pub kind: TxKind,
     pub value: u64,
     pub fee: Option<u64>,
-    /// Wallet outputs this transaction consumed.
     pub inputs: Vec<InputRow>,
     pub outputs: Vec<OutputRow>,
     pub wallet_events: Vec<WalletEventRow>,
@@ -480,7 +460,6 @@ pub struct AddressRow {
     pub received: u64,
 }
 
-/// Everything the backend loads from the wallet on a refresh.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WalletData {
     pub balance: Balance,
@@ -532,7 +511,7 @@ struct InFlightBatch {
     stage: BatchStage,
 }
 
-/// How far one stretch of the chain has got. The Sync screen draws only these three.
+/// Coarse sync stage of a block range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Scanned,
@@ -541,7 +520,6 @@ pub enum Stage {
     NotYet,
 }
 
-/// The newest transaction the sync found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundTx {
     pub txid: String,
@@ -549,7 +527,6 @@ pub struct FoundTx {
     pub at: Instant,
 }
 
-/// Sync progress as the Sync screen shows it.
 #[derive(Clone, Debug)]
 pub struct SyncView {
     pub mode: SyncMode,
@@ -679,7 +656,7 @@ impl SyncView {
         })
     }
 
-    /// Whether `p` pauses rather than resumes, or `None` while the sync is stopping.
+    /// Whether toggling sync pauses (`Some(true)`), resumes (`Some(false)`), or is unavailable (`None`).
     pub fn p_pauses(&self) -> Option<bool> {
         match self.mode {
             SyncMode::Running => Some(true),
@@ -821,7 +798,7 @@ pub struct State {
     pub show_other_form: bool,
     pub detail_scroll: u16,
     pub sync: SyncView,
-    /// The Sync screen shows the chain as a map instead of a single strip.
+    /// Whether the Sync screen shows the expanded chain map.
     pub sync_map: bool,
     pub notice: Option<(String, Instant)>,
     pub now: Instant,
@@ -899,7 +876,6 @@ impl State {
         }
     }
 
-    /// The form of `address` to show and copy.
     pub fn address_form<'a>(&self, address: &'a AddressRow) -> &'a str {
         address
             .other_form

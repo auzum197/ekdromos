@@ -18,8 +18,7 @@ use crate::wallet::{
 /// The wallet change count that the last save covered, or why the last save failed.
 pub type SaveState = Result<u64, SaveError>;
 
-/// Starts the task that saves `wallet` to `store`, at most once a second. A failed save is retried.
-/// The task ends when the wallet is dropped. `serializer` must already have serialized `wallet`.
+/// Starts the debounced background save task for `wallet`, retrying failures until the wallet is dropped. `serializer` must already have serialized `wallet`.
 pub(super) fn spawn(
     wallet: Weak<RwLock<WalletDb>>,
     mut changes: watch::Receiver<u64>,

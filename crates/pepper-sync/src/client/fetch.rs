@@ -1,4 +1,4 @@
-//! Queue and prioritise fetch requests to fetch data from the server
+//! Serves queued fetch requests from chain sources.
 
 use std::collections::HashMap;
 
@@ -16,12 +16,7 @@ use zcash_protocol::consensus::BlockHeight;
 use crate::client::{FetchRequest, Policy};
 use crate::error::ServerError;
 
-/// Receives [`self::FetchRequest`]'s via an [`tokio::sync::mpsc::UnboundedReceiver`] for queueing,
-/// prioritisation and fetching from the server.
-/// Returns the data specified in the [`self::FetchRequest`] variant via the provided [`tokio::sync::oneshot::Sender`].
-///
-/// Allows all requests to the server to be handled from a single task for efficiency and also enables
-/// request prioritisation for further performance enhancement
+/// Receives and serves `FetchRequest`s sequentially on a single task.
 pub(crate) async fn fetch(
     mut fetch_request_receiver: UnboundedReceiver<FetchRequest>,
     sources: std::sync::Arc<SourceSet>,
@@ -31,8 +26,6 @@ pub(crate) async fn fetch(
     let mut tip_transactions = HashMap::new();
 
     loop {
-        // `fetch` returns here when all requests have successfully been fetched and the
-        // fetch_request channel is closed on sync completion.
         if receive_fetch_requests(&mut fetch_request_receiver, &mut fetch_request_queue).await {
             return;
         }
@@ -45,24 +38,15 @@ pub(crate) async fn fetch(
     }
 }
 
-// receives fetch requests and populates the fetch request queue
-//
-// returns `true` if the fetch request channel is closed and all fetch requests have been completed,
-// signalling sync is complete and no longer needs to fetch data from the server.
 async fn receive_fetch_requests(
     receiver: &mut UnboundedReceiver<FetchRequest>,
     fetch_request_queue: &mut Vec<FetchRequest>,
 ) -> bool {
-    // if there are no fetch requests to process, sleep until the next fetch request is received
-    // or channel is closed
     if fetch_request_queue.is_empty()
         && let Some(fetch_request) = receiver.recv().await
     {
         fetch_request_queue.push(fetch_request);
     }
-    // receive all remaining fetch requests from channel
-    // when channel is empty return `false` to continue fetching data from the server
-    // when channel is closed and all fetch requests are processed, return `true`
     loop {
         match receiver.try_recv() {
             Ok(fetch_request) => fetch_request_queue.push(fetch_request),
@@ -79,10 +63,7 @@ async fn receive_fetch_requests(
     false
 }
 
-// TODO: placeholder for algorithm that selects the next fetch request to be processed
-// return `None` if a fetch request could not be selected
 fn select_fetch_request(fetch_request_queue: &mut Vec<FetchRequest>) -> Option<FetchRequest> {
-    // TODO: improve priority logic
     if fetch_request_queue.is_empty() {
         None
     } else {

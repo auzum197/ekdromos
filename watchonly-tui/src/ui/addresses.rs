@@ -58,7 +58,6 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
     frame.render_stateful_widget(table, area, &mut ts);
 }
 
-/// Receiver names in their pool colours, joined by a muted `+`.
 fn receivers(a: &AddressRow, t: &Theme) -> Line<'static> {
     let AddressKind::Unified {
         orchard,

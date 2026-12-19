@@ -1,4 +1,4 @@
-//! Pepper sync error module
+//! Sync error types.
 
 use std::convert::Infallible;
 
@@ -124,18 +124,12 @@ impl SyncNeed {
 }
 
 impl<E: std::fmt::Debug + std::fmt::Display> SyncError<E> {
-    /// Returns `true` if retrying sync against the same server may succeed.
-    ///
-    /// A dropped fetcher task and mempool stream failures are recommend_same_server.
-    /// Failed gRPC requests, invalid server data, configuration errors, wallet
-    /// corruption, and data integrity failures are not.
+    /// Returns true if retrying sync against the same server may succeed (transient local or stream issues rather than server data or config errors).
     pub fn recommend_same_server(&self) -> bool {
         match self {
-            // Network/server issues. The server error decides whether the same server is worth retrying.
             SyncError::ServerError(e) => e.recommend_same_server(),
             SyncError::MempoolError(_) => true,
 
-            // Local or configuration errors — retrying won't help.
             SyncError::ScanError(_)
             | SyncError::SyncModeError(_)
             | SyncError::ChainError(..)
@@ -151,23 +145,15 @@ impl<E: std::fmt::Debug + std::fmt::Display> SyncError<E> {
 }
 
 impl ServerError {
-    /// Returns `true` if retrying with the same server may succeed.
-    ///
-    /// Only a dropped fetcher task is recommend_same_server.
-    /// gRPC request failures and invalid data from the server suggest a bad
-    /// server that should be avoided rather than retried.
+    /// Returns true if retrying against the same server may succeed rather than switching servers.
     pub fn recommend_same_server(&self) -> bool {
         match self {
-            // Internal channel issue — retry may help after restart.
             ServerError::FetcherDropped => true,
 
             ServerError::SourceBehind { .. } => true,
 
-            // gRPC request failure — the server may be down or overloaded.
-            // Switch to a different server rather than retrying the same one.
             ServerError::RequestFailed(_) => false,
 
-            // Bad data from server — retrying the same server won't help.
             ServerError::InvalidTransaction(_)
             | ServerError::UnidentifiedTransaction { .. }
             | ServerError::InvalidSubtreeRoot
@@ -227,18 +213,15 @@ impl ServerError {
     /// Returns the recommended recovery action for this server error.
     pub fn recovery_recommendation(&self) -> SyncRecoveryObservables {
         match self {
-            // Internal channel issue — same server may work after restart.
             ServerError::FetcherDropped | ServerError::SourceBehind { .. } => {
                 SyncRecoveryObservables::MaybeRecoverableServer
             }
-            // gRPC request failure or bad data — try a different server.
             ServerError::RequestFailed(_)
             | ServerError::InvalidTransaction(_)
             | ServerError::UnidentifiedTransaction { .. }
             | ServerError::InvalidSubtreeRoot
             | ServerError::ChainVerificationError
             | ServerError::FrontierMismatch { .. } => SyncRecoveryObservables::ServerUnavailable,
-            // Empty chain — no point retrying anywhere.
             ServerError::GenesisBlockOnly
             | ServerError::IntegrityRequired
             | ServerError::UnverifiedTreeState => SyncRecoveryObservables::Abort,
@@ -369,7 +352,6 @@ pub enum ServerError {
         block_height: BlockHeight,
     },
     /// Server returned invalid subtree root.
-    // TODO: add more info
     #[error("server returned invalid subtree root.")]
     InvalidSubtreeRoot,
     /// Server returned blocks that could not be verified against wallet block data. Exceeded max verification window.

@@ -21,8 +21,7 @@ pub const DEFAULT_INDEXER_URI_TESTNET: &str = "https://testnet.zec.rocks";
 /// The first block that can hold activity of a wallet. Sync starts there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Birthday {
-    /// 100 blocks below the chain tip of the indexer, for keys that have no history. Only
-    /// [`crate::lightclient::LightClient::create`] can resolve it.
+    /// Near the indexer's chain tip (with a reorg buffer), for keys with no history. Resolved by the client at creation.
     ChainTip,
     Height(u32),
     /// The earliest birthday. Sync scans the whole shielded chain.
@@ -32,27 +31,23 @@ pub enum Birthday {
 /// The keys, the birthday and the settings of the first wallet of a new client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WalletConfig {
-    /// Generate a wallet with a new seed for a number of accounts.
     NewSeed {
         no_of_accounts: NonZeroU32,
         birthday: Birthday,
         wallet_settings: WalletSettings,
     },
-    /// Generate a wallet from a mnemonic phrase for a number of accounts.
     MnemonicPhrase {
         mnemonic_phrase: String,
         no_of_accounts: NonZeroU32,
         birthday: Birthday,
         wallet_settings: WalletSettings,
     },
-    /// Generate a wallet from an encoded unified full viewing key.
     // TODO: take concrete UFVK type
     Ufvk {
         ufvk: String,
         birthday: Birthday,
         wallet_settings: WalletSettings,
     },
-    /// Generate a wallet from a unified spending key.
     // TODO: take concrete USK type
     Usk {
         usk: Vec<u8>,
@@ -84,9 +79,7 @@ impl WalletConfig {
         }
     }
 
-    /// Resolves the wallet config into the base data needed to construct the wallet.
-    ///
-    /// `NewSeed` generates the wallet base data from a new 24-word mnemonic.
+    /// Resolves this config into a `WalletBase`, generating a new mnemonic for `NewSeed`.
     #[allow(clippy::result_large_err)]
     pub(crate) fn resolve(self, chain_type: ChainType) -> Result<WalletBase, WalletError> {
         match self {
@@ -164,9 +157,7 @@ impl WalletConfig {
     }
 }
 
-/// Constructs a http::Uri from a `server` string. If `server` is `None` use the `DEFAULT_INDEXER_URI`.
-/// If the provided string is missing the http prefix, a prefix of `http://` will be added.
-/// If the provided string is missing a port, a port of `:9067` will be added.
+/// Parses `server` as an `http::Uri`, defaulting to `DEFAULT_INDEXER_URI` when `None` and filling in a default scheme and port if omitted.
 pub fn construct_lightwalletd_uri(server: Option<String>) -> Result<http::Uri, InvalidUri> {
     match server {
         Some(s) => {

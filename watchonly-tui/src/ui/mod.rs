@@ -76,8 +76,7 @@ pub fn note(frame: &mut Frame, area: Rect, message: &str, t: &Theme) {
     );
 }
 
-/// Draws lines centered in `area`, wrapping long ones. For whole-screen states only: loading,
-/// a fatal error, a terminal that is too small.
+/// Draws wrapped lines centered in `area`. Reserved for whole-screen states.
 pub fn centered(frame: &mut Frame, area: Rect, lines: Vec<Line<'_>>) {
     let height = u16::try_from(lines.len())
         .unwrap_or(u16::MAX)
@@ -113,7 +112,6 @@ fn draw_main(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
     ])
     .areas(area);
 
-    // the bars share the body's edges: two columns in from either side
     let status = status_line(state, t);
     let [_, tabs_area, status_area, _] = Layout::horizontal([
         Constraint::Length(EDGE),
@@ -150,8 +148,7 @@ fn draw_main(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
     }
 }
 
-/// A row of tabs. The active one is a filled pill. With `keyed`, the others show their key
-/// letter in the accent colour, so the tab bar doubles as the navigation hint.
+/// Renders a tab strip. When `keyed` is true, highlights each inactive tab's shortcut letter.
 pub fn tabs(labels: &[&str], active: usize, t: &Theme, keyed: bool) -> Line<'static> {
     let mut spans = Vec::new();
     for (i, label) in labels.iter().enumerate() {
@@ -177,7 +174,6 @@ fn screen_tabs(active: Screen, t: &Theme) -> Line<'static> {
     tabs(&labels, index, t, true)
 }
 
-/// Only what needs attention: the network when it is not mainnet, and the sync state.
 fn status_line(state: &State, t: &Theme) -> Line<'static> {
     let mut spans = Vec::new();
     if let Some(w) = &state.wallet
@@ -190,7 +186,6 @@ fn status_line(state: &State, t: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Colour for the sync state wherever it is shown.
 pub fn sync_style(state: &State, t: &Theme) -> Style {
     let s = &state.sync;
     match s.mode {
@@ -288,12 +283,10 @@ fn hints(state: &State) -> Vec<(&'static str, &'static str)> {
     }
 }
 
-/// A label column followed by a value in body text.
 pub fn kv(t: &Theme, label: &str, value: impl Into<String>) -> Line<'static> {
     kv_styled(t, label, value, t.text)
 }
 
-/// A label column followed by a value in `style`.
 pub fn kv_styled(t: &Theme, label: &str, value: impl Into<String>, style: Style) -> Line<'static> {
     Line::from(vec![
         Span::styled(format!("{label:<14}"), t.muted),
@@ -305,7 +298,6 @@ pub fn kv_styled(t: &Theme, label: &str, value: impl Into<String>, style: Style)
 /// line, in the bars and in the body, starts here.
 pub const EDGE: u16 = 2;
 
-/// `area` narrowed to the content edges, keeping its rows.
 pub fn edged(area: Rect) -> Rect {
     Rect {
         x: area.x + EDGE,

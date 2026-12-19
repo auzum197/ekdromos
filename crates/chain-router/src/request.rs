@@ -122,7 +122,7 @@ pub enum Response {
     Tip(BlockId),
     /// Response to [`Request::Block`].
     Block(CompactBlock),
-    /// Response to [`Request::Blocks`] and [`Request::PqBlocks`].
+    /// A stream of compact blocks.
     Blocks(ResponseStream<CompactBlock>),
     /// Response to [`Request::Nullifiers`].
     Nullifiers(ResponseStream<BlockNullifiers>),
@@ -132,7 +132,7 @@ pub enum Response {
     SubtreeRoots(ResponseStream<SubtreeRoot>),
     /// Response to [`Request::Transaction`].
     Transaction(RawTransaction),
-    /// Response to [`Request::AddressTransactions`] and [`Request::Mempool`].
+    /// A stream of full transactions.
     Transactions(ResponseStream<RawTransaction>),
     /// The ID of the submitted transaction, from the source.
     Broadcast(TxId),

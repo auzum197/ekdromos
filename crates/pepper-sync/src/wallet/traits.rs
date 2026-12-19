@@ -272,14 +272,14 @@ pub trait SyncOutPoints: SyncWallet {
     }
 }
 
-/// Wall-clock breakdown of [`SyncShardTrees::update_shard_trees`], for commit instrumentation.
+/// Wall-clock breakdown of [`SyncShardTrees::update_shard_trees`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ShardTreeTiming {
-    /// The `add_checkpoint` loop's checkpoint-map scans and store inserts, excluding fetches.
+    /// Local checkpoint bookkeeping and store updates, excluding network fetches.
     pub checkpoints: Duration,
-    /// Awaited `get_frontiers` network fetches in the checkpoint path.
+    /// Network fetches for missing tree frontiers during checkpoint updates.
     pub frontiers: Duration,
-    /// Merging the located trees into the commitment trees (`insert_tree`).
+    /// Inserting located trees into the commitment trees.
     pub insert_tree: Duration,
 }
 
@@ -360,7 +360,6 @@ pub trait SyncShardTrees: SyncWallet {
                 )
                 .await?;
             }
-            // the loop's wall time minus the awaited fetches is the checkpoint-map CPU cost
             timing.checkpoints = checkpoints_started
                 .elapsed()
                 .saturating_sub(timing.frontiers);
@@ -440,10 +439,7 @@ pub trait SyncShardTrees: SyncWallet {
     }
 }
 
-/// Merges a batch's located trees into a commitment tree, pruning excess checkpoints per
-/// `insert_tree` call. This is the commit-phase insert shared by `update_shard_trees`, the
-/// benchmarks, and the tests, so all three exercise the same code and any change to the commit
-/// strategy applies everywhere at once.
+/// Inserts a batch's located trees into `shard_tree` without overwriting matching checkpoints.
 pub(crate) fn insert_located_trees<L, S, const DEPTH: u8, const SHARD_HEIGHT: u8>(
     shard_tree: &mut shardtree::ShardTree<S, DEPTH, SHARD_HEIGHT>,
     located_trees: Vec<LocatedTreeData<L>>,
@@ -470,9 +466,7 @@ where
     Ok(())
 }
 
-/// Adds a checkpoint at `checkpoint_height`. Returns the wall-clock time spent on an awaited
-/// `get_frontiers` fetch (zero when the checkpoint resolves without a network round trip), for
-/// commit-phase instrumentation.
+/// Adds a checkpoint at `checkpoint_height` and returns time spent fetching missing frontiers.
 async fn add_checkpoint<D, L, S, const DEPTH: u8, const SHARD_HEIGHT: u8>(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     checkpoint_height: BlockHeight,

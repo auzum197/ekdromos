@@ -2,22 +2,20 @@
 //! funds, with no network, no chain, and no fixture files.
 //!
 //! Proposal creation gates on: a known chain height (fully scanned scan
-//! ranges), anchor checkpoints in BOTH shard-tree stores, and notes that
+//! ranges), anchor checkpoints in all shard-tree stores, and notes that
 //! are confirmed at or below the anchor carrying a position, a nullifier,
 //! and no spend. This builder fabricates exactly those invariants.
 //!
-//! Beyond proposing, the wallets can BUILD transactions offline
-//! (`WalletDb::calculate_transactions`, the build-without-transmit
-//! seam of the protection audit's gap remediation plan): each fabricated
-//! note is addressed to the wallet's own keys and its commitment is
-//! appended to the corresponding shard tree at the note's claimed
-//! position, so witness computation and spend proving work without a
-//! chain. Sapling proving parameters are embedded in the crate.
+//! Beyond proposing, the wallets can build transactions offline via
+//! `WalletDb::calculate_transactions`: each fabricated note is addressed
+//! to the wallet's own keys and its commitment is appended to the
+//! corresponding shard tree at the note's claimed position, so witness
+//! computation and spend proving work without a chain. Sapling proving
+//! parameters are embedded in the crate.
 //!
 //! Example wallet fixture files cannot serve this purpose: they
 //! deserialize with keys and tree frontiers but no confirmed transaction
-//! state (the root cause of the historically-ignored offline propose
-//! test).
+//! state.
 
 use incrementalmerkletree::{Position, Retention};
 use orchard::tree::MerkleHashOrchard;
@@ -44,8 +42,8 @@ use crate::mocks::orchard_note::OrchardCryptoNoteBuilder;
 use crate::testutils::default_test_wallet_settings;
 use crate::wallet::WalletDb;
 
-/// Builds an offline [`WalletDb`] whose fabricated orchard funds pass
-/// every spendability gate, so `propose_send` (and balance/summary logic)
+/// Builds an offline [`WalletDb`] with fabricated spendable funds across
+/// pools so proposal, transaction building, balance, and summary logic
 /// work without a network.
 pub struct SyntheticWalletBuilder {
     mnemonic: String,
@@ -79,8 +77,7 @@ impl SyntheticWalletBuilder {
         self
     }
 
-    /// Overrides the regtest activation-height schedule (default: every
-    /// expressible upgrade active at height 1).
+    /// Overrides the regtest activation-height schedule (defaults to [`REGTEST_NETWORK`]).
     pub fn activation_heights(mut self, heights: LocalNetwork) -> Self {
         self.activation_heights = heights;
         self
@@ -133,7 +130,6 @@ impl SyntheticWalletBuilder {
         )
         .expect("synthetic wallet construction from mnemonic succeeds");
 
-        // Chain fully scanned from birthday through the tip.
         wallet.chain.sync_state = SyncState::new_for_test(vec![ScanRange::from_parts(
             BlockHeight::from_u32(1)..BlockHeight::from_u32(self.tip + 1),
             ScanPriority::Scanned,
@@ -285,9 +281,9 @@ impl SyntheticWalletBuilder {
         }
 
         // The anchor is capped by the sapling tree's newest checkpoint,
-        // and note selection requires a checkpoint at the anchor in BOTH
-        // stores. Each checkpoint must cover the leaves appended above,
-        // or witnesses would come out empty at the anchor.
+        // and note selection requires a checkpoint at the anchor in all
+        // shard-tree stores. Each checkpoint must cover the leaves appended
+        // above, or witnesses would come out empty at the anchor.
         let tip = BlockHeight::from_u32(self.tip);
         let checkpoint_covering = |leaf_count: usize| {
             if leaf_count == 0 {
@@ -322,7 +318,7 @@ impl SyntheticWalletBuilder {
             + self.orchard_note_values.len()
             + self.sapling_note_values.len();
         for (index, value) in self.transparent_coin_values.iter().enumerate() {
-            // Txid bytes offset past both shielded ranges.
+            // Disjoint txid byte range from the shielded pools.
             let txid = TxId::from_bytes([0xC0 + u8::try_from(index).unwrap(); 32]);
             let (key_id, address) = wallet
                 .transparent_addresses()

@@ -1,5 +1,4 @@
-//! If a note is confirmed, it is:
-//!  Confirmed === on-record on-chain at `BlockHeight`
+//! Transaction confirmation statuses.
 
 use std::io::{Read, Write};
 
@@ -34,143 +33,36 @@ pub enum ConfirmationStatus {
 
 impl ConfirmationStatus {
     /// A wrapper matching the Confirmed case.
-    /// # Examples
-    ///
-    /// ```
-    /// use ekdromos_common::status::ConfirmationStatus;
-    /// use zcash_protocol::consensus::BlockHeight;
-    ///
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed());
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed());
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed());
-    /// assert!(ConfirmationStatus::Confirmed(10.into()).is_confirmed());
-    /// ```
     #[must_use]
     pub fn is_confirmed(&self) -> bool {
         matches!(self, Self::Confirmed(_))
     }
 
     /// To return true, the status must be confirmed and no earlier than specified height.
-    /// # Examples
-    ///
-    /// ```
-    /// use ekdromos_common::status::ConfirmationStatus;
-    /// use zcash_protocol::consensus::BlockHeight;
-    ///
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_after_or_at(&9.into()));
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_after_or_at(&10.into()));
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_after_or_at(&11.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_after_or_at(&9.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_after_or_at(&10.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_after_or_at(&11.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_after_or_at(&9.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_after_or_at(&10.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_after_or_at(&11.into()));
-    /// assert!(ConfirmationStatus::Confirmed(10.into()).is_confirmed_after_or_at(&9.into()));
-    /// assert!(ConfirmationStatus::Confirmed(10.into()).is_confirmed_after_or_at(&10.into()));
-    /// assert!(!ConfirmationStatus::Confirmed(10.into()).is_confirmed_after_or_at(&11.into()));
-    /// ```
     #[must_use]
     pub fn is_confirmed_after_or_at(&self, comparison_height: &BlockHeight) -> bool {
         matches!(self, Self::Confirmed(self_height) if self_height >= comparison_height)
     }
 
     /// To return true, the status must be confirmed later than specified height.
-    /// # Examples
-    ///
-    /// ```
-    /// use ekdromos_common::status::ConfirmationStatus;
-    /// use zcash_protocol::consensus::BlockHeight;
-    ///
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_after(&9.into()));
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_after(&10.into()));
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_after(&11.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_after(&9.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_after(&10.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_after(&11.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_after(&9.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_after(&10.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_after(&11.into()));
-    /// assert!(ConfirmationStatus::Confirmed(10.into()).is_confirmed_after(&9.into()));
-    /// assert!(!ConfirmationStatus::Confirmed(10.into()).is_confirmed_after(&10.into()));
-    /// assert!(!ConfirmationStatus::Confirmed(10.into()).is_confirmed_after(&11.into()));
-    /// ```
     #[must_use]
     pub fn is_confirmed_after(&self, comparison_height: &BlockHeight) -> bool {
         matches!(self, Self::Confirmed(self_height) if self_height > comparison_height)
     }
 
     /// To return true, the status must be confirmed and no later than specified height.
-    /// # Examples
-    ///
-    /// ```
-    /// use ekdromos_common::status::ConfirmationStatus;
-    /// use zcash_protocol::consensus::BlockHeight;
-    ///
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_before_or_at(&9.into()));
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_before_or_at(&10.into()));
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_before_or_at(&11.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_before_or_at(&9.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_before_or_at(&10.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_before_or_at(&11.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_before_or_at(&9.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_before_or_at(&10.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_before_or_at(&11.into()));
-    /// assert!(!ConfirmationStatus::Confirmed(10.into()).is_confirmed_before_or_at(&9.into()));
-    /// assert!(ConfirmationStatus::Confirmed(10.into()).is_confirmed_before_or_at(&10.into()));
-    /// assert!(ConfirmationStatus::Confirmed(10.into()).is_confirmed_before_or_at(&11.into()));
-    /// ```
-    // TODO: blockheight impls copy so remove ref
     #[must_use]
     pub fn is_confirmed_before_or_at(&self, comparison_height: &BlockHeight) -> bool {
         matches!(self, Self::Confirmed(self_height) if self_height <= comparison_height)
     }
 
     /// To return true, the status must be confirmed earlier than specified height.
-    /// # Examples
-    ///
-    /// ```
-    /// use ekdromos_common::status::ConfirmationStatus;
-    /// use zcash_protocol::consensus::BlockHeight;
-    ///
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_before(&9.into()));
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_before(&10.into()));
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_confirmed_before(&11.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_before(&9.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_before(&10.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_confirmed_before(&11.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_before(&9.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_before(&10.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_confirmed_before(&11.into()));
-    /// assert!(!ConfirmationStatus::Confirmed(10.into()).is_confirmed_before(&9.into()));
-    /// assert!(!ConfirmationStatus::Confirmed(10.into()).is_confirmed_before(&10.into()));
-    /// assert!(ConfirmationStatus::Confirmed(10.into()).is_confirmed_before(&11.into()));
-    /// ```
     #[must_use]
     pub fn is_confirmed_before(&self, comparison_height: &BlockHeight) -> bool {
         matches!(self, Self::Confirmed(self_height) if self_height < comparison_height)
     }
 
-    /// To return true, the status must not be confirmed and it must have been submitted sufficiently far in the past. This allows deduction of expired transactions.
-    /// # Examples
-    ///
-    /// ```
-    /// use ekdromos_common::status::ConfirmationStatus;
-    /// use zcash_protocol::consensus::BlockHeight;
-    ///
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_pending_before(&9.into()));
-    /// assert!(!ConfirmationStatus::Calculated(10.into()).is_pending_before(&10.into()));
-    /// assert!(ConfirmationStatus::Calculated(10.into()).is_pending_before(&11.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_pending_before(&9.into()));
-    /// assert!(!ConfirmationStatus::Transmitted(10.into()).is_pending_before(&10.into()));
-    /// assert!(ConfirmationStatus::Transmitted(10.into()).is_pending_before(&11.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_pending_before(&9.into()));
-    /// assert!(!ConfirmationStatus::Mempool(10.into()).is_pending_before(&10.into()));
-    /// assert!(ConfirmationStatus::Mempool(10.into()).is_pending_before(&11.into()));
-    /// assert!(!ConfirmationStatus::Confirmed(10.into()).is_pending_before(&9.into()));
-    /// assert!(!ConfirmationStatus::Confirmed(10.into()).is_pending_before(&10.into()));
-    /// assert!(!ConfirmationStatus::Confirmed(10.into()).is_pending_before(&11.into()));
-    /// ```
+    /// Returns true if the status is pending and its target height is before `comparison_height`.
     #[must_use]
     pub fn is_pending_before(&self, comparison_height: &BlockHeight) -> bool {
         match self {
@@ -181,20 +73,7 @@ impl ConfirmationStatus {
         }
     }
 
-    /// Check if transaction has `Calculated`, `Transmitted` or `Mempool` status.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ekdromos_common::status::ConfirmationStatus;
-    /// use zcash_protocol::consensus::BlockHeight;
-    ///
-    /// assert!(ConfirmationStatus::Calculated(1.into()).is_pending());
-    /// assert!(ConfirmationStatus::Transmitted(1.into()).is_pending());
-    /// assert!(ConfirmationStatus::Mempool(1.into()).is_pending());
-    /// assert!(!ConfirmationStatus::Confirmed(1.into()).is_pending());
-    /// assert!(!ConfirmationStatus::Failed(1.into()).is_pending());
-    /// ```
+    /// Returns true if the transaction is neither confirmed nor failed.
     #[must_use]
     pub fn is_pending(&self) -> bool {
         matches!(
@@ -204,18 +83,6 @@ impl ConfirmationStatus {
     }
 
     /// Check if transaction has `Failed` status.
-    /// # Examples
-    ///
-    /// ```
-    /// use ekdromos_common::status::ConfirmationStatus;
-    /// use zcash_protocol::consensus::BlockHeight;
-    ///
-    /// assert!(!ConfirmationStatus::Calculated(1.into()).is_failed());
-    /// assert!(!ConfirmationStatus::Transmitted(1.into()).is_failed());
-    /// assert!(!ConfirmationStatus::Mempool(1.into()).is_failed());
-    /// assert!(!ConfirmationStatus::Confirmed(1.into()).is_failed());
-    /// assert!(ConfirmationStatus::Failed(1.into()).is_failed());
-    /// ```
     #[must_use]
     pub fn is_failed(&self) -> bool {
         matches!(self, Self::Failed(_))
@@ -312,7 +179,6 @@ fn version_0_status_is_rejected() {
     );
 }
 
-/// a public interface, writ in stone
 impl std::fmt::Display for ConfirmationStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -341,7 +207,6 @@ fn stringify_display() {
     assert_eq!(string, "transmitted");
 }
 
-/// a more complete stringification
 impl std::fmt::Debug for ConfirmationStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

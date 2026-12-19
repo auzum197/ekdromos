@@ -31,7 +31,7 @@ pub async fn get_base_address(client: &LightClient, pooltype: PoolType) -> Strin
             .unwrap(),
     }
 }
-/// Get the total fees paid by a given client (assumes 1 capability per client).
+/// Returns the total fees paid across the client's transactions.
 pub async fn get_fees_paid_by_client(client: &LightClient) -> u64 {
     client
         .transaction_summaries(false)
@@ -107,7 +107,7 @@ pub mod from_inputs {
     }
 }
 
-/// gets stati for a vec of txids
+/// Returns confirmation statuses for the given transaction IDs.
 pub async fn lookup_statuses(
     client: &LightClient,
     txids: nonempty::NonEmpty<TxId>,

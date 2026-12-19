@@ -134,7 +134,6 @@ async fn address_wallet_fails_without_address_requests() {
             "{failed:?}"
         );
         if need == SyncNeed::AddressDiscovery {
-            // the other wallets sync without it
             client.wallet_mut(stored).set_paused(true).await.unwrap();
             client.sync_and_await().await.unwrap();
         }
@@ -157,7 +156,6 @@ async fn client_without_a_source_stores_an_address_wallet() {
     let mut offline = offline.await.unwrap();
     let imported = offline.import_transparent_address(&address, 1.into()).await;
     assert_eq!(imported.unwrap(), WalletId::FIRST.next().unwrap());
-    // the sync gives the reason
     let failed = offline.sync_and_await().await;
     assert!(
         matches!(
@@ -260,7 +258,6 @@ async fn address_wallet_watches_more_addresses() {
             assert_eq!(tip, blocks_before);
             third.quick_shield(ACCOUNT).await.unwrap();
             net.chain.write().await.mine_mempool();
-            // the addresses are stored
             let bytes = host.serialized_wallets().await.unwrap();
             let reloaded = WalletDb::read(&bytes[..], net.chain_type()).unwrap();
             *host.db().write().await = reloaded;
@@ -336,7 +333,6 @@ async fn account_is_added_to_a_wallet_with_a_seed() {
         + balance.confirmed_orchard_balance.unwrap().into_u64();
     assert_eq!(confirmed, 90_000);
 
-    // a wallet that is imported with both accounts has the same data
     let mut other_host = net.client(HOSPITAL_MUSEUM_SEED).await;
     let two = NonZeroU32::new(2).unwrap();
     let wallet = LightWallet::from_mnemonic(chain_type, &phrase, two, birthday);
@@ -350,7 +346,6 @@ async fn account_is_added_to_a_wallet_with_a_seed() {
         );
     }
 
-    // the first wallet gets an account that was never used
     let blocks = host.db().read().await.sync_state().scan_ranges().to_vec();
     let chain_tip = tip(&net).await;
     let created = host.wallet_mut(WalletId::FIRST);
@@ -372,7 +367,6 @@ async fn account_is_added_to_a_wallet_with_a_seed() {
         + balance.confirmed_orchard_balance.unwrap().into_u64();
     assert_eq!(confirmed, 45_000);
 
-    // the accounts are stored, and the recovery data has their number
     let bytes = host.serialized_wallets().await.unwrap();
     let reloaded = WalletDb::read(&bytes[..], chain_type).unwrap();
     *host.db().write().await = reloaded;
@@ -552,7 +546,6 @@ async fn each_kind_of_wallet_follows_the_chain() {
     .await;
     net.chain.write().await.mine_empty_blocks(5);
 
-    // the wallets are imported before the first sync of the client
     let birthday = BlockHeight::from_u32(1);
     let chain_type = net.chain_type();
     let key = host
@@ -571,7 +564,6 @@ async fn each_kind_of_wallet_follows_the_chain() {
     };
     assert_each_wallet(&net, &mut host, &mut wallets).await;
 
-    // a copy without spending keys has all wallets and their data
     let view_only = host.export_view_only(Encryption::None).await.unwrap();
     let copies = deserialize_wallets(&view_only, chain_type, None).unwrap();
     assert_eq!(copies.len(), 4);
@@ -617,7 +609,6 @@ async fn each_kind_of_wallet_follows_the_chain() {
     }
     assert_each_wallet(&net, &mut host, &mut wallets).await;
 
-    // a paused address wallet stays as it is, and finds the missed coins after a resume
     host.wallet_mut(address).set_paused(true).await.unwrap();
     let paused = coins(&host, address.first_account()).await;
     fund(&net, vec![(&watched_address, 30_000)]).await;
@@ -672,7 +663,6 @@ async fn first_wallet_is_removed() {
         assert!(!contains(&bytes, HOSPITAL_MUSEUM_SEED.as_bytes()));
 
         if round == 0 {
-            // the remaining wallet spends, and the store has no first wallet
             let third_address = get_base_address(&third, PoolType::ORCHARD).await;
             let request = transaction_request_from_send_inputs(vec![(&third_address, 8_000, None)]);
             host.quick_send(request.unwrap(), account_id, true)
@@ -698,7 +688,6 @@ async fn first_wallet_is_removed() {
         8_000
     );
 
-    // a new wallet gets a new ID, and the client rescans
     let key = host
         .import_ufvk(ufvk(&third).await, 1.into())
         .await
@@ -766,13 +755,11 @@ async fn imported_wallets_give_new_addresses() {
             let coins = balance.confirmed_transparent_balance.map_or(0, u64::from);
             assert_eq!(coins, before_coins + 13_000);
         }
-        // the addresses are stored
         let bytes = host.serialized_wallets().await.unwrap();
         let reloaded = WalletDb::read(&bytes[..], chain_type).unwrap();
         *host.db().write().await = reloaded;
     }
 
-    // only a wallet with a spending key signs for the spend authority
     let [of_key, of_seed] = &orchard_addresses[..] else {
         panic!("two wallets have keys");
     };

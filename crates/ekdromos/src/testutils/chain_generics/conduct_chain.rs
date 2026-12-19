@@ -1,8 +1,4 @@
-//! A Lightclient test may involve hosting a server to send data to the LightClient. This trait can be asked to set simple scenarios where a mock LightServer sends data showing a note to a LightClient, the LightClient updates and responds by sending the note, and the Lightserver accepts the transaction and rebroadcasts it...
-//! The implementors are
-//! `MockNet` and `RegtestEnvironment`, which run on the in-process mock indexer
-//! `NetworkedTestEnvironment`, which follows a live testnet indexer
-//! darkside, a mode for the lightserver which mocks zcashd. search 'impl ConductChain for DarksideEnvironment
+//! Trait abstracting chain and indexer management for chain-generic integration tests.
 
 use crate::config::{Birthday, ChainType, WalletConfig};
 use crate::get_base_address_macro;
@@ -16,7 +12,6 @@ use crate::wallet::keys::unified::{DEFAULT_ADDRESS_REVISION, ReceiverSelection};
 #[allow(opaque_hidden_inferred_bound)]
 /// a trait (capability) for operating a server.
 /// delegates client setup, because different mock servers require different client configuration
-/// currently, the server conductor is limited to adding to the mock blockchain linearly (bump chain)
 pub trait ConductChain {
     /// set up the test chain
     async fn setup() -> Self;

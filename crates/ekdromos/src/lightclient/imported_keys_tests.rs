@@ -135,7 +135,6 @@ async fn outputs_at(
         outputs
     }
 
-    /// The witness of an unspent note at `anchor`.
     macro_rules! witness {
         ($note:ty, $tree:expr, $anchor:expr) => {
             |note: &$note| {
@@ -181,7 +180,6 @@ async fn outputs_at(
     ]
 }
 
-/// Syncs both wallets and compares the data of one account in each.
 pub(super) async fn assert_same_data(
     shared: &mut LightClient,
     account_id: WalletAccountId,
@@ -238,7 +236,6 @@ async fn imported_key_has_the_data_of_its_own_wallet() {
     assert_same_data(&mut host, account_id, &mut guest).await;
     assert_same_data(&mut host, ACCOUNT.into(), &mut reference).await;
 
-    // the next blocks are scanned with both keys
     send(&net, &mut guest, &host_address, 25_000).await;
     send(&net, &mut host, &guest_address, 35_000).await;
     assert_same_data(&mut host, account_id, &mut guest).await;
@@ -546,7 +543,6 @@ async fn new_blocks_do_not_wait_for_an_imported_key() {
     let heights = scanned_heights(&host).await;
     assert!(heights[0] >= Some(payment) && heights[1] < Some(payment));
 
-    // a block during the scan is also read first
     net.chain.write().await.mine_empty_blocks(1);
     host.await_sync().await.unwrap();
     assert_eq!(scanned_heights(&host).await, [Some(payment + 1); 2]);
@@ -781,7 +777,6 @@ async fn each_wallet_has_the_transaction_list_of_its_own_wallet() {
     assert!(refused.is_err());
     drop(wallet);
 
-    // the list is as of the last scanned block of the wallet
     host.wallet_mut(imported).set_paused(true).await.unwrap();
     let paused = listed(&host, Some(imported)).await;
     let host_address = get_base_address(&host, PoolType::ORCHARD).await;
@@ -973,7 +968,6 @@ async fn view_only_copy_has_no_secrets_and_needs_no_rescan() {
     }
     assert_eq!(listed(&viewer, None).await, listed(&host, None).await);
 
-    // the copy follows the chain for all wallets
     let host_address = get_base_address(&host, PoolType::ORCHARD).await;
     send(&net, &mut guest, &host_address, 5_000).await;
     assert_same_data(&mut viewer, imported.first_account(), &mut guest).await;
@@ -1038,7 +1032,6 @@ async fn wallet_with_a_seed_is_imported() {
     let other_chain = host.import_wallet(other_chain.unwrap()).await;
     assert!(matches!(other_chain, Err(WalletImportError::WrongChain(_))));
 
-    // the seed is stored with its wallet, and the export has it
     let exported = host.wallet(imported).export().await.unwrap();
     assert_eq!(exported.mnemonic_phrase(), Some(phrase.clone()));
     let stored = host.serialized_wallets().await.unwrap();
@@ -1124,7 +1117,6 @@ async fn wallet_with_only_a_transparent_address_finds_its_coins() {
                 guest.quick_shield(ACCOUNT).await.unwrap();
                 net.chain.write().await.mine_mempool();
             }
-            // the address is stored
             _ => {
                 let bytes = host.serialized_wallets().await.unwrap();
                 let reloaded = WalletDb::read(&bytes[..], net.chain_type()).unwrap();
@@ -1192,7 +1184,6 @@ async fn name_and_pause_of_a_wallet_are_stored() {
     };
     assert_eq!((stored.name.as_str(), stored.is_paused), ("Savings", true));
 
-    // a client without a chain source reads the stored wallets
     let store = MemoryStore::default();
     store.write(&bytes).unwrap();
     let offline = LightClient::builder(net.chain_type()).open(store, Unlock::Plaintext);

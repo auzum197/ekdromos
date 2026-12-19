@@ -289,8 +289,6 @@ mod tests {
         .unwrap()
     }
 
-    /// A discovered sapling address is stored at the unified address index equal to its
-    /// diversifier index, however high that index is.
     #[test]
     fn add_sapling_address_uses_its_diversifier_index() {
         let mut wallet = test_wallet();
@@ -320,8 +318,6 @@ mod tests {
         );
     }
 
-    /// A receiver that sync adds to a stored address does not change its revision. A new address
-    /// gets the default one.
     #[test]
     fn synced_receivers_keep_the_stored_revision() {
         let mut wallet = test_wallet();

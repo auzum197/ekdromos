@@ -30,25 +30,22 @@ use zcash_protocol::consensus::BlockHeight;
 use crate::keys::WalletId;
 use crate::sync::{ScanPriority, ScanRange};
 
-/// Wall-clock cost of the commit phase, split into its sub-phases for tuning. The sub-phases
-/// are the named suspects in commit-phase performance work. `other` is the remainder of the
-/// measured commit (block and transaction appends, state merges) so that [`CommitTiming::total`]
-/// equals the wall-clock commit time.
+/// Wall-clock cost of the commit phase, split into sub-phases whose sum equals [`CommitTiming::total`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CommitTiming {
-    /// The `add_checkpoint` loop: checkpoint-map scans and store inserts, excluding fetches.
+    /// Local checkpoint bookkeeping and store updates, excluding network fetches.
     pub checkpoints: Duration,
-    /// Awaited `get_frontiers` network fetches in the checkpoint path (held under the lock).
+    /// Network fetches for missing tree frontiers during checkpoint updates.
     pub frontiers: Duration,
-    /// Merging the located trees into the commitment trees (`insert_tree`, incl. its pruning).
+    /// Inserting located trees into the commitment trees and pruning old checkpoints.
     pub insert_tree: Duration,
-    /// Awaited network fetches in shielded-spend detection (transactions and blocks).
+    /// Network fetches for spending transactions and blocks during shielded-spend detection.
     pub spend_fetch: Duration,
-    /// The CPU portion of shielded-spend detection (nullifier derivation and matching).
+    /// Local nullifier derivation, spend matching, and note status updates.
     pub spend_cpu: Duration,
-    /// Pruning wallet data no longer needed (`remove_irrelevant_data` and state merges).
+    /// Merging scan ranges and pruning unneeded wallet data.
     pub cleanup: Duration,
-    /// The remaining measured commit time outside the named sub-phases.
+    /// Remaining commit time outside the named sub-phases (block and transaction writes, state updates).
     pub other: Duration,
 }
 
@@ -203,9 +200,7 @@ pub enum SyncEvent {
         orchard_outputs: u32,
         /// Ironwood note commitments scanned in this range.
         ironwood_outputs: u32,
-        /// Wall-clock cost of processing this range, split into phases (fetch, decryption,
-        /// tree construction, and commit). Paired with the output counts above its total yields
-        /// a measured throughput. See [`ScanTiming`].
+        /// Wall-clock cost of processing this range. See [`ScanTiming`].
         timing: ScanTiming,
     },
     /// A relevant transaction was decrypted and committed.
@@ -317,7 +312,6 @@ mod tests {
             Err(broadcast::error::TryRecvError::Lagged(n)) => assert_eq!(n, 3),
             other => panic!("expected lag, got: {other:?}"),
         }
-        // fast-forwarded to the oldest retained event
         let event = rx.try_recv().expect("retained event");
         assert_eq!(event.seq, 3);
     }

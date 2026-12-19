@@ -24,7 +24,6 @@ use locks::OutputLocks;
 pub mod error;
 pub mod utils;
 
-// these mods contain pieces of the impl WalletDb
 pub mod balance;
 mod chain;
 mod db;
@@ -56,11 +55,9 @@ pub use pepper_sync::config::{
 /// Provides necessary information to recover the wallet without the wallet file.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct RecoveryInfo {
-    /// 24-word mnemonic phrase.
+    /// BIP-39 mnemonic seed phrase.
     pub seed_phrase: String,
-    /// Block height wallet was created.
     pub birthday: u64,
-    /// Number of accounts in use.
     pub no_of_accounts: u32,
 }
 
@@ -79,7 +76,6 @@ impl std::fmt::Display for RecoveryInfo {
     }
 }
 
-/// Base data required to construct a new [`crate::wallet::WalletDb`].
 pub(crate) struct WalletBase {
     pub(crate) unified_key_store: BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     pub(crate) mnemonic: Option<Mnemonic>,
@@ -88,13 +84,11 @@ pub(crate) struct WalletBase {
 }
 
 impl WalletDb {
-    /// Create a new in-memory wallet from [`crate::config::WalletConfig`].
     #[allow(clippy::result_large_err)]
     pub fn new(chain_type: ChainType, wallet_config: WalletConfig) -> Result<Self, WalletError> {
         Self::from_base(chain_type, wallet_config.resolve(chain_type)?)
     }
 
-    /// Construct a wallet from [`crate::wallet::WalletBase`], resolved from a [`crate::config::WalletConfig`].
     #[allow(clippy::result_large_err)]
     pub(crate) fn from_base(
         chain_type: ChainType,
@@ -174,19 +168,16 @@ impl WalletDb {
         &self.chain.wallet_transactions
     }
 
-    /// The note commitment trees.
     #[must_use]
     pub fn shard_trees(&self) -> &ShardTrees {
         &self.chain.shard_trees
     }
 
-    /// The scan progress.
     #[must_use]
     pub fn sync_state(&self) -> &SyncState {
         &self.chain.sync_state
     }
 
-    /// Returns the wallet's mnemonic for internal operations.
     #[must_use]
     pub(crate) fn mnemonic(&self) -> Option<&Mnemonic> {
         self.first_wallet().mnemonic.as_ref()
@@ -235,9 +226,7 @@ impl WalletDb {
         self.changes.subscribe()
     }
 
-    /// Update and return current price of ZEC.
-    ///
-    /// Currently only USD is supported.
+    /// Fetches the current ZEC price in USD.
     pub async fn update_current_price(&mut self) -> Result<f32, PriceError> {
         let current_price = crate::price::get_current_price().await?.price_usd;
         self.mark_dirty();

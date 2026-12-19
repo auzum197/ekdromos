@@ -17,7 +17,6 @@ const STEPS: [WizardStep; 5] = [
     WizardStep::Confirm,
 ];
 
-/// A text field: a prompt marker, the value, and a block cursor.
 pub(super) fn field(t: &Theme, value: &str, masked: bool) -> Line<'static> {
     let shown = if masked {
         "•".repeat(value.chars().count())

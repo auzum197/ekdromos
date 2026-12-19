@@ -60,8 +60,8 @@ where
     .await
     .unwrap();
 
-    // received funding, the send to the recipient, the memo to the sender's own sapling
-    // address, and the 17k to its own transparent address, which used to be dropped
+    // Received funding, send to recipient, memo to own sapling address, and send to own
+    // transparent address (which used to be dropped).
     assert_eq!(sender.wallet_events(true).await.unwrap().len(), 4);
 
     assert!(
@@ -219,7 +219,6 @@ where
     let secondary_orchard_addr =
         get_base_address(&secondary, PoolType::Shielded(ShieldedPool::Orchard)).await;
 
-    // send a bunch of dust
     let (recorded_fee, recorded_value, recorded_change) =
         with_assertions::assure_propose_send_bump_sync_all_recipients(
             &mut environment,
@@ -250,7 +249,6 @@ where
         )
     );
 
-    // combine the only valid sapling note with the only valid orchard note to send
     let (recorded_fee, recorded_value, recorded_change) =
         with_assertions::assure_propose_send_bump_sync_all_recipients(
             &mut environment,
@@ -281,7 +279,6 @@ pub async fn note_selection_order<CC>()
 where
     CC: ConductChain,
 {
-    // toDo: proptest different values for these first two variables
     let number_of_notes = 4;
     let expected_value_from_transaction_2: u64 = 40_000;
 
@@ -296,7 +293,6 @@ where
         .await;
     let mut secondary = environment.create_client().await;
 
-    // Send number_of_notes transfers in increasing 10_000 zat increments
     let secondary_sapling_addr =
         get_base_address(&secondary, PoolType::Shielded(ShieldedPool::Sapling)).await;
     let (recorded_fee, recorded_value, recorded_change) =
@@ -322,7 +318,6 @@ where
 
     let expected_orchard_contribution_for_transaction_2 = 2;
 
-    // calculate what will be spent
     let mut expected_highest_unselected: i64 = 10_000 * number_of_notes as i64;
     let mut expected_inputs_for_transaction_2 = 0;
     let mut max_unselected_value_for_transaction_2: i64 = (expected_value_from_transaction_2
@@ -335,11 +330,9 @@ where
         expected_highest_unselected -= 10_000;
 
         if max_unselected_value_for_transaction_2 <= 0 {
-            // met target
             break;
         }
         if expected_highest_unselected <= 0 {
-            // did not meet target. expect error on send
             break;
         }
     }
@@ -347,7 +340,6 @@ where
         + expected_orchard_contribution_for_transaction_2)
         * MARGINAL_FEE.into_u64();
 
-    // the second client selects notes to cover the transaction.
     let primary_orchard_addr =
         get_base_address(&primary, PoolType::Shielded(ShieldedPool::Orchard)).await;
     let (recorded_fee, recorded_value, recorded_change) =

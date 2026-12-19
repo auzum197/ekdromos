@@ -84,7 +84,6 @@ pub(super) async fn find_scan_targets<W: SyncWallet>(
         .map_err(SyncError::WalletError)?;
     wallet_addresses.retain(|id, _| wallet_ids.contains(&id.account_id().wallet_id));
 
-    // find scan_targets for any new transactions relevant to known addresses
     for address in wallet_addresses.values() {
         let transactions = client::get_transparent_address_transactions(
             fetch_request_sender.clone(),
@@ -131,11 +130,9 @@ pub(super) async fn find_scan_targets<W: SyncWallet>(
         scopes.push(TransparentScope::Refund);
     }
 
-    // discover new addresses and find scan_targets for relevant transactions
     for (account_id, ufvk) in ufvks {
         if let Some(account_pubkey) = ufvk.transparent() {
             for scope in &scopes {
-                // start with the first address index previously unused by the wallet
                 let mut address_index = if let Some(id) = wallet_addresses
                     .keys()
                     .rfind(|id| id.account_id() == *account_id && id.scope() == *scope)
@@ -199,12 +196,4 @@ pub(super) async fn find_scan_targets<W: SyncWallet>(
     Ok(scan_targets)
 }
 
-// TODO: process memo encoded address indexes.
-// 1. return any memo address ids from scan in ScanResults
-// 2. derive the addresses up to that index, add to wallet addresses and send them to GetTaddressTxids
-// 3. for each transaction returned:
-// a) if the tx is in a range that is not scanned, add scan_targets to sync_state
-// b) if the range is scanned and the tx is already in the wallet, rescan the zcash transaction transparent bundles in
-// the wallet transaction
-// c) if the range is scanned and the tx does not exist in the wallet, fetch the compact block if its not in the wallet
-// and scan the transparent bundles
+// TODO: discover transparent addresses from memo-encoded address indexes.

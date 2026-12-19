@@ -1,4 +1,4 @@
-//! All things needed to create, manaage, and use notes
+//! Output references, spend status, and spendable note and coin queries.
 
 use pepper_sync::keys::WalletAccountId;
 use pepper_sync::wallet::KeyIdInterface;
@@ -23,9 +23,6 @@ use query::OutputSpendStatusQuery;
 
 pub mod query;
 
-/// Output reference.
-///
-/// Identifier with pool type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OutputRef {
     output_id: OutputId,
@@ -78,17 +75,9 @@ impl std::fmt::Display for OutputRef {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SpendStatus {
     Unspent,
-    /// Output is pending spent.
-    /// The transaction consuming this output has been calculated.
     CalculatedSpent(TxId),
-    /// Output is pending spent.
-    /// The transaction consuming this output has been transmitted.
     TransmittedSpent(TxId),
-    /// Output is pending spent.
-    /// The transaction consuming this output has been detected in the mempool.
     MempoolSpent(TxId),
-    /// Output is spent.
-    /// The transaction consuming this output is confirmed.
     Spent(TxId),
 }
 
@@ -123,7 +112,6 @@ impl std::fmt::Display for SpendStatus {
 }
 
 impl WalletDb {
-    /// Returns the transaction the given `output` belongs to.
     pub fn output_transaction(&self, output: &impl OutputInterface) -> &WalletTransaction {
         self.chain
             .wallet_transactions
@@ -151,7 +139,6 @@ impl WalletDb {
         }
     }
 
-    /// Gets all outputs of a given type in the wallet.
     #[must_use]
     pub fn wallet_outputs<Op: OutputInterface>(&self) -> Vec<&Op> {
         self.chain
@@ -161,7 +148,6 @@ impl WalletDb {
             .collect()
     }
 
-    /// Sum the values of all outputs in the wallet which match the given `query`.
     #[must_use]
     pub fn sum_queried_output_values(&self, query: OutputQuery) -> u64 {
         self.chain
@@ -172,7 +158,6 @@ impl WalletDb {
             })
     }
 
-    /// Sum the values of all outputs in the `transaction` which match the given `query`.
     #[must_use]
     pub fn sum_queried_transaction_output_values(
         &self,
@@ -211,7 +196,6 @@ impl WalletDb {
         sum
     }
 
-    /// Returns `true` if `output` spend status matches the `query`. Otherwise, returns `false`.
     fn query_output_spend_status(
         &self,
         query: OutputSpendStatusQuery,
@@ -234,13 +218,7 @@ impl WalletDb {
         }
     }
 
-    /// Returns all spendable notes of the specified shielded pool and `account` confirmed at or below `anchor_height`.
-    ///
-    /// Any notes with output IDs in `exclude` will not be returned.
-    /// Any notes without a nullifier or commitment tree position will not be returned.
-    /// Any notes that the wallet cannot construct a witness for with the current sync state will not be returned.
-    /// If `include_potentially_spent_notes` is `true`, notes will be included even if the wallet's current sync state
-    /// cannot guarantee the notes are unspent.
+    /// Returns spendable notes for `account` confirmed at or below `anchor_height`, excluding `exclude`. Set `include_potentially_spent_notes` to include notes whose spend status cannot yet be confirmed by the current sync state.
     #[allow(clippy::result_large_err)]
     pub(crate) fn spendable_notes<'a, N: NoteInterface>(
         &'a self,
@@ -371,9 +349,7 @@ impl WalletDb {
                                 && if include_potentially_spent_coins {
                                     true
                                 } else {
-                                    // checks all ranges with `FoundNote` priority or higher above the coin height are
-                                    // scanned as all relevant transactions containing transparent spends are known and
-                                    // targetted before scanning begins.
+                                    // Require transparent spend targets above this coin to be scanned and no pending wallet rescan.
                                     transaction.status().get_height() >= spend_horizon
                                         && !self
                                             .chain
@@ -423,11 +399,9 @@ impl WalletDb {
         let mut total_selected_note_value: Zatoshis;
 
         loop {
-            // if no unselected notes are available, return the currently selected notes even if the target value has not been reached
             if unselected_notes.is_empty() {
                 break;
             }
-            // update target value for further note selection
             total_selected_note_value = Zatoshis::from_u64(
                 selected_notes
                     .iter()
@@ -445,17 +419,13 @@ impl WalletDb {
             };
 
             if let Some(&smallest_unselected) = unselected_notes.get(unselected_note_index) {
-                // select a note to test if it has enough value to complete the transaction without creating dust as change
                 if smallest_unselected.value() > updated_target_value + MARGINAL_FEE.into_u64() {
                     selected_notes.push(smallest_unselected);
                     unselected_notes.remove(unselected_note_index);
                 } else {
-                    // this note is not big enough. try the next
                     unselected_note_index += 1;
                 }
             } else {
-                // the iterator went off the end of the vector without finding a note big enough to complete the transaction
-                // add the biggest note and reset the iteration
                 selected_notes.push(unselected_notes.pop().expect("should be nonempty"));
                 unselected_note_index = 0;
             }
@@ -470,23 +440,14 @@ pub(crate) enum RemainingNeeded {
     GracelessChangeAmount(Zatoshis),
 }
 
-/// Calculate remaining difference between target and selected.
-/// There are two mutually exclusive cases:
-///    (Change) There's no more needed so we've selected 0 or more change
-///    (Positive) We need > 0 more value.
-/// The (Change) case signals a break in the note selection where this helper is called.
 fn calculate_remaining_needed(target_value: Zatoshis, selected_value: Zatoshis) -> RemainingNeeded {
     if let Some(amount) = target_value - selected_value {
         if amount == Zatoshis::ZERO {
-            // Case (Change) target_value == total_selected_value
             RemainingNeeded::GracelessChangeAmount(Zatoshis::ZERO)
         } else {
-            // Case (Positive) target_value > total_selected_value
             RemainingNeeded::Positive(amount)
         }
     } else {
-        // Case (Change) target_value < total_selected_value
-        // Return the non-zero change quantity
         RemainingNeeded::GracelessChangeAmount(
             (selected_value - target_value).expect("This is guaranteed positive"),
         )

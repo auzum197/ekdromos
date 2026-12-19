@@ -1,6 +1,4 @@
-//! Types shared across the ekdromos workspace: the chain, key material, memo encoding,
-//! confirmation status, the wallet state, the sync state and config, the price list and the
-//! serialization trait they all use. The crate does no I/O and holds no network code.
+//! Shared wallet, sync, key, transaction, and serialization types for ekdromos. Performs no I/O or networking.
 
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]

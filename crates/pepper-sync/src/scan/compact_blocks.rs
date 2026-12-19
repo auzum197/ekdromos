@@ -390,7 +390,6 @@ fn check_tree_size(
     Ok(())
 }
 
-/// Calculates nullifiers and positions of incoming decrypted outputs for a given compact transaction and insert into hash map
 /// `tree_size` is the tree size of the corresponding shielded pool up to - and not including - the compact transaction
 /// being processed
 fn calculate_nullifiers_and_positions<D, K, Nf>(
@@ -414,7 +413,6 @@ fn calculate_nullifiers_and_positions<D, K, Nf>(
     }
 }
 
-// TODO: unify sapling and orchard leaf and retention fns
 fn calculate_sapling_leaves_and_retentions<D: Domain>(
     outputs: &[CompactOutputDescription],
     incoming_decrypted_outputs: &HashMap<OutputId, DecryptedOutput<D, ()>>,
@@ -755,10 +753,6 @@ mod tests {
         }
     }
 
-    /// A server actively serving ironwood metadata (nonzero) that disagrees
-    /// with the wallet's own nonzero calculation is corruption, not the
-    /// known "server does not serve ironwood yet" case (metadata zero).
-    /// Validation must reject it exactly as it does for sapling and orchard.
     #[test]
     fn nonzero_ironwood_tree_size_mismatch_is_rejected() {
         let compact_block = compact_block_with_ironwood_size(999);
@@ -772,9 +766,6 @@ mod tests {
         ));
     }
 
-    /// A server that does not serve ironwood data yet (metadata zero) must
-    /// not abort the scan when the wallet has calculated real ironwood
-    /// tree sizes, and vice versa.
     #[test]
     fn zero_ironwood_tree_size_mismatch_is_tolerated() {
         let compact_block = compact_block_with_ironwood_size(0);

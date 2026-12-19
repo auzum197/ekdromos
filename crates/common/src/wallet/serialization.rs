@@ -507,8 +507,6 @@ fn read_sapling_rseed<R: Read>(mut reader: R) -> std::io::Result<sapling_crypto:
     }
 }
 
-/// Reads the recipient, value, rho and rseed of an Orchard-protocol note and checks that they form a
-/// valid note.
 fn read_orchard_protocol_note_parts<R: Read>(
     mut reader: R,
     note_version: orchard::note::NoteVersion,
@@ -705,7 +703,6 @@ fn read_orchard_protocol_note<R: Read, P>(
     })
 }
 
-/// Shared writer for the Orchard-protocol note layout.
 fn write_orchard_protocol_note<W: Write, P>(
     note: &WalletNote<orchard::Note, orchard::note::Nullifier, P>,
     mut writer: W,
@@ -892,7 +889,6 @@ fn read_orchard_protocol_outgoing_note<R: Read, P>(
     })
 }
 
-/// Shared writer for the Orchard-protocol outgoing note layout.
 fn write_orchard_protocol_outgoing_note<W: Write, P>(
     note: &OutgoingNote<orchard::Note, P>,
     mut writer: W,
@@ -1247,7 +1243,6 @@ impl ShardTrees {
 mod tests {
     use super::*;
 
-    // Helper: build a minimal v1 NullifierMap byte blob (no ironwood BTreeMap).
     fn v1_nullifier_map_bytes() -> Vec<u8> {
         let mut out = Vec::new();
         out.write_u8(1).unwrap();
@@ -1263,7 +1258,6 @@ mod tests {
         assert!(map.ironwood.is_empty());
     }
 
-    // Helper: build a v0 TreeBounds byte blob (no ironwood tree sizes).
     fn v0_tree_bounds_bytes(
         sapling_initial: u32,
         sapling_final: u32,

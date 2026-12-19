@@ -88,15 +88,10 @@ async fn reload_wallet_from_file() {
     assert_eq!(ufvk_string, v_ufvk_string);
 }
 
-/// Returns true if `haystack` contains `needle` as a contiguous subsequence.
 fn contains_subsequence(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// End-to-end at-rest encryption. A plaintext wallet still loads with no passphrase (backward
-/// compat). Encrypting via the runtime setter and saving produces an envelope whose bytes never
-/// contain the raw seed. The encrypted file round-trips with the correct passphrase and rejects
-/// a wrong or absent one.
 #[test]
 fn encrypted_wallet_round_trip_and_backward_compat() {
     use crate::config::{Birthday, ChainType, WalletConfig};
@@ -121,7 +116,6 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
     )
     .unwrap();
 
-    // Backward compat: a plaintext save still loads with no passphrase.
     let mut serializer = WalletSerializer::new(None).unwrap();
     let plaintext = serializer
         .serialize_changes(&wallet)
@@ -133,7 +127,6 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
         WalletDb::read_encrypted(plaintext.as_slice(), network, None).unwrap();
     assert!(!reloaded_plain.is_encrypted());
 
-    // Encrypt an already-open wallet via the runtime setter, then save.
     let passphrase = "correct horse battery staple".to_string();
     serializer.set_passphrase(passphrase.clone()).unwrap();
     assert!(serializer.is_encrypted());
@@ -142,10 +135,8 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
         .unwrap()
         .expect("encrypted save produced bytes");
     assert!(is_encrypted(&encrypted));
-    // The raw seed entropy must not appear anywhere in the ciphertext.
     assert!(!contains_subsequence(&encrypted, &seed_entropy));
 
-    // Round-trip with the correct passphrase. The session is carried forward.
     let (reloaded, serializer) =
         WalletDb::read_encrypted(encrypted.as_slice(), network, Some(passphrase.clone()))
             .expect("decrypt with correct passphrase");
@@ -155,15 +146,12 @@ fn encrypted_wallet_round_trip_and_backward_compat() {
         seed_entropy
     );
 
-    // Wrong passphrase and missing passphrase both fail.
     assert!(
         WalletDb::read_encrypted(encrypted.as_slice(), network, Some("nope".to_string())).is_err()
     );
     assert!(WalletDb::read_encrypted(encrypted.as_slice(), network, None).is_err());
 }
 
-/// Encryption supplied at construction with a custom KDF memory cost is honored and recorded in
-/// the header, and the encrypted bytes round-trip (rejecting a wrong passphrase).
 #[test]
 fn construction_encryption_records_custom_memory_and_round_trips() {
     use crate::config::{Birthday, ChainType, WalletConfig};
@@ -175,8 +163,6 @@ fn construction_encryption_records_custom_memory_and_round_trips() {
     let seed = crate::testutils::vectors::seeds::CHIMNEY_BETTER_SEED;
     let passphrase = "a passphrase".to_string();
 
-    // Encrypt at construction with a non-default memory cost (32 MiB) to prove the chosen value
-    // is honored.
     let wallet = WalletDb::new(
         network,
         WalletConfig::MnemonicPhrase {
@@ -203,7 +189,6 @@ fn construction_encryption_records_custom_memory_and_round_trips() {
     let m_cost = u32::from_le_bytes(bytes[10..14].try_into().unwrap());
     assert_eq!(m_cost, 32 * 1024);
 
-    // Reload reuses the stored params and recovers the seed. A wrong passphrase fails.
     let (reloaded, _) = WalletDb::read_encrypted(bytes.as_slice(), network, Some(passphrase))
         .expect("decrypt with correct passphrase");
     assert!(reloaded.mnemonic().is_some());

@@ -20,8 +20,7 @@ use super::error::LightClientError;
 const SYNC_START_TIMEOUT: Duration = Duration::from_secs(3);
 
 impl LightClient {
-    /// Launches a task for syncing the wallet to the latest state of the block chain, storing the handle in the
-    /// `sync_handle` field.
+    /// Launches a background task to sync the wallet to the latest blockchain state.
     pub async fn sync(&mut self) -> Result<(), LightClientError> {
         if self.sync_mode() != SyncMode::NotRunning {
             return Err(LightClientError::SyncModeError(
@@ -56,9 +55,7 @@ impl LightClient {
                     let _ignore_sync_success = sync_result?;
                 }
                 PollReport::NotReady => {
-                    // this error should never be reached.
-                    // timeout only occurs when sync has returned an error so handle will always be ready.
-                    // cleans up sync handle and sets sync mode back to 'not running'.
+                    // Sync failed to leave NotRunning within SYNC_START_TIMEOUT, so abort and reset state.
                     if let Some(sync_handle) = self.sync_handle.take() {
                         sync_handle.abort();
                         let _ignore_cancelled = sync_handle.await;
@@ -67,8 +64,6 @@ impl LightClient {
                     return Err(LightClientError::SyncLaunchError);
                 }
                 PollReport::NoHandle => {
-                    // this error should never be reached.
-                    // sync handle must exist in this scope.
                     return Err(LightClientError::SyncLaunchError);
                 }
             }
@@ -139,7 +134,6 @@ impl LightClient {
         Ok(())
     }
 
-    /// Polls the sync task, returning [`self::PollReport`].
     pub fn poll_sync(&mut self) -> PollReport<SyncResult, SyncError<WalletError>> {
         if let Some(mut sync_handle) = self.sync_handle.take() {
             if let Some(sync_result) = sync_handle.borrow_mut().now_or_never() {
@@ -156,8 +150,6 @@ impl LightClient {
     }
 
     /// Awaits until sync has successfully completed or failed.
-    /// Returns [`pepper_sync::sync::SyncResult`] if successful.
-    /// Returns [`crate::lightclient::error::LightClientError`] on failure.
     ///
     /// Cancel safe: the sync task keeps running and its handle stays stored if this future is dropped.
     pub async fn await_sync(&mut self) -> Result<SyncResult, LightClientError> {

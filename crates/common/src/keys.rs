@@ -227,13 +227,13 @@ impl UnifiedKeyStore {
         Ok(UnifiedKeyStore::View(Box::new(ufvk)))
     }
 
-    /// Returns true if [`UnifiedKeyStore`] is of `Spend` variant
+    /// Returns true if the key store holds a spending key.
     #[must_use]
     pub fn is_spending_key(&self) -> bool {
         matches!(self, UnifiedKeyStore::Spend(_))
     }
 
-    /// Returns true if [`UnifiedKeyStore`] is of `Empty` variant
+    /// Returns true if the key store is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         matches!(self, UnifiedKeyStore::Empty)
@@ -916,7 +916,6 @@ impl TryFrom<u8> for TransparentScope {
 }
 
 /// Errors associated with key and address derivation
-// TODO: make error private as contains external crate types. have public API safe higher level error type i.e. WalletError.
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
     /// Error associated with standard IO

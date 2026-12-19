@@ -49,48 +49,35 @@ use super::{
 /// What a user needs to know about a wallet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalletSummary {
-    /// The ID, which the accounts of the wallet have.
     pub wallet_id: WalletId,
-    /// The name that the user gave. It can be empty.
     pub name: String,
-    /// The first block that can have a transaction of the wallet.
     pub birthday: BlockHeight,
-    /// Whether the user excluded the wallet from sync.
     pub is_paused: bool,
     /// The last block that the balance of the wallet includes. `None` before its first scan. The
     /// post-quantum transparent balance has its own height, see [`super::pq::PqBalance::scanned_height`].
     pub scanned_height: Option<BlockHeight>,
 }
 
-/// A wallet was not removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WalletRemovalError {
-    /// The client has no such wallet.
     #[error(transparent)]
     Unknown(#[from] UnknownWallet),
-    /// A client always has a wallet.
     #[error("the last wallet of a client cannot be removed")]
     LastWallet,
 }
 
-/// An account was not added to a wallet.
 #[derive(Debug, thiserror::Error)]
 pub enum AccountCreationError {
-    /// The client has no such wallet.
     #[error(transparent)]
     Unknown(#[from] UnknownWallet),
-    /// Only a seed derives accounts.
     #[error("the wallet has no seed")]
     NoSeed,
-    /// The wallet has the last ZIP 32 account.
     #[error("the wallet has the maximum number of accounts")]
     NoFreeAccount,
-    /// The keys or the first addresses were not derived.
     #[error(transparent)]
     Key(#[from] KeyError),
 }
 
-/// The client has no wallet with the ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the client has no wallet {0}")]
 pub struct UnknownWallet(pub WalletId);
@@ -108,13 +95,10 @@ pub struct LightWallet {
     chain_type: ChainType,
     /// The ID that the keys of the address maps have. [`WalletId::FIRST`] outside a client.
     wallet_id: WalletId,
-    /// The name that the user gave. It can be empty.
     pub(super) name: String,
-    /// The seed, stored as a zip339 mnemonic. `None` if the keys were imported without it.
+    /// BIP-39 mnemonic, or `None` for wallets imported without a seed.
     pub(super) mnemonic: Option<Mnemonic>,
-    /// The first block that can have a transaction of the keys.
     pub(super) birthday: BlockHeight,
-    /// Whether the user excluded the wallet from sync.
     pub(super) is_paused: bool,
     /// Empty if the wallet has only addresses that it watches.
     pub(super) unified_key_store: BTreeMap<AccountId, UnifiedKeyStore>,
@@ -127,7 +111,6 @@ pub struct LightWallet {
 }
 
 impl LightWallet {
-    /// A wallet without addresses.
     pub(super) fn new(
         chain_type: ChainType,
         mnemonic: Option<Mnemonic>,
@@ -148,7 +131,6 @@ impl LightWallet {
         }
     }
 
-    /// A wallet with the first `no_of_accounts` accounts of a seed phrase. It has the spending keys.
     pub fn from_mnemonic(
         chain_type: ChainType,
         phrase: &str,
@@ -171,7 +153,6 @@ impl LightWallet {
         Ok(wallet)
     }
 
-    /// A wallet with one account, which has the unified full viewing key `ufvk`.
     pub fn from_ufvk(
         chain_type: ChainType,
         ufvk: String,
@@ -199,9 +180,7 @@ impl LightWallet {
     /// A wallet that watches one transparent address, a `t1` or `t3` address on mainnet, without a
     /// key that derives it. [`Self::watch_transparent_address`] adds more.
     ///
-    /// A client finds its transactions only if transparent address discovery is on in the sync
-    /// settings, and a source can receive transparent addresses. If not, the import and the sync
-    /// fail with [`pepper_sync::error::SyncNeed`].
+    /// Syncing its transactions requires transparent address discovery.
     pub fn from_transparent_address(
         chain_type: ChainType,
         address: &str,
@@ -231,7 +210,6 @@ impl LightWallet {
         {
             return Err(WalletImportError::AlreadyInWallet(account_id));
         }
-        // the watched addresses have the indices of their sequence
         let index = u32::try_from(self.transparent_addresses.len())
             .ok()
             .and_then(NonHardenedChildIndex::from_index)
@@ -266,7 +244,6 @@ impl LightWallet {
         Ok(())
     }
 
-    /// Derives the next account of the seed, with its first addresses.
     pub fn add_account(&mut self) -> Result<AccountId, AccountCreationError> {
         let mnemonic = self.mnemonic.as_ref().ok_or(AccountCreationError::NoSeed)?;
         let last = self.unified_key_store.keys().next_back();
@@ -280,7 +257,6 @@ impl LightWallet {
         Ok(account)
     }
 
-    /// What recovers the wallet without its file, or `None` if it has no seed.
     #[must_use]
     pub fn recovery_info(&self) -> Option<RecoveryInfo> {
         Some(RecoveryInfo {
@@ -302,44 +278,37 @@ impl LightWallet {
         self.unified_key_store.is_empty() && !self.pq_receivers.is_empty()
     }
 
-    /// The network of the wallet.
     #[must_use]
     pub fn chain_type(&self) -> ChainType {
         self.chain_type
     }
 
-    /// The name that the user gave. It can be empty.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Sets the name that the user sees.
     pub fn set_name(&mut self, name: String) {
         self.name = name;
     }
 
-    /// The first block that can have a transaction of the wallet.
     #[must_use]
     pub fn birthday(&self) -> BlockHeight {
         self.birthday
     }
 
-    /// The seed phrase, if the wallet was made from one.
     #[must_use]
     pub fn mnemonic_phrase(&self) -> Option<String> {
         let mnemonic = self.mnemonic.as_ref()?;
         Some(mnemonic.phrase().to_string())
     }
 
-    /// The keys of each ZIP 32 account. A wallet that only watches addresses has none.
     pub fn accounts(&self) -> impl Iterator<Item = (AccountId, &UnifiedKeyStore)> {
         self.unified_key_store
             .iter()
             .map(|(account, keys)| (*account, keys))
     }
 
-    /// The unified full viewing key of an account in its ZIP 316 encoding.
     pub fn viewing_key(&self, account: AccountId) -> Result<String, KeyError> {
         let keys = self.account_keys(account)?;
         UnifiedFullViewingKey::try_from(keys)?
@@ -387,18 +356,15 @@ impl LightWallet {
             .map(|(id, address)| (id.account_id.account_id, id.address_index, address))
     }
 
-    /// The encoded transparent addresses that the wallet knows or watches.
     pub fn transparent_addresses(&self) -> impl Iterator<Item = &str> {
         self.transparent_addresses.values().map(String::as_str)
     }
 
-    /// The addresses of the watched post-quantum transparent receivers.
     pub fn pq_addresses(&self) -> impl Iterator<Item = UnifiedAddress> {
         let receivers = self.pq_receivers.values().flatten();
         receivers.map(PqReceiver::address)
     }
 
-    /// Whether the wallet has a seed or a spending key.
     #[must_use]
     pub fn has_spending_keys(&self) -> bool {
         let mut keys = self.unified_key_store.values();
@@ -411,7 +377,6 @@ impl LightWallet {
         !self.unified_key_store.is_empty() || !self.transparent_addresses.is_empty()
     }
 
-    /// Derives the addresses that every account with keys starts with.
     pub(super) fn add_first_addresses(&mut self, account: AccountId) -> Result<(), KeyError> {
         let account_id = self.wallet_id.account(account);
         let keys = self.account_keys(account)?;
@@ -471,7 +436,6 @@ impl LightWallet {
         self
     }
 
-    /// A copy without the seed and the spending keys.
     pub fn to_view_only(&self) -> Result<Self, KeyError> {
         let unified_key_store = self
             .unified_key_store
@@ -552,7 +516,6 @@ impl LightWallet {
                     .pq_receivers
                     .insert(account, record.pq_receivers);
             }
-            // an account that only watches addresses has no keys
             if !matches!(record.keys, UnifiedKeyStore::Empty) {
                 light_wallet.unified_key_store.insert(account, record.keys);
             }
@@ -560,7 +523,7 @@ impl LightWallet {
         Ok(light_wallet)
     }
 
-    /// The stored form. Only the index and the receivers of an address are stored.
+    /// Converts the wallet to its persistence record, storing derivation metadata rather than encoded addresses.
     pub(super) fn to_record(&self) -> WalletRecordRef<'_> {
         let with_addresses = self.transparent_addresses.keys();
         let accounts: BTreeSet<_> = self
@@ -621,7 +584,6 @@ impl LightWallet {
         }
     }
 
-    /// Each watched post-quantum transparent receiver with its key. `wallet_id` is the ID of this wallet.
     pub(super) fn pq_receiver_entries(
         &self,
         wallet_id: WalletId,
@@ -724,7 +686,6 @@ impl WalletDb {
         Ok(wallet.clone().with_id(WalletId::FIRST))
     }
 
-    /// [`Self::import_wallet`] of [`LightWallet::from_ufvk`].
     pub fn import_ufvk(
         &mut self,
         ufvk: String,
@@ -733,7 +694,6 @@ impl WalletDb {
         self.import_wallet(LightWallet::from_ufvk(self.chain_type, ufvk, birthday)?)
     }
 
-    /// [`Self::import_wallet`] of [`LightWallet::from_transparent_address`].
     pub fn import_transparent_address(
         &mut self,
         address: &str,
@@ -814,7 +774,6 @@ impl WalletDb {
         Ok(account)
     }
 
-    /// What recovers a wallet without its file, or `None` if it has no seed.
     pub fn recovery_info_of(
         &self,
         wallet_id: WalletId,
@@ -833,7 +792,6 @@ impl WalletDb {
         first.expect("a client always has a wallet")
     }
 
-    /// The wallets in the sequence of their IDs.
     pub fn wallets(&self) -> impl Iterator<Item = WalletSummary> {
         self.wallets
             .iter()
@@ -872,7 +830,6 @@ impl WalletDb {
         Some(scanned_height).filter(|height| *height >= light_wallet.birthday)
     }
 
-    /// Sets the name that the user sees. The wallet does not use it.
     pub fn rename_wallet(
         &mut self,
         wallet_id: WalletId,
@@ -901,8 +858,7 @@ impl WalletDb {
     /// Removes a wallet with its notes, coins and addresses. The transactions that only this wallet
     /// has are removed too. The last wallet of a client cannot be removed.
     ///
-    /// Sync must not run, because it can add data of the wallet again. Use
-    /// [`crate::lightclient::LightClient::remove_wallet`], which stops it.
+    /// Sync must not run, because it can add data of the wallet again.
     pub fn remove_wallet(&mut self, wallet_id: WalletId) -> Result<(), WalletRemovalError> {
         if !self.wallets.contains_key(&wallet_id) {
             return Err(UnknownWallet(wallet_id).into());
@@ -1058,8 +1014,6 @@ impl WalletDb {
         view.transaction_summaries(reverse_sort).await
     }
 
-    /// The events of [`Self::wallet_events`] for one wallet, see
-    /// [`Self::wallet_transaction_summaries`].
     pub async fn wallet_events_of(
         &self,
         wallet_id: WalletId,
@@ -1075,7 +1029,6 @@ impl WalletDb {
             .ok_or(UnknownWallet(wallet_id))
     }
 
-    /// Each account with its keys. A wallet with only post-quantum transparent receivers has none.
     pub fn accounts(&self) -> impl Iterator<Item = (WalletAccountId, &UnifiedKeyStore)> {
         self.wallets.iter().flat_map(|(wallet_id, light_wallet)| {
             light_wallet
@@ -1085,7 +1038,6 @@ impl WalletDb {
         })
     }
 
-    /// The keys of `account_id`.
     #[must_use]
     pub fn account_keys(&self, account_id: impl Into<WalletAccountId>) -> Option<&UnifiedKeyStore> {
         let account_id = account_id.into();
@@ -1095,7 +1047,6 @@ impl WalletDb {
             .get(&account_id.account_id)
     }
 
-    /// The stored unified addresses, which all have shielded receivers.
     pub(super) fn shielded_addresses(
         &self,
     ) -> impl Iterator<Item = (&UnifiedAddressId, &WalletUnifiedAddress)> {
@@ -1211,7 +1162,6 @@ pub fn deserialize_wallets(
         .collect()
 }
 
-/// The transactions that spend the notes of `wallet_id` in `notes`.
 fn spends_of<N>(notes: &[N], wallet_id: WalletId) -> impl Iterator<Item = Option<TxId>>
 where
     N: NoteInterface<KeyId = KeyId>,
@@ -1222,9 +1172,7 @@ where
         .map(OutputInterface::spending_transaction)
 }
 
-/// A note with its position in the note commitment tree.
 trait PositionedNote {
-    /// The position, if the note is of `wallet_id`.
     fn position_of(&self, wallet_id: WalletId) -> Option<Position>;
 }
 
@@ -1356,7 +1304,6 @@ mod tests {
         };
         assert_eq!(seed.accounts().count(), 2);
         assert!(seed.has_spending_keys() && seed.mnemonic_phrase().is_some());
-        // each account has its first address
         assert_eq!(seed.unified_addresses().count(), 2);
 
         assert_eq!(viewing.accounts().count(), 1);
@@ -1477,7 +1424,7 @@ mod tests {
         let refused = LightWallet::from_mnemonic(CHAIN, "not a phrase", NonZeroU32::MIN, birthday);
         assert!(matches!(refused, Err(WalletImportError::Mnemonic(_))));
     }
-    /// A seed derives accounts, each with its first addresses, and transparent addresses.
+
     #[test]
     fn seed_derives_accounts_and_addresses() {
         let mut wallet = seed_wallet(HOSPITAL_MUSEUM_SEED);
@@ -1526,7 +1473,6 @@ mod tests {
         ));
     }
 
-    /// A wallet without keys watches addresses of both kinds, and a wallet with keys watches none.
     #[test]
     fn wallet_without_keys_watches_addresses() {
         let other = seed_wallet(CHIMNEY_BETTER_SEED);

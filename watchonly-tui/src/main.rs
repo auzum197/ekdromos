@@ -41,7 +41,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Reads the first bytes of the wallet file to tell whether it is encrypted.
 fn wallet_file_is_encrypted(path: &std::path::Path) -> Result<bool, String> {
     let mut file =
         std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
@@ -166,7 +165,6 @@ async fn run(cli: Cli) -> Result<(), String> {
     let mut state = State::new(phase, now);
     state.ascii_qr = cli.ascii_qr;
 
-    // flag, then saved preference, then NO_COLOR, then the default
     let config_path = settings::default_path();
     let saved = config_path
         .as_deref()

@@ -1,8 +1,7 @@
-//! Contains structs for querying a database about notes.
+//! Query filters for wallet notes and coins.
 
 use zcash_protocol::{PoolType, ShieldedPool};
 
-/// Selects received notes by how they been spent
 #[derive(Clone, Copy)]
 pub struct OutputSpendStatusQuery {
     pub unspent: bool,
@@ -52,7 +51,6 @@ impl OutputSpendStatusQuery {
     }
 }
 
-/// Selects received notes by pool
 #[derive(Clone, Copy)]
 pub struct OutputPoolQuery {
     pub transparent: bool,
@@ -110,11 +108,9 @@ impl OutputPoolQuery {
     }
 }
 
-/// Selects received notes by any properties
+/// Matches outputs with any of the selected `spend_status` flags and any of the selected `pools`.
 #[derive(Clone, Copy)]
 pub struct OutputQuery {
-    /// selects spend status properties
-    /// the query is expected to match note with ANY of the specified `spend_stati` AND ANY of the specified pools
     pub spend_status: OutputSpendStatusQuery,
     pub pools: OutputPoolQuery,
 }
@@ -127,7 +123,6 @@ impl OutputQuery {
             pools: OutputPoolQuery::any(),
         }
     }
-    /// a query that only accepts unspent notes, from any pool.
     #[must_use]
     pub fn only_unspent() -> Self {
         Self {
@@ -140,7 +135,6 @@ impl OutputQuery {
         }
     }
 
-    /// build a query, specifying each stipulation
     #[must_use]
     pub fn stipulations(
         unspent: bool,

@@ -33,7 +33,6 @@ pub mod send;
 pub mod synthetic_wallet;
 pub mod vectors;
 
-// Re-export test dependencies for convenience
 pub use portpicker;
 pub use tempfile;
 
@@ -49,7 +48,7 @@ pub fn default_test_wallet_settings() -> WalletSettings {
     }
 }
 
-/// TODO: Add Doc Comment Here!
+/// Extracts Orchard, Sapling, and transparent full viewing keys from a unified keystore.
 #[must_use]
 pub fn build_fvks_from_unified_keystore(unified_keystore: &UnifiedKeyStore) -> [Fvk; 3] {
     let orchard_vk: orchard::keys::FullViewingKey = unified_keystore.try_into().unwrap();
@@ -68,7 +67,7 @@ pub fn build_fvks_from_unified_keystore(unified_keystore: &UnifiedKeyStore) -> [
     ]
 }
 
-/// TODO: doc comment
+/// Asserts that `lightclient` has a transaction summary matching `expected`.
 pub async fn assert_transaction_summary_exists(
     lightclient: &LightClient,
     expected: &TransactionSummary,
@@ -81,7 +80,7 @@ pub async fn assert_transaction_summary_exists(
     );
 }
 
-/// TODO: doc comment
+/// Returns whether `lightclient` has a transaction summary matching `transaction_summary`.
 pub async fn check_transaction_summary_exists(
     lightclient: &LightClient,
     transaction_summary: &TransactionSummary,
@@ -103,7 +102,7 @@ pub fn history_form(chain_type: crate::config::ChainType, encoded: &str) -> Stri
     ekdromos_common::keys::default_encoding(&chain_type, &address)
 }
 
-/// TODO: doc comment
+/// Asserts that two transaction summaries match across deterministic fields.
 pub fn assert_transaction_summary_equality(
     observed: &TransactionSummary,
     expected: &TransactionSummary,
@@ -114,11 +113,7 @@ pub fn assert_transaction_summary_equality(
     );
 }
 
-/// Transaction creation involves using a nonce, which means a non-deterministic txid.
-/// Datetime is also based on time of run.
-/// Check the other fields, except `ironwood_notes`, `outgoing_ironwood_notes` and
-/// `outgoing_transparent_coins`
-///   TODO:  seed random numbers in tests deterministically
+/// Compares two summaries while ignoring non-deterministic fields (`txid`, `datetime`) and fields omitted by legacy test fixtures.
 #[must_use]
 pub fn check_transaction_summary_equality(
     first: &TransactionSummary,
@@ -238,7 +233,7 @@ pub async fn sync_to_target_height(
     Ok(())
 }
 
-/// TODO: Add Doc Comment Here!
+/// `Read` wrapper that logs and records the byte count of each read call.
 pub struct RecordingReader<Reader> {
     from: Reader,
     read_lengths: Vec<usize>,
@@ -277,7 +272,7 @@ pub struct TxActionsCount {
     pub orchard_tx_actions: usize,
 }
 
-/// TODO: Add Doc Comment Here!
+/// Builds an `http://localhost:<port>` URI.
 pub fn port_to_localhost_uri(port: impl std::fmt::Display) -> http::Uri {
     format!("http://localhost:{port}").parse().unwrap()
 }
@@ -301,8 +296,7 @@ pub fn int_to_pooltype(int: i32) -> PoolType {
     }
 }
 
-/// helperized test print.
-/// if someone figures out how to improve this code it can be done in one place right here.
+/// Logs `text` with the current timestamp.
 pub fn timestamped_test_log(text: &str) {
     tracing::info!("{}: {}", crate::utils::now(), text);
 }
@@ -310,7 +304,7 @@ pub fn timestamped_test_log(text: &str) {
 #[allow(unused_macros)]
 macro_rules! build_method {
     ($name:ident, $localtype:ty) => {
-        #[doc = "Set the $name field of the builder."]
+        #[doc = concat!("Set the `", stringify!($name), "` field of the builder.")]
         pub fn $name(&mut self, $name: $localtype) -> &mut Self {
             self.$name = Some($name);
             self

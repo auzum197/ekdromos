@@ -42,10 +42,8 @@ pub fn one_to_one(
     }
     if change {
         if orchard_inputs + orchard_outputs == 0 {
-            // sapling change
             sapling_outputs += 1;
         } else {
-            //orchard change
             orchard_outputs += 1;
         }
     }

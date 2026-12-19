@@ -2,13 +2,9 @@
 //!
 //! A theme maps the interface's semantic roles (muted text, positive amounts, the Orchard pool,
 //! and so on) to colours. Views ask for roles, never for colours, so every theme covers every
-//! screen. Palettes are taken from each theme's official source:
+//! screen.
 //!
-//! - Catppuccin: `catppuccin/palette` `palette.json`
-//! - Gruvbox: `morhetz/gruvbox`, as shipped in the `jdinhlife.gruvbox` editor theme
-//! - Nord: `arcticicestudio/nord`, with the brightened comment grey from `nord-vim`
-//! - Vitesse: `antfu/vscode-theme-vitesse`, translucent colours pre-blended over the background
-//! - Vercel: the Geist design system tokens from `vercel.com/geist/colors`
+//! Palettes follow each theme's upstream specification.
 
 use ratatui::style::{Color, Modifier, Style};
 
@@ -41,7 +37,7 @@ impl ColorDepth {
         }
     }
 
-    /// Parses the `--color-depth` flag. `None` means detect.
+    /// Parses a colour-depth name. `None` means auto-detect.
     pub fn from_flag(value: &str) -> Option<Self> {
         match value {
             "24bit" | "truecolor" => Some(ColorDepth::TrueColor),
@@ -58,29 +54,24 @@ const fn rgb(hex: u32) -> Rgb {
     Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-/// One colour per semantic role. Transparent-pool text uses `fg`: the only pool without
-/// privacy gets no colour of its own.
+/// One colour per semantic role.
 #[derive(Clone, Copy, Debug)]
 struct Palette {
-    /// Screen background.
     bg: Rgb,
-    /// Background of the highlighted row.
+    /// Highlighted surface.
     surface: Rgb,
-    /// Body text.
     fg: Rgb,
     /// Labels, hints, and secondary text.
     muted: Rgb,
-    /// Separator lines and diagram wires.
+    /// Rules and dividers.
     border: Rgb,
-    /// Titles, key names, and the transaction box.
+    /// Primary emphasis.
     accent: Rgb,
-    /// Incoming value, success.
     positive: Rgb,
-    /// Outgoing value, failure.
     negative: Rgb,
     /// Pending state and notices.
     warning: Rgb,
-    /// Transaction ids and addresses.
+    /// Identifiers and references.
     info: Rgb,
     orchard: Rgb,
     ironwood: Rgb,
@@ -354,9 +345,7 @@ pub const THEMES: &[ThemeDef] = &[
     },
 ];
 
-/// Used when nothing else picks a theme.
 pub const DEFAULT_THEME: &str = "gruvbox-dark";
-/// Used when `NO_COLOR` is set and nothing more explicit picks a theme.
 pub const NO_COLOR_THEME: &str = "mono";
 
 pub fn index_of(id: &str) -> Option<usize> {
@@ -387,7 +376,7 @@ pub struct Theme {
     pub muted: Style,
     pub border: Style,
     pub accent: Style,
-    /// Accent, bold. Screen titles and section headings.
+    /// Screen titles and section headings.
     pub title: Style,
     pub selection: Style,
     pub positive: Style,
@@ -447,7 +436,6 @@ impl Theme {
             warning: fg(p.warning),
             info: fg(p.info),
             cursor: Style::new().bg(c(p.accent)).fg(c(p.bg)),
-            // warm at the top, settling into the accent at the baseline
             balance: std::array::from_fn(|row| c(mix(p.warning, p.accent, row as f64 / 6.0))),
             pools: [
                 fg(p.orchard),
@@ -533,7 +521,6 @@ fn qr_style(p: &Palette, depth: ColorDepth) -> Style {
     } else {
         (p.fg, p.bg)
     };
-    // 8% per step; 60 steps reach black and white from anywhere, which is 21:1
     for _ in 0..60 {
         if contrast(shown(ink), shown(paper)) >= QR_CONTRAST {
             break;
@@ -563,7 +550,6 @@ pub fn contrast(a: Rgb, b: Rgb) -> f64 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
-/// Moves `from` towards `to` by the fraction `t`.
 fn mix(from: Rgb, to: Rgb, t: f64) -> Rgb {
     let step = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as u8;
     Rgb(step(from.0, to.0), step(from.1, to.1), step(from.2, to.2))
@@ -589,8 +575,7 @@ pub fn ansi256_rgb(index: u8) -> Rgb {
     }
 }
 
-/// The colours the picker shows for a theme: its background and eight role colours. `None`
-/// for the monochrome theme.
+/// Background and representative role colours for the theme picker, or `None` for monochrome.
 pub fn swatch(index: usize, depth: ColorDepth) -> Option<(Color, Vec<Color>)> {
     match THEMES.get(index)?.kind {
         Kind::Palette(p) => Some((

@@ -1,7 +1,4 @@
-//! The scan scheduler: [`SyncState`] and every operation on its scan ranges.
-//!
-//! Nothing here touches the wallet or the network. Callers in [`super::state`] and [`super`] fetch what the
-//! scheduler needs and pass it in as values.
+//! Pure scan-range scheduler (`SyncState`) with no wallet or network I/O.
 
 use std::{collections::BTreeSet, ops::Range};
 
@@ -28,20 +25,10 @@ const NARROW_SCAN_AREA: u32 = 10_000;
 #[derive(Debug, Clone)]
 pub struct SyncState {
     scan_ranges: Vec<ScanRange>,
-    /// The block ranges that contain all sapling outputs of complete sapling shards.
-    ///
-    /// There is an edge case where a range may include two (or more) shards. However, this only occurs when the lower
-    /// shards are already scanned so will cause no issues when punching in the higher scan priorites.
+    // Block ranges covering complete shards per pool. A range may span multiple shards only when
+    // the lower shards are already scanned, so raising scan priority on it is safe.
     sapling_shard_ranges: Vec<Range<BlockHeight>>,
-    /// The block ranges that contain all orchard outputs of complete orchard shards.
-    ///
-    /// There is an edge case where a range may include two (or more) shards. However, this only occurs when the lower
-    /// shards are already scanned so will cause no issues when punching in the higher scan priorites.
     orchard_shard_ranges: Vec<Range<BlockHeight>>,
-    /// The block ranges that contain all ironwood outputs of complete ironwood shards.
-    ///
-    /// There is an edge case where a range may include two (or more) shards. However, this only occurs when the lower
-    /// shards are already scanned so will cause no issues when punching in the higher scan priorites.
     ironwood_shard_ranges: Vec<Range<BlockHeight>>,
     /// Scan targets for relevant transactions to the wallet.
     scan_targets: BTreeSet<ScanTarget>,
@@ -111,7 +98,7 @@ impl SyncState {
     }
 
     /// Returns the block height at which all blocks equal to and below this height are scanned.
-    /// Returns `None` if `self.scan_ranges` is empty.
+    /// Returns `None` if no scan ranges exist.
     #[must_use]
     pub fn fully_scanned_height(&self) -> Option<BlockHeight> {
         if let Some(scan_range) = self
@@ -129,7 +116,7 @@ impl SyncState {
 
     /// Returns the highest block height that has been scanned.
     /// If no scan ranges have been scanned, returns the block below the wallet birthday.
-    /// Returns `None` if `self.scan_ranges` is empty.
+    /// Returns `None` if no scan ranges exist.
     #[must_use]
     pub fn highest_scanned_height(&self) -> Option<BlockHeight> {
         if let Some(last_scanned_range) = self.scanned_ranges().next_back() {
@@ -139,8 +126,7 @@ impl SyncState {
         }
     }
 
-    /// Returns the wallet birthday or `None` if `self.scan_ranges` is empty.
-    ///
+    /// Returns the wallet birthday or `None` if no scan ranges exist.
     #[must_use]
     pub fn wallet_birthday(&self) -> Option<BlockHeight> {
         self.scan_ranges
@@ -148,7 +134,7 @@ impl SyncState {
             .map(|range| range.block_range().start)
     }
 
-    /// Returns the last known chain height to the wallet or `None` if `self.scan_ranges` is empty.
+    /// Returns the last known chain height to the wallet or `None` if no scan ranges exist.
     #[must_use]
     pub fn last_known_chain_height(&self) -> Option<BlockHeight> {
         self.scan_ranges
@@ -205,8 +191,7 @@ impl SyncState {
     /// If no shard range exists for the given `block_height`, return the range of the incomplete shard at the chain tip.
     /// If `block_height` contains note commitments from multiple shards, return the block range of all of those shards combined.
     ///
-    /// If `shielded_protocol` is `None`, return the surrounding `NARROW_SCAN_AREA` blocks starting from the
-    /// closest lower multiple of `NARROW_SCAN_AREA` to `block_height`.
+    /// When `shielded_protocol` is `None`, returns the narrow scan window around `block_height`.
     fn determine_block_range(
         &self,
         consensus_parameters: &impl consensus::Parameters,
@@ -247,7 +232,6 @@ impl SyncState {
                     }
                 }
                 ShieldedPool::Ironwood => {
-                    // Treat a missing NU6.3 activation height as not active.
                     if consensus_parameters
                         .activation_height(consensus::NetworkUpgrade::Nu6_3)
                         .is_none_or(|activation| block_height < activation)
@@ -792,15 +776,9 @@ impl SyncStateOps for SyncState {
                 // the `first_unscanned_range` may have `Scanning` priority here as we must select a `ScannedWithoutMapping` range only when all ranges below are `Scanned`. if a `ScannedwithoutMapping` range is selected and completes *before* a lower range that is currently `Scanning`, the nullifiers will need to be discarded and re-fetched afterwards. so this avoids a race condition that results in a sync inefficiency.
                 (first_unscanned_index, first_unscanned_range.clone())
             } else {
-                // scan ranges are sorted from lowest to highest priority.
-                // scan ranges with the same priority are sorted in block height order.
-                // the highest priority scan range is then selected from the end of the list, the highest priority with highest
-                // starting block height.
-                // if the highest priority is `Historic` the range with the lowest starting block height is selected instead.
-                // if nullifiers are not being mapped to the wallet's main nullifier map due to performance constraints
-                // (`nullifier_map_limit_exceeded` is set `true`) then the range with the highest priority and lowest starting block
-                // height is selected to allow notes to be spendable quickly on rescan, otherwise spends would not be detected as nullifiers will be temporarily discarded.
-                // TODO: add this documentation of performance levels and order of scanning to pepper-sync doc comments
+                // When `nullifier_map_limit_exceeded` is true, select the lowest starting block
+                // height at the highest priority so notes become spendable quickly on rescan while
+                // nullifiers are temporarily discarded.
                 let mut scan_ranges_priority_sorted: Vec<(usize, ScanRange)> =
                     self.scan_ranges.iter().cloned().enumerate().collect();
                 if nullifier_map_limit_exceeded {
@@ -815,12 +793,8 @@ impl SyncStateOps for SyncState {
                     .map(|(index, highest_priority_range)| {
                         if highest_priority_range.priority() == ScanPriority::Historic {
                             if nullifier_map_limit_exceeded {
-                                // in this case, scan ranges are already sorted from highest to lowest and we are selecting
-                                // the last range (lowest range with historic priority)
                                 (*index, highest_priority_range.clone())
                             } else {
-                                // in this case, scan ranges are sorted from lowest to highest and we are selecting
-                                // the lowest range with historic priority
                                 scan_ranges_priority_sorted
                                     .iter()
                                     .find(|(_, range)| range.priority() == ScanPriority::Historic)
@@ -842,10 +816,7 @@ impl SyncStateOps for SyncState {
             return None;
         }
 
-        // historic scan ranges can be larger than a shard block range so must be split out.
-        // otherwise, just set the scan priority of selected range to `Scanning`.
-        // if the selected range is of `ScannedWithoutMapping` priority, set the range to `RefetchingNullifiers` priority
-        // instead of `Scanning`.
+        // Historic ranges can span multiple shards, so split out one shard at a time.
         let selected_block_range = match selected_priority {
             ScanPriority::Historic => {
                 let shard_block_range = self.determine_block_range(
@@ -986,29 +957,24 @@ fn split_out_scan_range(
     if let Some((lower_range, higher_range)) = scan_range.split_at(block_range.start) {
         split_ranges.push(lower_range);
         if let Some((middle_range, higher_range)) = higher_range.split_at(block_range.end) {
-            // `scan_range` is split at the upper and lower bound of `block_range`
             split_ranges.push(ScanRange::from_parts(
                 middle_range.block_range().clone(),
                 scan_priority,
             ));
             split_ranges.push(higher_range);
         } else {
-            // `scan_range` is split only at the lower bound of `block_range`
             split_ranges.push(ScanRange::from_parts(
                 higher_range.block_range().clone(),
                 scan_priority,
             ));
         }
     } else if let Some((lower_range, higher_range)) = scan_range.split_at(block_range.end) {
-        // `scan_range` is split only at the upper bound of `block_range`
         split_ranges.push(ScanRange::from_parts(
             lower_range.block_range().clone(),
             scan_priority,
         ));
         split_ranges.push(higher_range);
     } else {
-        // `scan_range` is not split as it is fully contained within `block_range`
-        // only scan priority is updated
         split_ranges.push(ScanRange::from_parts(
             scan_range.block_range().clone(),
             scan_priority,
@@ -1673,15 +1639,10 @@ mod tests {
 
     #[test]
     fn chain_tip_priority_confined_to_tip_when_ironwood_shards_are_empty() {
-        // A wallet with a long history: birthday (1_000) far below the chain tip (20_000).
         let mut sync_state = sync_state_with_ranges(1_000, 20_000);
 
-        // Sapling and orchard have complete shards reaching near the tip, so their
-        // incomplete tip shards start close to the chain tip (17_999 and 18_499).
         sync_state.sapling_shard_ranges = vec![h(1_000)..h(18_000)];
         sync_state.orchard_shard_ranges = vec![h(1_000)..h(18_500)];
-        // Ironwood shard ranges are empty: a tolerated server condition, and the
-        // universal state on every network immediately after NU6.3 activation.
         assert!(sync_state.ironwood_shard_ranges.is_empty());
 
         sync_state.set_chain_tip_scan_range(&TIP_ACTIVATION_NETWORK, h(20_000));
@@ -1694,10 +1655,6 @@ mod tests {
             .min()
             .expect("chain tip punch should mark at least one range");
 
-        // The chain-tip region must stay confined near the tip. The lowest
-        // legitimate anchor is the sapling incomplete tip shard start (17_999);
-        // an ironwood fallback may reach no lower than the NU6.3 activation
-        // height (19_000). It must never flood down to the wallet birthday.
         assert!(
             chain_tip_start >= h(17_999),
             "ChainTip priority flooded down to {chain_tip_start} (wallet birthday is 1_000); \

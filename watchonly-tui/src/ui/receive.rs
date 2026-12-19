@@ -32,7 +32,6 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
     draw_if_agreed(frame, area, state, t, address);
 }
 
-/// The address, or the question that the user must answer before it is shown.
 pub fn draw_if_agreed(
     frame: &mut Frame,
     area: Rect,
@@ -67,7 +66,6 @@ pub fn draw_if_agreed(
     );
 }
 
-/// The field for a list of post-quantum transparent receivers.
 pub fn draw_pq_import(
     frame: &mut Frame,
     area: Rect,
@@ -99,8 +97,7 @@ pub fn draw_pq_import(
     );
 }
 
-/// The address with a short note, and its QR code beside it when there is room, below it
-/// otherwise. When the code fits nowhere, the text takes the whole width and says so.
+/// Renders the address and, space permitting, its QR code.
 fn draw_address(frame: &mut Frame, area: Rect, state: &State, t: &Theme, address: &AddressRow) {
     let ascii = state.ascii_qr;
     // Themed QR codes use high-contrast versions of the theme's own tones. The ASCII fallback
@@ -169,7 +166,6 @@ fn draw_address(frame: &mut Frame, area: Rect, state: &State, t: &Theme, address
     }
 }
 
-/// Title, one note that matters, and the address wrapped to `width`.
 fn address_text(state: &State, t: &Theme, address: &AddressRow, width: u16) -> Vec<Line<'static>> {
     let mut text = vec![Line::styled(
         match address.kind {
@@ -195,7 +191,6 @@ fn address_text(state: &State, t: &Theme, address: &AddressRow, width: u16) -> V
         AddressKind::Unified { .. } => {
             Line::styled(address.kind.describe().replace('+', " and "), t.muted)
         }
-        // what the owner should know before handing it out
         AddressKind::Transparent { .. } | AddressKind::PqTransparent { .. } => {
             Line::styled("Public: anyone can see what is paid to it.", t.warning)
         }

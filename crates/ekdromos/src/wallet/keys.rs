@@ -20,7 +20,7 @@ use crate::address_signature::{AddressSigner, SignError};
 
 pub use pepper_sync::keys::{WalletAccountId, WalletId};
 
-/// Re-exported from `ekdromos_common::keys`.
+/// Unified keys, addresses, and ZIP 316 revisions.
 pub mod unified {
     pub use ekdromos_common::keys::{
         DEFAULT_ADDRESS_REVISION, ReceiverSelection, Revision, UnifiedAddressId,
@@ -60,7 +60,6 @@ pub mod unified {
             Self { address, revision }
         }
 
-        /// The receivers of the address.
         #[must_use]
         pub fn address(&self) -> &UnifiedAddress {
             &self.address
@@ -471,7 +470,6 @@ impl WalletDb {
         })
     }
 
-    /// Returns the address identifier if the given `address` is one of the wallet's derived addresses.
     #[must_use]
     pub fn is_transparent_wallet_address(
         &self,
@@ -527,7 +525,6 @@ impl WalletDb {
         None
     }
 
-    /// Returns the unified address and id if `address` matches an sapling receiver in the wallet's unified address list.
     #[must_use]
     pub fn is_sapling_address_in_unified_addresses(
         &self,
@@ -538,7 +535,6 @@ impl WalletDb {
             .map(|(id, unified_address)| (*id, unified_address.address().clone()))
     }
 
-    /// Returns the unified address and id if `address` matches an orchard receiver in the wallet's unified address list.
     #[must_use]
     pub fn is_orchard_address_in_unified_addresses(
         &self,

@@ -734,9 +734,7 @@ where
     Ok(())
 }
 
-/// Converts and adds the nullifiers from a transaction to the nullifier map.
-///
-/// `txid` is used instead of `transaction.txid()` due to darkside testing bug.
+/// Inserts transaction nullifiers into `nullifier_map` using the supplied `txid` (which may differ from `transaction.txid()`).
 fn collect_nullifiers(
     nullifier_map: &mut NullifierMap,
     block_height: BlockHeight,
@@ -793,7 +791,6 @@ fn collect_nullifiers(
     }
 }
 
-/// Adds the outpoints from a transparent bundle to the outpoint map.
 fn collect_outpoints<A: TransparentAuthorization>(
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
     txid: TxId,

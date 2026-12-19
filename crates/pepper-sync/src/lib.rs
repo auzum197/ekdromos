@@ -23,47 +23,16 @@ Pepper-sync is a rust-based sync engine library for wallets operating on the zca
 - Coin - transparent output.
 
 ## Initialization
-1. Launch the mempool monitor for scanning transactions in the mempool.
-2. Run transparent address discovery, creating scan targets for any previously unscanned transactions containing inputs or outputs related to transparent addresses generated from the wallet's keys or stored in the wallet, up to the configured gap limit.
-3. Fetch subtree metadata from the server for shard range scanning and add the initial frontiers to the wallet's shard trees.
-4. Create a new scan range from [wallet height + 1] to chain height. For first time sync, wallet height is [wallet birthday - 1].
-5. Update wallet height to chain height.
-6. Uses scan targets from transparent address discovery and targetted scanning to set "found note" priority ranges.
-7. Finds the upper range bound of the latest orchard and sapling shard ranges and splits the scan range at the lowest height of the two, setting the upper scan range to priority "chain tip". This ensures that both the sapling and orchard note commitments are scanned in the latest incomplete shard at the chain tip.
-8. Set the first 10 blocks after the highest previously scanned blocks to "verify" priority to check for re-org.
+At session start the engine launches the mempool monitor, discovers transparent addresses and their relevant transactions, fetches subtree metadata to seed shard trees and initial frontiers, extends scan ranges from the wallet height (or birthday minus one on first sync) up to the chain height, prioritizes scan targets and the chain tip, and schedules a verification window above the highest previously scanned block to check for re-orgs.
 
 ## Scanning
-1. If the "batcher" task is idle, set the highest priority scan range to "Scanning" priority and send it to the "batcher" task. If the scan priority is "Historic", first split an orchard shard range off the lower end. If the lowest unscanned range is of "ScannedWithoutMapping" priority, prioritize this range and set it to "RefetchingNullifiers" priority. If all scan ranges in the wallet's sync state are "scanned", shutdown the sync process.
-2. Batch the scan range:
-  2a. Stream compact blocks from server until a fixed threshold of outputs is reached. If the entire scan range is batched, the "batcher" task goes idle.
-  2b. Store the batch and wait until it is taken by an idle "scan worker" before returning to step 2a
-3. Scan each batch:
-  3a. Check block hash and height continuity
-  3b. Collect all inputs in each compact block to populate the nullifier maps and outpoint maps for spend detection
-  3c. Trial decrypt all notes in each compact block
-  3d. Fetch and scan full transactions containing any successfully decrypted notes, creating wallet transactions
-  3e. Derive the nullifier and position of each successfully decrypted note
-  3f. Calculate the note commitment leaf and shard tree retention for each successfully decrypted note
-  3g. Create wallet blocks from compact blocks
-  3h. Send scan results back to main sync task for processing
-4. Process scan results:
-  4a. Set surrounding shard ranges of all incoming notes to "found note" to prioritize their spendability
-  4b. Discover unified addresses not known to the wallet but in use on chain
-  4c. Add wallet transactions (containing wallet notes and coins) to the wallet
-  4d. Add nullifiers to the wallet's nullifier map
-  4e. Add outpoints, to the wallet's outpoint map
-  4f. Update the wallet's shard trees
-  4g. Check output id of all coins in wallet against the outpoint map. If a spend is found, update the coin's spend status and set the surrounding narrow range of blocks to "found note" priority
-  4h. Check derived nullifiers of all notes in wallet against the nullifier map. If a spend is found, update the note's spend status and set the surrounding shard range of its corresponding shielded protocol to "found note" priority
-  4i. Add wallet blocks to the wallet. Only retaining blocks at scan ranges bounds, blocks containing relevant transactions to the wallet or blocks within the max verification window of the highest scanned block in the wallet
-  4j. Set the scan range containing the batch of scanned blocks to "scanned" priority
-  4k. Merge all adjacent scanned ranges together
-  4l. Clean wallet of data that is no longer relevant
-5. Scan mempool transactions.
-6. Repeat all steps.
+Scanning runs as a three-stage pipeline alongside mempool monitoring:
+- Batching: selects the highest-priority scan range (splitting historic ranges by shard or prioritizing nullifier refetches when needed) and streams compact blocks or nullifiers into bounded output batches.
+- Workers: verify block continuity, collect spend inputs, trial-decrypt shielded outputs, fetch and scan relevant full transactions, and build located note-commitment trees in parallel.
+- Commit: updates wallet transactions, shard trees, nullifier and outpoint maps, spend statuses, and retained blocks, then merges scanned ranges and prunes irrelevant data until all ranges are scanned.
 
 ## Verification
-After the sync process is initialized, it will be in a state of verification, only scanning ranges of "verify" priority to check for re-orgs. If a continuity check fails, it will set the 10 blocks below the current "verify" scan range to "verify" and truncate the wallet data. This will repeat until the continuity checks passes - proceeding to scan all other scan ranges - or the maximum verification window is exceeded, returning an error.
+After the sync process is initialized, it will be in a state of verification, only scanning ranges of "verify" priority to check for re-orgs. If a continuity check fails, it will set a verification window below the current "verify" scan range to "verify" and truncate the wallet data. This will repeat until the continuity check passes, proceeding to scan all other scan ranges, or the maximum verification window is exceeded, returning an error.
 
 ## Configuration
 ### Transparent Address Discovery
@@ -71,16 +40,7 @@ After the sync process is initialized, it will be in a state of verification, on
 - Scopes - whether external, internal and/or refund (a.k.a ephemeral) addresses will be discovered and relevant transactions scanned.
 
 ### Performance Level
-- Low
--- Number of outputs per batch is quartered
--- Nullifier map only contains chain tip
-- Medium
--- Nullifier map only contains chain tip
-- High
--- Nullifier map has a large maximum size
-- Maximum
--- Number of outputs per batch is quadrupled
--- Nullifier map has no maximum size
+Trades memory footprint and batch size against scan throughput and spend-detection speed by scaling output batch sizes and nullifier map limits. See [`config::PerformanceLevel`].
 
 "#]
 #![doc = r"

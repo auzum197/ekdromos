@@ -512,7 +512,7 @@ impl Collected {
         }
     }
 
-    /// Chain progress of an response that grows with the chain.
+    /// Chain progress of a response that grows with the chain.
     fn size(&self) -> Option<u64> {
         match self {
             Collected::Tip(tip) => Some(u64::from(u32::from(tip.height))),

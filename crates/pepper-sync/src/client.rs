@@ -124,9 +124,7 @@ async fn next_stream_item<T>(
     }
 }
 
-/// Fetch requests are created and sent to the [`crate::client::fetch::fetch`] task when a connection to the server is required.
-///
-/// Each variant includes a [`tokio::sync::oneshot::Sender`] for returning the fetched data to the requester.
+/// Requests sent to the fetch task for server data.
 pub enum FetchRequest {
     /// Gets the height of the blockchain from the server.
     ChainTip(oneshot::Sender<Result<BlockId, ServerError>>),
@@ -187,9 +185,6 @@ pub enum FetchRequest {
     ),
 }
 
-/// Gets the height and the hash of the chain tip from the server.
-///
-/// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
 pub(crate) async fn get_chain_tip(
     fetch_request_sender: UnboundedSender<FetchRequest>,
 ) -> Result<BlockId, ServerError> {
@@ -207,9 +202,6 @@ pub(crate) async fn get_chain_tip(
     Ok(chain_tip)
 }
 
-/// Gets the compact block of the given block height from the server.
-///
-/// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
 pub(crate) async fn get_compact_block(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     block_height: BlockHeight,
@@ -229,9 +221,7 @@ pub(crate) async fn get_compact_block(
     Ok(block)
 }
 
-/// Gets the specified range of compact blocks from the server (end exclusive).
-///
-/// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
+/// Streams compact blocks for an end-exclusive range.
 pub(crate) async fn get_compact_block_range(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     block_range: Range<BlockHeight>,
@@ -253,9 +243,7 @@ pub(crate) async fn get_compact_block_range(
     Ok(block_stream)
 }
 
-/// Gets the specified range of nullifiers from the server (end exclusive).
-///
-/// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
+/// Streams block nullifiers for an end-exclusive range.
 pub(crate) async fn get_nullifier_range(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     block_range: Range<BlockHeight>,
@@ -275,10 +263,7 @@ pub(crate) async fn get_nullifier_range(
     Ok(block_stream)
 }
 
-/// Gets the specified range of compact blocks with post-quantum transparent data only (end
-/// exclusive).
-///
-/// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
+/// Fetches compact blocks with post-quantum transparent data only for an end-exclusive range.
 #[cfg(not(feature = "darkside_test"))]
 pub(crate) async fn get_pq_blocks(
     fetch_request_sender: UnboundedSender<FetchRequest>,
@@ -314,10 +299,6 @@ pub(crate) async fn get_pq_blocks(
     }
 }
 
-/// Gets the stream of shards (subtree roots)
-/// from the server.
-///
-/// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
 #[cfg(not(feature = "darkside_test"))]
 pub(crate) async fn get_subtree_roots(
     fetch_request_sender: UnboundedSender<FetchRequest>,
@@ -365,9 +346,6 @@ pub(crate) async fn get_subtree_roots(
     Ok(subtree_roots)
 }
 
-/// Gets the frontiers for a specified block height.
-///
-/// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
 pub(crate) async fn get_frontiers(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     block_height: BlockHeight,
@@ -398,9 +376,6 @@ pub(crate) async fn get_boundary_frontiers(
     Ok(tree_state.map(Into::into))
 }
 
-/// Gets a full transaction for a specified txid.
-///
-/// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
 pub(crate) async fn get_transaction_and_block_height(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     consensus_parameters: &impl consensus::Parameters,
@@ -471,10 +446,6 @@ pub(crate) async fn get_transactions_among_decoys(
         .map_err(|_| ServerError::FetcherDropped)?
 }
 
-/// Gets the heights and IDs of the transactions relevant to a given `transparent address` in the specified
-/// `block_range`.
-///
-/// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
 #[cfg(not(feature = "darkside_test"))]
 pub(crate) async fn get_transparent_address_transactions(
     fetch_request_sender: UnboundedSender<FetchRequest>,

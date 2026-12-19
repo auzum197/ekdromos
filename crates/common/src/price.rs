@@ -1,4 +1,4 @@
-//! ZEC price data stored in the wallet file. The fetch that fills it is in `ekdromos::price`.
+//! ZEC price data stored in the wallet file.
 
 use std::{
     collections::HashSet,
@@ -24,10 +24,8 @@ pub struct Price {
 pub struct PriceList {
     current_price: Option<Price>,
     /// Historical price data by day.
-    // TODO: currently unused
     daily_prices: Vec<Price>,
     /// Time of last historical price update in seconds.
-    // TODO: currently unused
     time_historical_prices_last_updated: Option<u32>,
 }
 
@@ -76,7 +74,6 @@ impl PriceList {
     /// Prunes historical price list to only retain prices for the days containing `transaction_times`.
     ///
     /// Will not remove prices above or equal to the `prune_below` threshold.
-    // TODO: under development
     pub fn prune(&mut self, transaction_times: Vec<u32>, prune_below: u32) {
         let mut relevant_days = HashSet::new();
 

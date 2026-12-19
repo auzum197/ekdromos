@@ -3,8 +3,6 @@ use zcash_protocol::{TxId, value::Zatoshis};
 
 use super::error::ConversionError;
 
-/// Converts txid from hex-encoded `&str` to `zcash_primitives::transaction::TxId`.
-///
 /// `TxId` byte order is displayed in the reverse order to how it's encoded.
 pub fn txid_from_hex_encoded_str(txid: &str) -> Result<TxId, ConversionError> {
     let txid_bytes = hex::decode(txid).map_err(ConversionError::DecodeHexFailed)?;

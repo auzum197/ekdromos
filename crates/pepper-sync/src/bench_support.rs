@@ -17,8 +17,7 @@ use crate::wallet::ShardTrees;
 use crate::wallet::traits::insert_located_trees;
 use crate::witness::build_located_trees;
 
-/// The located-tree chunk size the engine uses at `PerformanceLevel::Maximum`
-/// (`max_batch_outputs / 8` = `2^15 / 8`).
+/// Located-tree chunk size matching `Maximum` performance level.
 pub const MAXIMUM_LOCATED_TREE_SIZE: usize = 4096;
 
 /// Wall-clock split of a synthetic commit, mirroring the live `ScanTiming` `tree`/`commit`
@@ -31,11 +30,7 @@ pub struct CommitTiming {
     pub insert: Duration,
 }
 
-/// Builds synthetic sapling leaves and retentions matching what the real scanner produces:
-/// `outputs` note commitments spread across `blocks` blocks, a `Retention::Checkpoint` on each
-/// block's last leaf (as `set_checkpoint_retentions` does), and `Retention::Marked` on the given
-/// output positions. Leaf values are distinct, like real commitments. They were measured not to
-/// affect insert and prune cost, but are kept distinct so the workload stays representative.
+/// Builds `outputs` distinct Sapling leaves spread across `blocks`, marked at `marked` and checkpointed at each block's last leaf.
 #[must_use]
 pub fn synthetic_sapling_leaves(
     blocks: u32,
@@ -63,9 +58,6 @@ pub fn synthetic_orchard_leaves(
     })
 }
 
-/// A distinct, canonical field-element encoding for a leaf: the position as little-endian bytes.
-/// Real note commitments are all distinct, which (unlike a constant value) is representative of
-/// the work the commitment tree does.
 fn distinct_field_bytes(position: u32) -> [u8; 32] {
     let mut bytes = [0u8; 32];
     bytes[..4].copy_from_slice(&position.to_le_bytes());
@@ -83,7 +75,6 @@ fn synthetic_leaves<L>(
     let mut leaves = Vec::with_capacity(outputs as usize);
     let mut position = 0u32;
     for block in 1..=blocks {
-        // spread `outputs` across `blocks` as evenly as possible
         let count = outputs / blocks + u32::from(block <= outputs % blocks);
         let block_start = leaves.len();
         for _ in 0..count {
@@ -95,7 +86,7 @@ fn synthetic_leaves<L>(
             leaves.push((make_leaf(position), retention));
             position += 1;
         }
-        // mirror `set_checkpoint_retentions`: the block's last leaf becomes a checkpoint
+        // Checkpoint each non-empty block's last leaf.
         if leaves.len() > block_start {
             let (_, retention) = leaves.last_mut().expect("block is non-empty");
             *retention = match retention {
@@ -113,10 +104,7 @@ fn synthetic_leaves<L>(
     leaves
 }
 
-/// Commits a synthetic batch into both pools of `shard_trees`, returning the tree-build and
-/// insert/prune timings split out (matching the live breakdown). `sapling_position` /
-/// `orchard_position` are the number of leaves already committed to each pool. Excludes the
-/// Phase-1 `add_checkpoint` loop, which is network-bound and was measured at under 0.2s live.
+/// Builds and inserts located trees for both pools starting at `sapling_position` and `orchard_position`, returning split timings.
 pub fn commit_batch(
     shard_trees: &mut ShardTrees,
     sapling_leaves: Vec<(Node, Retention<BlockHeight>)>,
@@ -166,9 +154,6 @@ pub fn prefill_shard(
 mod tests {
     use super::*;
 
-    /// The insert cost of a 300-block batch against a tree already holding a full checkpoint
-    /// window, for the held window of `SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE` and for 100,
-    /// and for the same tree with a one-checkpoint batch that prunes one checkpoint only.
     #[test]
     #[ignore = "checkpoint window insert timing, run with --release --ignored --nocapture"]
     fn insert_against_a_held_checkpoint_window() {
@@ -198,9 +183,6 @@ mod tests {
         }
     }
 
-    /// Committing a batch with marked notes produces a tree with a valid root and a witness for
-    /// every marked note. A small batch (under `MAX_REORG_ALLOWANCE` blocks) so nothing prunes and
-    /// all marks stay witnessable. This is the regression guard for future commit optimizations.
     #[test]
     fn commit_produces_valid_tree() {
         let marks = [10u32, 50, 120];

@@ -144,7 +144,6 @@ async fn sent_transaction_reorged_into_mempool() {
 
     {
         let mut chain = net.chain.write().await;
-        // There should only be one transaction incoming
         assert_eq!(chain.mempool_len(), 1);
         chain.mine_mempool();
     }

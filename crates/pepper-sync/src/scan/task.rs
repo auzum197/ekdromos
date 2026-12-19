@@ -173,9 +173,6 @@ where
         }
     }
 
-    /// Spawns the batcher.
-    ///
-    /// When the batcher is running it will wait for a scan task.
     pub(crate) fn spawn_batcher(&mut self, max_batch_outputs: usize) {
         tracing::debug!("Spawning batcher");
         let mut batcher = Batcher::new(
@@ -186,9 +183,6 @@ where
         self.batcher = Some(batcher);
     }
 
-    /// Spawns a worker.
-    ///
-    /// When the worker is running it will wait for a scan task.
     pub(crate) fn spawn_worker(&mut self, max_batch_outputs: usize) {
         tracing::debug!("Spawning worker {}", self.unique_id);
         let mut worker = ScanWorker::new(
@@ -204,24 +198,13 @@ where
         self.unique_id += 1;
     }
 
-    /// Spawns the initial pool of workers.
-    ///
-    /// Poolsize is set by [`self::MAX_WORKER_POOLSIZE`].
     pub(crate) fn spawn_workers(&mut self, max_batch_outputs: usize) {
         for _ in 0..MAX_WORKER_POOLSIZE {
             self.spawn_worker(max_batch_outputs);
         }
     }
 
-    /// Updates the scanner.
-    ///
-    /// Creates a new scan task and sends to batcher if it's idle.
-    /// The batcher will stream compact blocks into the scan task, splitting the scan task when the maximum number of
-    /// outputs is reached. When a scan task is ready it is stored in the batcher ready to be taken by an idle scan
-    /// worker for scanning.
-    /// When verification is still in progress, only scan tasks with `Verify` scan priority are created.
-    /// When all ranges are scanned the scanner enters [`ScannerState::Shutdown`] and the sync loop
-    /// calls [`Self::shutdown`].
+    /// Advances verification and scan state, dispatches ready batches to idle workers, and assigns the next scan task to an idle batcher.
     pub(crate) fn update<W>(
         &mut self,
         wallet: &mut W,
@@ -245,7 +228,6 @@ where
                         .iter()
                         .any(|scan_range| scan_range.priority() == ScanPriority::Scanning)
                     {
-                        // the last scan ranges with `Verify` priority are currently being scanned.
                         return Ok(());
                     }
                     // verification complete, so scanning starts without waiting for another wake
@@ -254,7 +236,6 @@ where
                     return Ok(());
                 }
 
-                // scan ranges with `Verify` priority
                 self.update_batcher(wallet, nullifier_map_limit_exceeded)?;
             }
             ScannerState::Scan => {
@@ -349,11 +330,7 @@ where
         }
     }
 
-    /// Runs the batcher in a new tokio task.
-    ///
-    /// Waits for a scan task and then fetches compact blocks to form fixed output batches. The scan task is split if
-    /// needed and the compact blocks are added to each scan task and sent to the scan workers for scanning.
-    /// `wake` is signalled whenever a batch is ready and when the batcher goes idle.
+    /// Spawns the batcher task, streaming compact blocks or nullifiers into bounded batches and signalling `wake` when a batch is ready or the batcher goes idle.
     fn run(
         &mut self,
         max_batch_outputs: usize,
@@ -556,7 +533,6 @@ where
     }
 }
 
-/// The number of outputs that ends a batch.
 pub(crate) fn max_batch_outputs(performance_level: PerformanceLevel) -> usize {
     match performance_level {
         PerformanceLevel::Low => 2usize.pow(11),
@@ -659,10 +635,7 @@ where
         }
     }
 
-    /// Runs the worker in a new tokio task.
-    ///
-    /// Waits for a batch and then calls [`crate::scan::scan`] or [`NullifierTask::scan`] on it.
-    /// `wake` is signalled when the worker goes idle.
+    /// Spawns the worker task to process incoming batches, signalling `wake` when idle.
     fn run(
         &mut self,
         max_batch_outputs: usize,
@@ -706,7 +679,6 @@ where
                 let scan_results = match tokio::time::timeout(SCAN_TASK_TIMEOUT, scan_fut).await {
                     Ok(res) => res,
                     Err(_) => {
-                        // Best-effort: maps timeout into existing error types.
                         Err(
                             ServerError::from(SourceError::Timeout("scan task timeout".into()))
                                 .into(),
@@ -714,7 +686,6 @@ where
                     }
                 };
 
-                // scanning is done and the result now queues for the serialized commit stage.
                 events.emit(SyncEvent::BatchScanCompleted {
                     range: scan_range.block_range().clone(),
                 });

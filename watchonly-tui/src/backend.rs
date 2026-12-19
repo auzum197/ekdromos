@@ -57,7 +57,7 @@ pub struct BackendConfig {
 }
 
 impl BackendConfig {
-    /// The wallet directory for `network`: the flag if given, else the zcash data directory.
+    /// Wallet directory for `network`, falling back to the platform Zcash data directory.
     pub fn wallet_dir(&self, network: Network) -> PathBuf {
         match &self.data_dir {
             Some(dir) => dir.clone(),
@@ -116,7 +116,6 @@ fn wallet_settings() -> WalletSettings {
     }
 }
 
-/// Spawns the backend task. Commands arrive on `commands`, actions leave on `actions`.
 pub fn spawn(
     config: BackendConfig,
     commands: mpsc::UnboundedReceiver<Command>,
@@ -634,7 +633,6 @@ async fn recv_event(
     }
 }
 
-/// Reads everything the screens show.
 async fn load(lc: &LightClient) -> Result<WalletData, String> {
     let account = zip32::AccountId::ZERO;
     let balance = lc
@@ -761,7 +759,6 @@ struct OutputIndex {
     scopes: std::collections::HashMap<(String, Pool, u32), String>,
 }
 
-/// Walks every wallet output once, in every pool, to build [`OutputIndex`].
 async fn output_index(lc: &LightClient) -> OutputIndex {
     use pepper_sync::wallet::{IronwoodNote, OrchardNote, SaplingNote};
 

@@ -19,7 +19,6 @@ use crate::config::ChainType;
 /// the last save.
 #[derive(Debug)]
 pub struct WalletDb {
-    /// Blockchain network type
     pub(super) chain_type: ChainType,
     /// It always has one wallet. A new client has [`WalletId::FIRST`].
     pub(super) wallets: BTreeMap<WalletId, LightWallet>,
@@ -27,12 +26,10 @@ pub struct WalletDb {
     pub wallet_settings: WalletSettings,
     /// The current and historical daily price of zec.
     pub price_list: PriceList,
-    /// The proposal the test harness is about to send. The wallet is watch-only, so this
-    /// exists only for the tests.
+    /// Pending send proposal used by tests.
     #[cfg(any(test, feature = "testutils"))]
     pub(crate) send_proposal: Option<crate::testutils::send::proposal::StoredProposal>,
     /// Advisory output locks held by in-flight proposals. Not persisted.
     pub(super) output_locks: OutputLocks,
-    /// Counts the changes.
     pub(super) changes: watch::Sender<u64>,
 }

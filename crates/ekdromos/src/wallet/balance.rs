@@ -22,35 +22,25 @@ use super::{
 /// spent until they are 100 blocks deep.
 const COINBASE_MATURITY: u32 = 100;
 
-/// Balance for a wallet account.
+/// Unspent pool balances for a wallet account, excluding dust.
+///
+/// A field is `None` when the account lacks view capability for that pool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountBalance {
-    /// Sum of unspent orchard note values in confirmed blocks excluding dust.
     pub confirmed_orchard_balance: Option<Zatoshis>,
-    /// Sum of unspent orchard note values in unconfirmed blocks excluding dust.
     pub unconfirmed_orchard_balance: Option<Zatoshis>,
-    /// Sum of confirmed and unconfirmed orchard balances.
     pub total_orchard_balance: Option<Zatoshis>,
 
-    /// Sum of unspent ironwood note values in confirmed blocks excluding dust.
     pub confirmed_ironwood_balance: Option<Zatoshis>,
-    /// Sum of unspent ironwood note values in unconfirmed blocks excluding dust.
     pub unconfirmed_ironwood_balance: Option<Zatoshis>,
-    /// Sum of confirmed and unconfirmed ironwood balances.
     pub total_ironwood_balance: Option<Zatoshis>,
 
-    /// Sum of unspent sapling note values in confirmed blocks excluding dust.
     pub confirmed_sapling_balance: Option<Zatoshis>,
-    /// Sum of unspent sapling note values in unconfirmed blocks excluding dust.
     pub unconfirmed_sapling_balance: Option<Zatoshis>,
-    /// Sum of confirmed and unconfirmed sapling balances.
     pub total_sapling_balance: Option<Zatoshis>,
 
-    /// Sum of unspent transparent coin values in confirmed blocks excluding dust.
     pub confirmed_transparent_balance: Option<Zatoshis>,
-    /// Sum of unspent transparent coin values in unconfirmed blocks excluding dust.
     pub unconfirmed_transparent_balance: Option<Zatoshis>,
-    /// Sum of confirmed and unconfirmed transparent balances.
     pub total_transparent_balance: Option<Zatoshis>,
 }
 
@@ -143,17 +133,11 @@ fn format_zatoshis(zatoshis: Zatoshis) -> String {
 }
 
 impl WalletDb {
-    /// Checks if a transparent output has reached coinbase maturity.
-    ///
-    /// Returns `true` if the output can be included in balance calculations:
-    /// - For non-transparent outputs: always `true`
-    /// - For regular transparent outputs: always `true`
-    /// - For coinbase transparent outputs: `true` only if >= 100 confirmations
+    /// Returns whether the output is mature enough to count in balances (enforces coinbase maturity for transparent outputs).
     fn is_transparent_output_mature<Op: OutputInterface>(
         &self,
         transaction: &WalletTransaction,
     ) -> bool {
-        // Only transparent outputs need coinbase maturity check
         if Op::POOL_TYPE != PoolType::Transparent {
             return true;
         }
@@ -296,15 +280,7 @@ impl WalletDb {
         addresses.any(|(id, _)| id.account_id() == account_id)
     }
 
-    /// Returns the total balance of the all unspent outputs of a given pool type and `account_id` matching the output
-    /// and transaction criteria specified by the `filter_function`.
-    ///
-    /// # Error
-    ///
-    /// Returns an error if:
-    /// - no keys are found for the given `account_id`
-    /// - the UFVK does not have viewing capability for the given pool type
-    /// - the balance summation exceeds the valid range of zatoshis
+    /// Returns the total balance of unspent outputs for a pool and `account_id` matching `filter_function`.
     pub fn get_filtered_balance<Op, F>(
         &self,
         filter_function: F,
@@ -335,15 +311,7 @@ impl WalletDb {
         )?)
     }
 
-    /// Returns the total balance of the all unspent outputs of a given pool type and `account_id` matching the output
-    /// and transaction criteria specified by the mutable `filter_function`.
-    ///
-    /// # Error
-    ///
-    /// Returns an error if:
-    /// - no keys are found for the given `account_id`
-    /// - the UFVK does not have viewing capability for the given pool type
-    /// - the balance summation exceeds the valid range of zatoshis
+    /// Returns the total balance of unspent outputs for a pool and `account_id` matching mutable `filter_function`.
     pub fn get_filtered_balance_mut<Op, F>(
         &self,
         mut filter_function: F,
@@ -374,14 +342,7 @@ impl WalletDb {
         )?)
     }
 
-    /// Returns total balance of unspent notes in confirmed blocks for a given pool and `account_id`.
-    ///
-    /// # Error
-    ///
-    /// Returns an error if:
-    /// - no keys are found for the given `account_id`
-    /// - the UFVK does not have viewing capability for the given pool type
-    /// - the balance summation exceeds the valid range of zatoshis
+    /// Returns the total balance of confirmed unspent outputs for a pool and `account_id`.
     pub fn confirmed_balance<Op>(
         &self,
         account_id: impl Into<WalletAccountId>,
@@ -399,15 +360,8 @@ impl WalletDb {
         )
     }
 
-    /// Returns total balance of unspent notes in confirmed blocks for a given pool and `account_id`,
-    /// excluding any notes with value less than or equal to marginal fee (`5_000`).
-    ///
-    /// # Error
-    ///
-    /// Returns an error if:
-    /// - no keys are found for the given `account_id`
-    /// - the UFVK does not have viewing capability for the given pool type
-    /// - the balance summation exceeds the valid range of zatoshis
+    /// Returns the total balance of confirmed unspent outputs for a pool and `account_id`,
+    /// excluding dust (at or below the marginal fee).
     pub fn confirmed_balance_excluding_dust<Op>(
         &self,
         account_id: impl Into<WalletAccountId>,
@@ -426,15 +380,7 @@ impl WalletDb {
         )
     }
 
-    /// Returns total balance of unspent notes not yet confirmed on the block chain for a given pool and
-    /// `account_id`.
-    ///
-    /// # Error
-    ///
-    /// Returns an error if:
-    /// - no keys are found for the given `account_id`
-    /// - the UFVK does not have viewing capability for the given pool type
-    /// - the balance summation exceeds the valid range of zatoshis
+    /// Returns the total balance of pending unspent outputs for a pool and `account_id`.
     pub fn unconfirmed_balance<Op>(
         &self,
         account_id: impl Into<WalletAccountId>,
@@ -449,15 +395,8 @@ impl WalletDb {
         )
     }
 
-    /// Returns total balance of unspent notes not yet confirmed on the block chain for a given pool and
-    /// `account_id`, excluding any notes with value less than or equal to marginal fee (`5_000`).
-    ///
-    /// # Error
-    ///
-    /// Returns an error if:
-    /// - no keys are found for the given `account_id`
-    /// - the UFVK does not have viewing capability for the given pool type
-    /// - the balance summation exceeds the valid range of zatoshis
+    /// Returns the total balance of pending unspent outputs for a pool and `account_id`,
+    /// excluding dust (at or below the marginal fee).
     pub fn unconfirmed_balance_excluding_dust<Op>(
         &self,
         account_id: impl Into<WalletAccountId>,
@@ -474,24 +413,11 @@ impl WalletDb {
         )
     }
 
-    /// Returns total balance of spendable notes for a given shielded pool and `account_id`.
+    /// Returns the total balance of spendable notes for a shielded pool and `account_id`.
     ///
-    /// Spendable notes are:
-    /// - confirmed
-    /// - not dust (note value larger than `5_000` zats)
-    /// - the wallet can build a witness for the note's commitment
-    /// - satisfy the number of minimum confirmations set by the wallet
-    /// - the nullifier derived from the note does not appear in a transaction input (spend) on chain
-    ///
-    /// If `include_potentially_spent_notes` is `true`, notes will be included even if the wallet's current sync state
-    /// is incomplete and it is unknown if the note has already been spent (the nullifier has not appeared on chain *yet*).
-    ///
-    /// # Error
-    ///
-    /// Returns an error if:
-    /// - no keys are found for the given `account_id`
-    /// - the UFVK does not have viewing capability for the given pool type
-    /// - the balance summation exceeds the valid range of zatoshis
+    /// Includes confirmed, non-dust (above the marginal fee), witnessable, confirmed-unspent notes
+    /// meeting the wallet's minimum confirmations. Setting `include_potentially_spent_notes` relaxes
+    /// the confirmed-unspent check when sync is incomplete.
     pub fn spendable_balance<N>(
         &self,
         account_id: impl Into<WalletAccountId>,
@@ -532,15 +458,9 @@ impl WalletDb {
         Ok(spendable_balance)
     }
 
-    /// Returns total spendable balance of all shielded pools of a given `account_id`.
+    /// Returns the total spendable balance across all shielded pools for `account_id`.
     ///
-    /// See [`Self::spendable_balance`] for more information.
-    ///
-    /// # Error
-    ///
-    /// Returns an error if:
-    /// - no keys are found for the given `account_id`
-    /// - the balance summation exceeds the valid range of zatoshis
+    /// See [`Self::spendable_balance`] for spendability criteria.
     pub fn shielded_spendable_balance(
         &self,
         account_id: impl Into<WalletAccountId>,

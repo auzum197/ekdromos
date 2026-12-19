@@ -1,5 +1,3 @@
-//! Command line arguments.
-
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -19,7 +17,7 @@ pub struct Cli {
     #[arg(long, short = 'c', value_parser = ["mainnet", "testnet", "regtest"])]
     pub chain: Option<String>,
 
-    /// Indexer URL. Defaults to zec.rocks for mainnet and testnet, 127.0.0.1:9067 for regtest.
+    /// Indexer URL. Defaults to the network's default lightwalletd server.
     #[arg(long)]
     pub server: Option<String>,
 
@@ -51,7 +49,7 @@ pub struct Cli {
     #[arg(long, value_name = "FILE")]
     pub log_file: Option<PathBuf>,
 
-    /// Colour theme for this session, overriding the saved one. Press c inside to pick and save.
+    /// Colour theme for this session, overriding the saved preference.
     #[arg(
         long,
         value_name = "THEME",
@@ -59,8 +57,7 @@ pub struct Cli {
     )]
     pub theme: Option<String>,
 
-    /// Colour depth. auto uses 24-bit colour when COLORTERM advertises it and the 256-colour
-    /// palette otherwise.
+    /// Colour depth. `auto` detects truecolor support and falls back to 256 colours.
     #[arg(long, default_value = "auto", value_parser = ["auto", "24bit", "256"])]
     pub color_depth: String,
 }

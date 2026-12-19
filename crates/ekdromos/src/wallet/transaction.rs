@@ -12,7 +12,6 @@ use super::summary::data::{SendType, TransactionKind, WalletPool};
 use crate::wallet::error::WalletError;
 
 impl WalletDb {
-    /// Gets all outputs of a given type spent in the given `transaction`.
     pub(super) fn find_spends<Op: OutputInterface>(
         &self,
         transaction: &WalletTransaction,
@@ -63,9 +62,7 @@ impl WalletDb {
         Ok(spends)
     }
 
-    /// Calculate the fee for a transaction in the wallet.
-    ///
-    /// Fails if transparent spends are not found in the wallet.
+    /// Calculates the fee paid by `transaction`.
     // TODO: write integration test
     pub fn calculate_transaction_fee(
         &self,
@@ -97,11 +94,7 @@ impl WalletDb {
             .expect("fee should not be negative"))
     }
 
-    /// Removes failed transaction with the given `txid` from the wallet.
-    ///
-    /// # Error
-    ///
-    /// Returns error if transaction is not `Failed` or does not exist in the wallet.
+    /// Removes a failed transaction from the wallet.
     pub fn remove_failed_transaction(&mut self, txid: TxId) -> Result<(), WalletError> {
         match self
             .chain
@@ -119,7 +112,6 @@ impl WalletDb {
         }
     }
 
-    /// Determine the kind of transaction from the current state of wallet data.
     pub(crate) fn transaction_kind(
         &self,
         transaction: &WalletTransaction,
@@ -198,7 +190,6 @@ impl WalletDb {
         }
     }
 
-    /// The pools `transaction` spent the wallet's funds from.
     pub(crate) fn source_pools(
         &self,
         transaction: &WalletTransaction,
@@ -234,7 +225,6 @@ impl WalletDb {
         Ok(pools)
     }
 
-    /// The pools `transaction` moved the wallet's value into, each with the value it gained.
     pub(crate) fn pools_moved_into(
         &self,
         transaction: &WalletTransaction,
@@ -305,7 +295,6 @@ mod pool_tests {
 
     #[test]
     fn change_back_to_a_spent_pool_is_not_a_move() {
-        // partial move: sapling spent, some lands in Ironwood, the rest returns to Sapling
         let received = [(WalletPool::Sapling, 600), (WalletPool::Ironwood, 400)];
         assert_eq!(
             pools_gaining_value(&[WalletPool::Sapling], &received),

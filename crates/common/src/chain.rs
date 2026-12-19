@@ -7,7 +7,7 @@ use zcash_protocol::consensus::{
 
 pub use zcash_protocol::local_consensus::LocalNetwork;
 
-/// Regtest activation heights with each upgrade up to NU6.3 active from block 1.
+/// Default regtest network upgrade activation heights.
 pub const REGTEST_NETWORK: LocalNetwork = LocalNetwork {
     overwinter: Some(BlockHeight::from_u32(1)),
     sapling: Some(BlockHeight::from_u32(1)),

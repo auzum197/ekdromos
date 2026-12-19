@@ -583,7 +583,6 @@ where
                 // release first, then announce, so the send never overlaps the wallet lock
                 drop(wallet_guard);
                 events.emit_all(scan_events);
-                // the scan ranges changed, so the scanner may have new work or none left
                 scanner.wake.notify_one();
             }
 
@@ -791,7 +790,6 @@ where
     Ok(())
 }
 
-/// Starts the task that serves the fetch requests, and returns the sender of the requests with the task.
 fn create_fetcher(
     sources: &Arc<SourceSet>,
     policy: Policy,
@@ -811,7 +809,6 @@ fn create_fetcher(
 
 type ScanResultsReceiver = mpsc::UnboundedReceiver<(ScanRange, Result<ScanResults, ScanError>)>;
 
-/// Starts a scanner, which verifies first, and returns it with the receiver of its scan results.
 fn create_scanner<P>(
     consensus_parameters: &P,
     fetch_request_sender: &mpsc::UnboundedSender<FetchRequest>,
@@ -997,22 +994,7 @@ fn build_sync_result(sync_status: SyncStatus, initial_sync_state: &InitialSyncSt
     }
 }
 
-/// This ensures that the wallet height used to calculate the lower bound for scan range creation is valid.
-/// The comparison takes two heights and uses two bounds to select the correct height.
-/// [`accept_source_tip`] runs first, so a last known chain height is never above `chain_height` here.
-///
-/// The heights are:
-///
-///   (1) chain_height:
-///       * the best block-height reported by the proxy (zainod or lwd)
-///   (2) last_known_chain_height
-///       * the last max height the wallet recorded from earlier scans, read from the wallet's sync state
-///
-/// The bounds are:
-///   (1) MAX_REORG_ALLOWANCE:
-///       * the maximum number of blocks the wallet can truncate during re-org detection
-///   (2) Sapling Activation Height:
-///       * the lower bound on the wallet birthday
+/// Returns the starting height below new scan ranges: `last_known_chain_height` if present, or `birthday - 1` on first sync after validating the birthday.
 fn checked_wallet_height<W, P>(
     wallet: &mut W,
     chain_height: BlockHeight,
@@ -1024,17 +1006,13 @@ where
 {
     let sync_state = wallet.get_sync_state().map_err(SyncError::WalletError)?;
     if let Some(last_known_chain_height) = sync_state.last_known_chain_height() {
-        // The last wallet reported height is equal or below the proxy height.
         Ok(last_known_chain_height)
     } else {
-        // This is the wallet's first sync. Use [birthday - 1] as wallet height.
         let sapling_activation_height = consensus_parameters
             .activation_height(consensus::NetworkUpgrade::Sapling)
             .expect("sapling activation height should always return Some");
         let birthday = wallet.get_birthday().map_err(SyncError::WalletError)?;
         if birthday > chain_height {
-            // Human attention requiring error, a birthday *above* the proxy reported
-            // chain height has been provided.
             return Err(SyncError::ChainError(
                 u32::from(birthday),
                 MAX_REORG_ALLOWANCE,
@@ -1147,7 +1125,6 @@ where
             ironwood_derived_nullifiers,
         );
 
-    // return if transaction is not relevant to the wallet
     if pending_transaction.transparent_coins().is_empty()
         && pending_transaction.sapling_notes().is_empty()
         && pending_transaction.orchard_notes().is_empty()
@@ -1184,18 +1161,7 @@ where
     Ok(())
 }
 
-/// API for targetted scanning.
-///
-/// Allows `scan_targets` to be added externally to the wallet's `sync_state` and be prioritised for scanning. Each
-/// scan target must include the block height which will be used to prioritise the block range containing the note
-/// commitments to the surrounding ironwood shard(s). If the block height is pre-ironwood or the wallet holds no ironwood
-/// shard ranges then the surrounding orchard shard(s) will be prioritised instead, or the sapling shard(s) if the block
-/// height is pre-orchard. A scan target with `narrow_scan_area` set prioritises the 10,000 block window containing it
-/// in place of a shard. The txid in each scan target may be omitted and set to [0u8; 32] in order to
-/// prioritise the surrounding blocks for scanning but be ignored when fetching specific relevant transactions to the
-/// wallet. However, in the case where a relevant spending transaction at a given height contains no decryptable
-/// incoming notes (change), only the nullifier will be mapped and this transaction will be scanned when the
-/// transaction containing the spent notes is scanned instead.
+/// Adds `scan_targets` to `sync_state` so their surrounding shard range (or a narrower window when `narrow_scan_area` is set) is prioritized for scanning. A zero txid prioritizes the surrounding blocks without targeting a specific transaction.
 pub fn add_scan_targets(sync_state: &mut SyncState, scan_targets: &[ScanTarget]) {
     sync_state.add_scan_targets(scan_targets.iter().copied());
 }
@@ -1324,8 +1290,6 @@ where
                 tree_duration,
             } = results;
 
-            // the commit phase is the wallet work below. time it and patch it into the
-            // `RangeScanned` event, which is built mid-commit before the writes finish
             let commit_started = Instant::now();
             let mut commit_timing = CommitTiming::default();
             let mut range_scanned_index = None;
@@ -1405,8 +1369,6 @@ where
                         .contains(&(scan_range.block_range().end - 1))
                 {
                     // in this rare edge case, a scanned `ScannedWithoutMapping` range was the highest priority yet it was not the first unscanned range so it must be discarded to avoid missing spends
-
-                    // reset scan range from `RefetchingNullifiers` to `ScannedWithoutMapping`
                     wallet
                         .get_sync_state_mut()
                         .map_err(SyncError::WalletError)?
@@ -1418,7 +1380,6 @@ where
                     return Ok(events);
                 }
 
-                // refetch path: this range emits no `RangeScanned`, so its timing is unused
                 spend::update_shielded_spends(
                     consensus_parameters,
                     wallet,
@@ -1437,8 +1398,6 @@ where
                         true, // NOTE: although nullifiers are not actually added to the wallet's nullifier map for efficiency, there is effectively no difference as spends are still updated using the `additional_nullifier_map` and would be removed on the following cleanup (`remove_irrelevant_data`) due to `ScannedWithoutMapping` ranges always being the first non-scanned range and therefore always raise the wallet's fully scanned height after processing.
                     );
             } else {
-                // output counts are tree-size deltas summed over the batch's scanned blocks,
-                // computed before `scanned_blocks` is moved into the wallet.
                 let (sapling_outputs, orchard_outputs, ironwood_outputs) = scanned_blocks
                     .values()
                     .fold((0u32, 0u32, 0u32), |acc, block| {
@@ -1463,7 +1422,6 @@ where
                     sapling_outputs,
                     orchard_outputs,
                     ironwood_outputs,
-                    // commit is filled in once the wallet writes below complete
                     timing: ScanTiming {
                         fetch: fetch_duration,
                         decryption: decryption_duration,
@@ -1478,7 +1436,6 @@ where
                     });
                 }
 
-                // nullifiers are not mapped if nullifier map size limit will be exceeded
                 if !*nullifier_map_limit_exceeded {
                     let nullifier_map = wallet.get_nullifiers().map_err(SyncError::WalletError)?;
                     if max_nullifier_map_size(performance_level).is_some_and(|max| {
@@ -1602,8 +1559,6 @@ where
             commit_timing.cleanup += cleanup_started.elapsed();
             tracing::debug!("Scan results processed.");
 
-            // the wallet writes are done: record the commit breakdown, attributing the
-            // remainder (block and transaction appends, state) to `other`
             if let Some(index) = range_scanned_index
                 && let Some(SyncEvent::RangeScanned { timing, .. }) = events.get_mut(index)
             {
@@ -1626,10 +1581,8 @@ where
                     .last_known_chain_height()
                     .expect("scan ranges should be non-empty in this scope");
 
-                // reset scan range from `Scanning` to `Verify`
                 sync_state.set_scan_priority(scan_range.block_range(), ScanPriority::Verify);
 
-                // extend verification range to VERIFY_BLOCK_RANGE_SIZE blocks below current verification range
                 let current_reorg_detection_start_height = sync_state
                     .set_verify_scan_range(height - 1, VerifyEnd::VerifyHighest)
                     .block_range()
@@ -1816,7 +1769,7 @@ where
     wallet.set_save_flag().map_err(SyncError::WalletError)
 }
 
-/// Removes wallet blocks, transactions, nullifiers, outpoints and shard tree data above the given `truncate_height`.
+/// Truncates all synced wallet state above `truncate_height`.
 fn truncate_wallet_data<W>(
     wallet: &mut W,
     truncate_height: BlockHeight,
@@ -1910,7 +1863,6 @@ where
     Ok(())
 }
 
-/// Updates the wallet with data from the scan results
 #[allow(clippy::too_many_arguments)]
 async fn update_wallet_data<W>(
     consensus_parameters: &impl consensus::Parameters,
@@ -2403,15 +2355,7 @@ pub(crate) enum MempoolStreamTermination {
     Failed,
 }
 
-/// Sets up mempool stream.
-///
-/// If there is some raw transaction, send to be scanned.
-/// If the mempool stream stops or the request failed, setup a new mempool stream. A stream that stops sends its
-/// [`MempoolStreamTermination`], which is the signal to request the chain tip.
-/// A failure waits [`retry_delay`] first. The wait doubles on each failure in sequence and starts again when a
-/// stream opens.
-/// Once `shutdown` is cancelled, the transactions the stream already delivered are still sent, then the monitor
-/// returns without opening another stream.
+/// Streams mempool transactions until shutdown, backing off on errors and reporting each stream termination for tip checks.
 async fn mempool_monitor(
     sources: Arc<SourceSet>,
     policy: Policy,
@@ -3025,7 +2969,6 @@ mod test {
                 } => {
                     assert_eq!(range, scan_range.block_range());
                     assert_eq!(*priority, ScanPriority::Historic);
-                    // 9 blocks of 2 sapling and 1 orchard outputs each
                     assert_eq!(*sapling_outputs, 18);
                     assert_eq!(*orchard_outputs, 9);
                     assert_eq!(*ironwood_outputs, 0);
@@ -3416,8 +3359,6 @@ mod test {
             nu8: None,
         };
         use crate::{error::SyncError, mocks::MockWalletError, sync::checked_wallet_height};
-        // It's possible an error from an implementor's get_sync_state could bubble up to checked_wallet_height
-        // this test shows that such an error is raies wrapped in a WalletError and return as the Err variant
         #[tokio::test]
         async fn get_sync_state_error() {
             let builder = crate::mocks::MockWalletBuilder::new();

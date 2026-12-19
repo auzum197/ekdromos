@@ -1,32 +1,17 @@
-//! A complete [`Indexer`] abstraction for communicating with Zcash chain
-//! indexers (`lightwalletd` / `zainod`).
+//! gRPC client for Zcash chain indexers (`lightwalletd` and `zainod`).
 //!
-//! # Organizing principle
+//! [`GrpcIndexer`] implements [`Indexer`] and [`chain_router::ChainSource`]
+//! over tonic gRPC, while [`Indexer`] stays implementation-agnostic for mock
+//! testing. Proto types are re-exported from [`lightwallet_protocol`].
 //!
-//! The [`Indexer`] trait is the sole interface a Zcash wallet or tool needs
-//! to query, sync, and broadcast against a chain indexer. It is
-//! implementation-agnostic: production code uses the provided [`GrpcIndexer`]
-//! (gRPC over tonic), while tests can supply a mock implementor with no
-//! network dependency.
+//! # Features
 //!
-//! All proto types come from
-//! [`lightwallet-protocol`](https://crates.io/crates/lightwallet-protocol)
-//! and are re-exported via `pub use lightwallet_protocol` so consumers do
-//! not need an additional dependency.
+//! All features are off by default.
 //!
-//! # Feature gates
-//!
-//! All features are **off by default**.
-//!
-//! | Feature | What it enables |
-//! |---|---|
-//! | `globally-public-transparent` | [`TransparentIndexer`] sub-trait for t-address balance, transaction history, and UTXO queries. Pulls in `tokio-stream`. |
-//! | `ping-very-insecure` | `Indexer::ping` method. Name mirrors the lightwalletd `--ping-very-insecure` CLI flag. Testing only. |
-//!
-//! **Note:** Build docs with `--all-features` so intra-doc links to
-//! feature-gated items resolve:
-//! ```text
-//! RUSTDOCFLAGS="-D warnings" cargo doc --all-features --document-private-items
+//! - `globally-public-transparent`: exposes `TransparentIndexer` for
+//!   transparent address balance, transaction history, and UTXO queries.
+//! - `ping-very-insecure`: exposes `Indexer::ping`, matching the lightwalletd
+//!   `--ping-very-insecure` flag for testing.
 
 #![warn(missing_docs)]
 
@@ -61,7 +46,6 @@ mod globally_public;
 pub use globally_public::TransparentIndexer;
 
 fn client_tls_config() -> ClientTlsConfig {
-    // Allow self-signed certs in tests
     #[cfg(test)]
     {
         ClientTlsConfig::new()
@@ -82,11 +66,7 @@ fn client_tls_config() -> ClientTlsConfig {
 /// - Each method opens a fresh connection (or reuses a pooled one) — no
 ///   persistent session state is assumed between calls.
 pub trait Indexer {
-    /// Return server metadata (chain name, block height, version, etc.).
-    ///
-    /// The returned [`LightdInfo`] includes the chain name, current block height,
-    /// server version, and consensus branch ID. Callers should not cache this
-    /// value across sync boundaries as the block height is a point-in-time snapshot.
+    /// Return point-in-time server metadata. Do not cache across sync boundaries.
     fn get_lightd_info(
         &mut self,
         timeout: Duration,
@@ -113,11 +93,7 @@ pub trait Indexer {
         timeout: Duration,
     ) -> impl Future<Output = Result<String, tonic::Status>> + Send;
 
-    /// Fetch the note commitment tree state for the given block.
-    ///
-    /// Returns Sapling and Orchard commitment tree frontiers as of the
-    /// end of the specified block. The block can be identified by height,
-    /// hash, or both via [`BlockId`]. Requesting an unmined block is an error.
+    /// Returns the note commitment tree frontiers at the end of the specified block. Requesting an unmined block is an error.
     fn get_tree_state(
         &mut self,
         block_id: BlockId,
@@ -135,9 +111,6 @@ pub trait Indexer {
     ) -> impl Future<Output = Result<CompactBlock, tonic::Status>> + Send;
 
     /// Return the compact block at the given height, containing only nullifiers.
-    ///
-    /// The returned [`CompactBlock`] omits output data, retaining only
-    /// spend nullifiers. Callers should migrate to [`get_block`](Indexer::get_block).
     #[deprecated(note = "use get_block instead")]
     fn get_block_nullifiers(
         &mut self,
@@ -147,11 +120,9 @@ pub trait Indexer {
 
     /// Return a stream of consecutive compact blocks for the given range.
     ///
-    /// Both endpoints of the range are inclusive. If `start <= end`, blocks
-    /// are yielded in ascending height order; if `start > end`, blocks are
-    /// yielded in descending height order. See the test
-    /// `tests::get_block_range_supports_descending_order` for a live
-    /// verification of descending order against a public indexer.
+    /// Both endpoints are inclusive. If `start <= end`, blocks are yielded in
+    /// ascending height order. If `start > end`, blocks are yielded in
+    /// descending height order.
     ///
     /// Callers must consume or drop the stream before the connection is reused.
     fn get_block_range(
@@ -160,11 +131,7 @@ pub trait Indexer {
         timeout: Duration,
     ) -> impl Future<Output = Result<tonic::Streaming<CompactBlock>, tonic::Status>> + Send;
 
-    /// Return a stream of consecutive compact blocks (nullifiers only) for the given range.
-    ///
-    /// Same streaming guarantees as [`get_block_range`](Indexer::get_block_range)
-    /// but each block contains only nullifiers.
-    /// Callers should migrate to [`get_block_range`](Indexer::get_block_range).
+    /// Return a stream of consecutive compact blocks containing only nullifiers for the given range.
     #[deprecated(note = "use get_block_range instead")]
     fn get_block_range_nullifiers(
         &mut self,
@@ -244,7 +211,6 @@ pub struct GrpcIndexer {
     info: chain_router::SourceInfo,
     endpoint: Endpoint,
     dial: source::Dial,
-    // TODO; add nym_client
 }
 
 impl GrpcIndexer {
@@ -291,12 +257,12 @@ impl GrpcIndexer {
         }
     }
 
-    /// Returns URI the gRPC client(s) are connected to.
+    /// Returns the URI this indexer connects to.
     pub fn uri(&self) -> &http::Uri {
         &self.uri
     }
 
-    /// Returns the "surface net" gRPC client where the IP address is not obfuscated.
+    /// Returns a clone of the underlying gRPC client.
     pub async fn get_clear_net_client(&self) -> CompactTxStreamerClient<Channel> {
         self.clear_net_client.clone()
     }
@@ -499,20 +465,6 @@ impl Indexer for GrpcIndexer {
 
 #[cfg(test)]
 mod tests {
-    //! Unit and integration-style tests for `lightwallet-grpc-client`.
-    //!
-    //! These tests focus on:
-    //! - TLS test asset sanity (`test-data/localhost.pem` + `.key`)
-    //! - Rustls plumbing (adding a local cert to a root store)
-    //! - Connector correctness (scheme validation, HTTP/2 expectations)
-    //! - URI rewrite behavior (no panics; returns structured errors)
-    //!
-    //! Notes:
-    //! - Some tests spin up an in-process TLS server and use aggressive timeouts to
-    //!   avoid hangs under nextest.
-    //! - We explicitly install a rustls crypto provider to avoid
-    //!   provider-selection panics in test binaries.
-
     use std::time::Duration;
 
     use http::{Request, Response};
@@ -555,12 +507,6 @@ mod tests {
         roots.add_parsable_certificates(certs);
     }
 
-    /// Ensures the committed localhost test certificate exists and is parseable as X.509.
-    ///
-    /// This catches:
-    /// - missing file / wrong working directory assumptions
-    /// - invalid PEM encoding
-    /// - accidentally committing the wrong artifact (e.g., key instead of cert)
     #[test]
     fn localhost_cert_file_exists_and_is_parseable() {
         const CERT_PATH: &str = "test-data/localhost.pem";
@@ -615,12 +561,6 @@ mod tests {
         );
     }
 
-    /// Loads a rustls `ServerConfig` for a local TLS server using the committed
-    /// test certificate and private key.
-    ///
-    /// The cert/key pair is *test-only* and is stored under `test-data/`.
-    /// This is used to verify that the client-side root-store injection
-    /// (`add_test_cert_to_roots`) actually enables successful TLS handshakes.
     fn load_test_server_config() -> std::sync::Arc<rustls::ServerConfig> {
         let cert_pem =
             std::fs::read("test-data/localhost.pem").expect("missing test-data/localhost.pem");
@@ -645,16 +585,7 @@ mod tests {
 
         std::sync::Arc::new(config)
     }
-    /// Smoke test: adding the committed localhost cert to a rustls root store enables
-    /// a client to complete a TLS handshake and perform an HTTP request.
-    ///
-    /// Implementation notes:
-    /// - Uses a local TLS server with the committed cert/key.
-    /// - Uses strict timeouts to prevent hangs under nextest.
-    /// - Explicitly drains the request body and disables keep-alive so that
-    ///   `serve_connection` terminates deterministically.
-    /// - Installs the rustls crypto provider to avoid provider
-    ///   selection panics in test binaries.
+
     #[tokio::test]
     async fn add_test_cert_to_roots_enables_tls_handshake() {
         install_crypto_provider();
@@ -723,7 +654,6 @@ mod tests {
             .expect("server ready signal timed out")
             .expect("server dropped before ready");
 
-        // Build client root store and add the test cert.
         let mut roots = rustls::RootCertStore::empty();
         add_test_cert_to_roots(&mut roots);
 
@@ -765,10 +695,6 @@ mod tests {
             .expect("server task failed");
     }
 
-    /// Validates that the connector rejects non-HTTP(S) URIs.
-    ///
-    /// This test is intended to fail until production code checks for
-    /// `http` and `https` schemes only, rejecting everything else (e.g. `ftp`).
     #[tokio::test]
     async fn rejects_non_http_schemes() {
         let uri: http::Uri = "ftp://example.com:1234".parse().unwrap();
@@ -780,11 +706,7 @@ mod tests {
         );
     }
 
-    /// Demonstrates the HTTPS downgrade hazard: the underlying client can successfully
-    /// talk to an HTTP/1.1-only TLS server if the HTTPS branch does not enforce HTTP/2.
-    ///
-    /// This is intentionally written as a “should be HTTP/2” test so it fails until
-    /// the HTTPS client is constructed with `http2_only(true)`.
+    /// A gRPC (HTTP/2) client must fail rather than downgrade against an HTTP/1.1-only TLS server.
     #[tokio::test]
     async fn https_connector_must_not_downgrade_to_http1() {
         install_crypto_provider();
@@ -829,7 +751,6 @@ mod tests {
             .connect()
             .await;
 
-        // A gRPC (HTTP/2) client must not succeed against an HTTP/1.1-only TLS server.
         assert!(
             connect_res.is_err(),
             "expected connect to fail (no downgrade to HTTP/1.1), but it succeeded"
@@ -869,13 +790,6 @@ mod tests {
         );
     }
 
-    /// The proto spec says:
-    ///   "If range.start <= range.end, blocks are returned increasing height order;
-    ///    otherwise blocks are returned in decreasing height order."
-    ///
-    /// Our doc for `get_block_range` currently claims ascending-only.
-    /// This test requests a descending range (start > end) and asserts
-    /// the server returns blocks in decreasing height order.
     #[tokio::test]
     async fn get_block_range_supports_descending_order() {
         install_crypto_provider();
@@ -891,7 +805,6 @@ mod tests {
         let start_height = tip.height;
         let end_height = start_height.saturating_sub(4);
 
-        // start > end → proto says descending order
         let range = BlockRange {
             start: Some(BlockId {
                 height: start_height,
@@ -920,8 +833,6 @@ mod tests {
             "expected at least one block in the descending range",
         );
 
-        // The proto guarantees descending order when start > end.
-        // If this assertion fails, the server does not support descending ranges.
         for window in heights.windows(2) {
             assert!(
                 window[0] > window[1],

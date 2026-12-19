@@ -101,14 +101,8 @@ pub(crate) struct ScanResults {
     /// The chain height the task was selected at, which the shard tree update takes the
     /// checkpoint heights of the located trees from.
     pub(crate) chain_height: BlockHeight,
-    /// Wall-clock time spent fetching this batch's tree state and any discovered full
-    /// transactions. One phase of the timing carried out to consumers on
-    /// [`crate::events::SyncEvent::RangeScanned`].
     pub(crate) fetch_duration: Duration,
-    /// Wall-clock time spent on trial decryption of this batch's compact blocks, the dominant
-    /// scan cost, measured in isolation from fetch and witness construction.
     pub(crate) decryption_duration: Duration,
-    /// Wall-clock time spent constructing this batch's note-commitment (witness) trees.
     pub(crate) tree_duration: Duration,
 }
 
@@ -148,13 +142,7 @@ async fn boundary_frontiers(
     Ok(start.zip(end))
 }
 
-/// Scans a given range and returns all data relevant to the specified keys.
-///
-/// The `start_seam_block` and `end_seam_block` of `scan_task` are the blocks adjacent to its `scan_range` for
-/// verification of continuity.
-/// Its `scan_targets` are the block height and txid of transactions in the `scan_range` that are known to be relevant to the
-/// wallet and are appended to during scanning if trial decryption succeeds. If there are no known relevant transctions
-/// then `scan_targets` will start empty.
+/// Verifies continuity, trial-decrypts compact blocks, scans discovered transactions, and builds located commitment trees for `scan_task`.
 pub(crate) async fn scan<P>(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &P,
@@ -191,8 +179,6 @@ where
         panic!("compact blocks do not match scan range!")
     }
 
-    // each phase is timed separately so consumers see where a batch spends its time and can
-    // estimate the whole batch from measured rates
     let fetch_started = Instant::now();
     let initial_scan_data = InitialScanData::new(
         fetch_request_sender.clone(),
@@ -362,7 +348,6 @@ where
     })
 }
 
-/// Converts the nullifiers from a compact transaction and adds them to the nullifier map
 fn collect_nullifiers(
     nullifier_map: &mut NullifierMap,
     block_height: BlockHeight,

@@ -83,7 +83,6 @@ pub enum SyncNote {
     Reset,
 }
 
-/// Everything that can change the state.
 #[derive(Clone, Debug)]
 pub enum Action {
     Key(Key),
@@ -100,7 +99,6 @@ pub enum Action {
     Shutdown,
 }
 
-/// How the backend should open or create the wallet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenSpec {
     Read {
@@ -122,13 +120,11 @@ pub enum Command {
     Refresh,
     NewUnifiedAddress,
     NewTransparentAddress,
-    /// Watch the receivers in this list of post-quantum transparent receivers.
     ImportPqReceivers(String),
     PauseSync,
     ResumeSync,
     Rescan,
     Copy(String),
-    /// Persist the theme with this id as the user's preference.
     SaveTheme(&'static str),
     Quit,
     ForceQuit,

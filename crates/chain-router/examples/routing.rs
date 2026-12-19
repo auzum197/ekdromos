@@ -1,4 +1,4 @@
-//! Failover across public lightwalletd servers, with txid lookups limited to two of them.
+//! Failover across public lightwalletd servers, with txid lookups limited to a subset of them.
 //!
 //!     cargo run -p chain-router --example routing
 

@@ -22,7 +22,7 @@ use crate::testutils::lightclient::get_base_address;
 use crate::testutils::timestamped_test_log;
 use crate::wallet::output::OutputRef;
 
-/// this function handles inputs and their lifetimes to create a proposal
+/// Builds a proposal from client-based send targets.
 pub async fn to_clients_proposal(
     sender: &mut LightClient,
     sends: &[(&LightClient, PoolType, u64, Option<&str>)],
@@ -144,7 +144,6 @@ where
         .unwrap();
     timestamped_test_log(format!("wallet height at send {last_known_chain_height}").as_str());
 
-    // check that each record has the expected fee and status, returning the fee
     let (sender_recorded_fees, (sender_recorded_outputs, sender_recorded_statuses)): (
         Vec<Zatoshis>,
         (Vec<Zatoshis>, Vec<ConfirmationStatus>),
@@ -182,7 +181,6 @@ where
 
     let option_recipient_mempool_outputs = if test_mempool {
         timestamped_test_log("syncking transaction from mempool.");
-        // mempool scan shows the same
         sender.sync_and_await().await.unwrap();
         timestamped_test_log("cross-checking mempool records.");
 
@@ -190,7 +188,6 @@ where
         // to listen
         tokio::time::sleep(std::time::Duration::from_secs(6)).await;
 
-        // check that each record has the expected fee and status, returning the fee and outputs
         let (sender_mempool_fees, (sender_mempool_outputs, sender_mempool_statuses)): (
             Vec<Zatoshis>,
             (Vec<Zatoshis>, Vec<ConfirmationStatus>),
@@ -228,7 +225,6 @@ where
         for recipient in &mut recipients {
             recipient.sync_and_await().await.unwrap();
 
-            // check that each record has the status, returning the output value
             let (recipient_mempool_outputs, recipient_mempool_statuses): (
                 Vec<Zatoshis>,
                 Vec<ConfirmationStatus>,
@@ -266,7 +262,6 @@ where
     loop {
         environment.increase_chain_height().await;
         timestamped_test_log("syncking transaction confirmation.");
-        // chain scan shows the same
         sender.sync_and_await().await.unwrap();
         let last_known_chain_height = sender
             .db()
@@ -279,7 +274,6 @@ where
         timestamped_test_log(format!("wallet height now {last_known_chain_height}").as_str());
         timestamped_test_log("cross-checking confirmed records.");
 
-        // check that each record has the expected fee and status, returning the fee and outputs
         let (sender_confirmed_fees, (sender_confirmed_outputs, sender_confirmed_statuses)): (
             Vec<Zatoshis>,
             (Vec<Zatoshis>, Vec<ConfirmationStatus>),
@@ -340,7 +334,6 @@ where
     for recipient in &mut recipients {
         recipient.sync_and_await().await.unwrap();
 
-        // check that each record has the status, returning the output value
         let (recipient_confirmed_outputs, recipient_confirmed_statuses): (
             Vec<Zatoshis>,
             Vec<ConfirmationStatus>,

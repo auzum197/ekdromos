@@ -32,6 +32,7 @@ pub mod disk;
 pub mod keys;
 pub mod light_wallet;
 mod locks;
+pub mod merge;
 pub mod output;
 pub mod pq;
 pub mod spendable;

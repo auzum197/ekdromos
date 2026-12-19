@@ -47,6 +47,7 @@ use crate::{
         },
         light_wallet::WalletSummary,
         light_wallet::{AccountCreationError, UnknownWallet, WalletRemovalError},
+        merge::Merged,
         summary::ReceivedNote,
         summary::data::{
             CoinSummary, NoteSummaries, PqCoinSummary, ReceivedTotals, TransactionSummaries,
@@ -56,7 +57,7 @@ use crate::{
     },
 };
 use ekdromos_persistence::WalletFileError;
-use error::{CreateError, LightClientError, OpenError, WalletChangeError};
+use error::{CreateError, LightClientError, MergeStoresError, OpenError, WalletChangeError};
 use save::SaveState;
 use store::WalletStore;
 
@@ -344,6 +345,60 @@ fn source_set(
     }
 }
 
+/// Reads the wallet held by `store`. `unlock` must match how the wallet was stored.
+#[allow(clippy::result_large_err)]
+fn read_db(
+    store: &impl WalletStore,
+    chain_type: ChainType,
+    unlock: Unlock,
+) -> Result<(WalletDb, WalletSerializer), OpenError> {
+    let bytes = store.load()?.ok_or(OpenError::NotFound)?;
+    let passphrase = match (unlock, encryption::is_encrypted(&bytes)) {
+        (Unlock::Plaintext, false) => None,
+        (Unlock::Passphrase(passphrase), true) => Some(passphrase),
+        (Unlock::Plaintext, true) => return Err(OpenError::PassphraseRequired),
+        (Unlock::Passphrase(_), false) => return Err(OpenError::NotEncrypted),
+    };
+    WalletDb::read_encrypted(bytes.as_slice(), chain_type, passphrase).map_err(|e| match e {
+        WalletError::File(WalletFileError::Encryption(WalletEncryptionError::DecryptionFailed)) => {
+            OpenError::DecryptionFailed
+        }
+        e => OpenError::Wallet(e),
+    })
+}
+
+/// Writes a new wallet to `store` and makes its client.
+#[allow(clippy::result_large_err)]
+fn store_db(
+    store: impl WalletStore,
+    sources: SourceSet,
+    strategy: Arc<dyn SyncStrategy<ChainType, WalletDb>>,
+    events: Option<Arc<dyn EventReceiver>>,
+    db: WalletDb,
+    encryption: Encryption,
+) -> Result<LightClient, CreateError> {
+    let encryption = match encryption {
+        Encryption::None => None,
+        Encryption::Passphrase(config) => Some(config),
+    };
+    let mut serializer = WalletSerializer::new(encryption).map_err(WalletError::from)?;
+    if let Some(bytes) = serializer.serialize_changes(&db)? {
+        store.write(&bytes)?;
+    }
+    Ok(LightClient::assemble(
+        store, sources, strategy, events, db, serializer,
+    ))
+}
+
+/// The result of [`LightClientBuilder::merge_stores`].
+pub struct MergedClient {
+    /// The client with all wallets.
+    pub client: LightClient,
+    /// One map for each input, from the ID that a wallet had in the input to its ID in
+    /// [`Self::client`].
+    pub ids: Vec<BTreeMap<WalletId, WalletId>>,
+}
+
 impl LightClientBuilder {
     /// Adds a chain source. The order of the calls is the order of preference.
     pub fn source(mut self, source: impl ChainSource + 'static) -> Self {
@@ -405,24 +460,52 @@ impl LightClientBuilder {
                 .map_or(0, u32::from);
             *birthday = Birthday::Height(chain_tip.saturating_sub(100).max(sapling_activation));
         }
-        let encryption = match encryption {
-            Encryption::None => None,
-            Encryption::Passphrase(config) => Some(config),
-        };
-        let wallet = WalletDb::new(chain_type, wallet_config)?;
-        let mut serializer = WalletSerializer::new(encryption).map_err(WalletError::from)?;
-        if let Some(bytes) = serializer.serialize_changes(&wallet)? {
-            store.write(&bytes)?;
-        }
+        let db = WalletDb::new(chain_type, wallet_config)?;
+        store_db(store, sources, self.strategy, self.events, db, encryption)
+    }
 
-        Ok(LightClient::assemble(
-            store,
-            sources,
-            self.strategy,
-            self.events,
-            wallet,
-            serializer,
-        ))
+    /// Stores `db` and makes its client. Fails if `store` already holds a wallet. It needs no
+    /// network access.
+    #[allow(clippy::result_large_err)]
+    pub fn create_from_db(
+        self,
+        store: impl WalletStore,
+        db: WalletDb,
+        encryption: Encryption,
+    ) -> Result<LightClient, CreateError> {
+        if store.load()?.is_some() {
+            return Err(CreateError::AlreadyExists);
+        }
+        if db.chain_type() != self.chain_type {
+            return Err(CreateError::WrongChain(db.chain_type()));
+        }
+        let sources = source_set(self.sources, self.router, &self.events);
+        store_db(store, sources, self.strategy, self.events, db, encryption)
+    }
+
+    /// Makes one client with the wallets and the scanned data of the wallet files in `inputs`,
+    /// and stores it. Fails if `store` already holds a wallet. It needs no network access.
+    ///
+    /// `inputs` stay as they are. The wallets of the first one keep their IDs, its settings and
+    /// its prices. See [`WalletDb::merge`] for the blocks that the next sync scans again.
+    #[allow(clippy::result_large_err)]
+    pub fn merge_stores<S: WalletStore>(
+        self,
+        store: impl WalletStore,
+        inputs: impl IntoIterator<Item = (S, Unlock)>,
+        encryption: Encryption,
+    ) -> Result<MergedClient, MergeStoresError> {
+        let mut dbs = Vec::new();
+        for (input, (input_store, unlock)) in inputs.into_iter().enumerate() {
+            let (db, _) = read_db(&input_store, self.chain_type, unlock)
+                .map_err(|source| MergeStoresError::Open { input, source })?;
+            dbs.push(db);
+        }
+        let mut dbs = dbs.into_iter();
+        let first = dbs.next().ok_or(MergeStoresError::NoInputs)?;
+        let Merged { db, ids } = first.merge(dbs)?;
+        let client = self.create_from_db(store, db, encryption)?;
+        Ok(MergedClient { client, ids })
     }
 
     /// Opens the wallet held by `store`. `unlock` must match how the wallet was stored.
@@ -432,22 +515,7 @@ impl LightClientBuilder {
         store: impl WalletStore,
         unlock: Unlock,
     ) -> Result<LightClient, OpenError> {
-        let bytes = store.load()?.ok_or(OpenError::NotFound)?;
-        let passphrase = match (unlock, encryption::is_encrypted(&bytes)) {
-            (Unlock::Plaintext, false) => None,
-            (Unlock::Passphrase(passphrase), true) => Some(passphrase),
-            (Unlock::Plaintext, true) => return Err(OpenError::PassphraseRequired),
-            (Unlock::Passphrase(_), false) => return Err(OpenError::NotEncrypted),
-        };
-        let (wallet, serializer) =
-            WalletDb::read_encrypted(bytes.as_slice(), self.chain_type, passphrase).map_err(
-                |e| match e {
-                    WalletError::File(WalletFileError::Encryption(
-                        WalletEncryptionError::DecryptionFailed,
-                    )) => OpenError::DecryptionFailed,
-                    e => OpenError::Wallet(e),
-                },
-            )?;
+        let (wallet, serializer) = read_db(&store, self.chain_type, unlock)?;
         let sources = source_set(self.sources, self.router, &self.events);
 
         Ok(LightClient::assemble(
@@ -1019,6 +1087,8 @@ impl std::fmt::Debug for LightClient {
 mod darkside;
 #[cfg(test)]
 mod imported_keys_tests;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod mock_chain_tests;
 #[cfg(test)]

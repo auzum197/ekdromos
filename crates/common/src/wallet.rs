@@ -7,9 +7,12 @@ use std::{
     collections::BTreeMap, convert::Infallible, fmt::Debug, marker::PhantomData, ops::Range,
 };
 
-use incrementalmerkletree::Position;
+use incrementalmerkletree::{Address, Hashable, Position};
 use orchard::tree::MerkleHashOrchard;
-use shardtree::{ShardTree, store::memory::MemoryShardStore};
+use shardtree::{
+    LocatedTree, ShardTree,
+    store::{Checkpoint, ShardStore, memory::MemoryShardStore},
+};
 use zcash_address::unified::ParseError;
 use zcash_keys::{address::UnifiedAddress, encoding::encode_payment_address};
 use zcash_primitives::{block::BlockHash, transaction::TxId};
@@ -23,7 +26,7 @@ use zcash_transparent::address::Script;
 use zcash_transparent::bundle::OutPoint;
 
 use crate::{
-    keys::{KeyId, TransparentAddressId, WalletAccountId, default_encoding},
+    keys::{KeyId, TransparentAddressId, WalletAccountId, WalletId, default_encoding},
     status::ConfirmationStatus,
     transaction::UnrecognizedParts,
 };
@@ -282,6 +285,28 @@ impl WalletTransaction {
             outgoing_ironwood_notes: kept(&self.outgoing_ironwood_notes, |o| {
                 is_kept(o.key_id.account_id)
             }),
+        }
+    }
+
+    /// Gives the coins and notes of each wallet the ID that `new_id` returns for it.
+    pub fn renumber_wallets(&mut self, new_id: impl Fn(WalletId) -> WalletId) {
+        let renumbered = |account_id: WalletAccountId| new_id(account_id.wallet_id);
+        for coin in &mut self.transparent_coins {
+            let key_id = coin.key_id;
+            let account_id =
+                renumbered(key_id.account_id()).account(key_id.account_id().account_id);
+            coin.key_id =
+                TransparentAddressId::new(account_id, key_id.scope(), key_id.address_index());
+        }
+        let received = (self.sapling_notes.iter_mut().map(|note| &mut note.key_id))
+            .chain(self.orchard_notes.iter_mut().map(|note| &mut note.key_id))
+            .chain(self.ironwood_notes.iter_mut().map(|note| &mut note.key_id));
+        let sent = (self.outgoing_sapling_notes.iter_mut())
+            .map(|note| &mut note.key_id)
+            .chain((self.outgoing_orchard_notes.iter_mut()).map(|note| &mut note.key_id))
+            .chain((self.outgoing_ironwood_notes.iter_mut()).map(|note| &mut note.key_id));
+        for key_id in received.chain(sent) {
+            key_id.account_id.wallet_id = renumbered(key_id.account_id);
         }
     }
 
@@ -1643,6 +1668,110 @@ impl ShardTrees {
     }
 }
 
+/// Two trees have different data for the same part of the chain.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TreeConflict {
+    /// A node below the address has two hashes.
+    #[error("the note commitment trees have different nodes below {0:?}")]
+    Node(Address),
+    /// The checkpoint of the block has two tree sizes.
+    #[error("the note commitment trees have different sizes at block {0}")]
+    Checkpoint(BlockHeight),
+}
+
+impl ShardTrees {
+    /// Adds the nodes, the marks and the checkpoints of `other`, which is of the same chain.
+    ///
+    /// A node that only one tree has in full stays in full, so each tree keeps its witnesses.
+    pub fn merge(&mut self, other: Self) -> Result<(), TreeConflict> {
+        merge_tree(&mut self.sapling, other.sapling)?;
+        merge_tree(&mut self.orchard, other.orchard)?;
+        merge_tree(&mut self.ironwood, other.ironwood)
+    }
+
+    /// Removes the data above `height`. Returns `false` if a tree has a checkpoint above `height`
+    /// and cannot go back to one at `height`. The trees can then have lost a part of their data.
+    pub fn truncate(&mut self, height: BlockHeight) -> bool {
+        truncate_tree(&mut self.sapling, height)
+            && truncate_tree(&mut self.orchard, height)
+            && truncate_tree(&mut self.ironwood, height)
+    }
+}
+
+fn merge_tree<S, const DEPTH: u8, const SHARD: u8>(
+    tree: &mut ShardTree<S, DEPTH, SHARD>,
+    other: ShardTree<S, DEPTH, SHARD>,
+) -> Result<(), TreeConflict>
+where
+    S: ShardStore<CheckpointId = BlockHeight, Error = Infallible>,
+    S::H: Hashable + Clone + PartialEq,
+{
+    let cap_address = ShardTree::<S, DEPTH, SHARD>::root_addr();
+    let store = tree.store_mut();
+    let other = other.into_store();
+
+    let Ok(shard_roots) = other.get_shard_roots();
+    for address in shard_roots {
+        let Ok(Some(shard)) = other.get_shard(address) else {
+            continue;
+        };
+        let Ok(own) = store.get_shard(address);
+        let shard = match own {
+            Some(own) => {
+                let root = (own.take_root())
+                    .merge_checked(address, shard.take_root())
+                    .map_err(|_| TreeConflict::Node(address))?;
+                LocatedTree::from_parts(address, root).map_err(TreeConflict::Node)?
+            }
+            None => shard,
+        };
+        let Ok(()) = store.put_shard(shard);
+    }
+
+    // A hash of whole shards that are left of the first scanned block is only in the cap.
+    let Ok(cap) = store.get_cap();
+    let Ok(other_cap) = other.get_cap();
+    let cap = cap
+        .merge_checked(cap_address, other_cap)
+        .map_err(|_| TreeConflict::Node(cap_address))?;
+    let Ok(()) = store.put_cap(cap);
+
+    let mut checkpoints = Vec::new();
+    let Ok(()) = other.for_each_checkpoint(usize::MAX, |height, checkpoint| {
+        checkpoints.push((*height, checkpoint.clone()));
+        Ok(())
+    });
+    for (height, checkpoint) in checkpoints {
+        let Ok(own) = store.get_checkpoint(&height);
+        let checkpoint = match own {
+            Some(own) if own.tree_state() != checkpoint.tree_state() => {
+                return Err(TreeConflict::Checkpoint(height));
+            }
+            Some(own) => {
+                let marks_removed = own.marks_removed() | checkpoint.marks_removed();
+                let Ok(()) = store.remove_checkpoint(&height);
+                Checkpoint::from_parts(own.tree_state(), marks_removed)
+            }
+            None => checkpoint,
+        };
+        let Ok(()) = store.add_checkpoint(height, checkpoint);
+    }
+    Ok(())
+}
+
+fn truncate_tree<S, const DEPTH: u8, const SHARD: u8>(
+    tree: &mut ShardTree<S, DEPTH, SHARD>,
+    height: BlockHeight,
+) -> bool
+where
+    S: ShardStore<CheckpointId = BlockHeight, Error = Infallible>,
+    S::H: Hashable + Clone + PartialEq,
+{
+    let Ok(highest) = tree.store().max_checkpoint_id();
+    highest.is_none_or(|highest| highest <= height)
+        || matches!(tree.truncate_to_checkpoint(&height), Ok(true))
+}
+
 impl Default for ShardTrees {
     fn default() -> Self {
         Self::new()
@@ -1818,5 +1947,224 @@ mod tests {
         let bytes = memo_field(0xF6, 0x00);
         let memo = decode_memo_relaxed(&bytes).expect("empty memo must decode");
         assert!(matches!(memo, Memo::Empty), "got {memo:?}");
+    }
+
+    mod shard_trees {
+        use std::collections::BTreeSet;
+
+        use incrementalmerkletree::{Marking, Position, Retention, frontier::Frontier};
+        use orchard::tree::MerkleHashOrchard;
+        use shardtree::store::{Checkpoint, ShardStore as _};
+        use zcash_protocol::consensus::BlockHeight;
+
+        use crate::wallet::{ShardTrees, TreeConflict};
+
+        fn leaf(index: u8) -> MerkleHashOrchard {
+            let mut bytes = [0; 32];
+            bytes[0] = index + 1;
+            MerkleHashOrchard::from_bytes(&bytes).unwrap()
+        }
+
+        fn height(height: u8) -> BlockHeight {
+            BlockHeight::from_u32(height.into())
+        }
+
+        /// Trees with one orchard leaf in each block from height 1. The last block has a
+        /// checkpoint, and the others have one if `every_block` is set. A leaf without a mark or
+        /// a checkpoint is pruned.
+        fn trees(
+            leaves: impl IntoIterator<Item = MerkleHashOrchard>,
+            marked: &[u8],
+            every_block: bool,
+        ) -> ShardTrees {
+            let leaves: Vec<_> = leaves.into_iter().collect();
+            let mut trees = ShardTrees::new();
+            for (index, leaf) in (0u8..).zip(&leaves) {
+                let is_marked = marked.contains(&index);
+                let retention = if every_block || usize::from(index) == leaves.len() - 1 {
+                    let marking = if is_marked {
+                        Marking::Marked
+                    } else {
+                        Marking::None
+                    };
+                    Retention::Checkpoint {
+                        id: height(index + 1),
+                        marking,
+                    }
+                } else if is_marked {
+                    Retention::Marked
+                } else {
+                    Retention::Ephemeral
+                };
+                trees.orchard.append(*leaf, retention).unwrap();
+            }
+            trees
+        }
+
+        fn chain(blocks: u8, marked: &[u8]) -> ShardTrees {
+            trees((0..blocks).map(leaf), marked, false)
+        }
+
+        fn witness(trees: &ShardTrees, position: u8, at: u8) -> Vec<MerkleHashOrchard> {
+            let position = Position::from(u64::from(position));
+            let path = trees
+                .orchard
+                .witness_at_checkpoint_id(position, &height(at))
+                .unwrap()
+                .expect("the checkpoint is in the tree");
+            path.path_elems().to_vec()
+        }
+
+        fn marked(trees: &ShardTrees) -> Vec<u64> {
+            let positions = trees.orchard.marked_positions().unwrap();
+            positions.into_iter().map(u64::from).collect()
+        }
+
+        #[test]
+        fn merged_trees_have_the_witnesses_of_both() {
+            let mut merged = chain(8, &[1]);
+            merged.merge(chain(8, &[6])).unwrap();
+
+            let reference = chain(8, &[1, 6]);
+            assert_eq!(marked(&merged), [1, 6]);
+            for position in [1, 6] {
+                assert_eq!(
+                    witness(&merged, position, 8),
+                    witness(&reference, position, 8)
+                );
+            }
+        }
+
+        /// The shorter tree has no nodes for the last blocks, and the longer one has the first
+        /// blocks only in a pruned node.
+        #[test]
+        fn tree_of_fewer_blocks_is_completed_in_both_sequences() {
+            let reference = chain(8, &[1, 6]);
+            for mut merged in [chain(4, &[1]), chain(8, &[6])] {
+                let other = if marked(&merged) == [1] {
+                    chain(8, &[6])
+                } else {
+                    chain(4, &[1])
+                };
+                merged.merge(other).unwrap();
+
+                assert_eq!(marked(&merged), [1, 6]);
+                for position in [1, 6] {
+                    assert_eq!(
+                        witness(&merged, position, 8),
+                        witness(&reference, position, 8)
+                    );
+                }
+                // the checkpoint of the shorter tree stays
+                assert_eq!(witness(&merged, 1, 4), witness(&chain(4, &[1]), 1, 4));
+            }
+        }
+
+        #[test]
+        fn merge_changes_only_the_tree_that_has_data() {
+            let mut merged = chain(8, &[1]);
+            merged.merge(ShardTrees::new()).unwrap();
+            assert_eq!(witness(&merged, 1, 8), witness(&chain(8, &[1]), 1, 8));
+
+            let mut merged = ShardTrees::new();
+            merged.merge(chain(8, &[1])).unwrap();
+            assert_eq!(witness(&merged, 1, 8), witness(&chain(8, &[1]), 1, 8));
+            assert_eq!(merged.sapling.marked_positions().unwrap(), BTreeSet::new());
+        }
+
+        /// A wallet with a late birthday has the notes before it only as hashes of whole shards,
+        /// which are in the top part of the tree and in no shard.
+        #[test]
+        fn hashes_of_whole_shards_stay() {
+            let first_of_second_shard = Position::from(1 << 16);
+            let frontier = Frontier::from_parts(first_of_second_shard, leaf(0), vec![leaf(7)]);
+            let mut late = ShardTrees::new();
+            let tree = &mut late.orchard;
+            tree.insert_frontier(frontier.unwrap(), Retention::Ephemeral)
+                .unwrap();
+            let checkpoint = Retention::Checkpoint {
+                id: height(8),
+                marking: Marking::Marked,
+            };
+            tree.append(leaf(1), checkpoint).unwrap();
+            let note = first_of_second_shard + 1;
+            let witness = |trees: &ShardTrees| {
+                let path = trees.orchard.witness_at_checkpoint_id(note, &height(8));
+                path.unwrap().unwrap().path_elems().to_vec()
+            };
+            let expected = witness(&late);
+            assert_eq!(expected[16], leaf(7));
+
+            let mut merged = ShardTrees::new();
+            merged.merge(late).unwrap();
+            assert_eq!(witness(&merged), expected);
+        }
+
+        #[test]
+        fn trees_of_two_chains_are_refused() {
+            let fork = (0..8).map(|index| leaf(if index == 5 { 99 } else { index }));
+            let mut merged = chain(8, &[1]);
+            let conflict = merged.merge(trees(fork, &[6], false));
+            assert!(matches!(conflict, Err(TreeConflict::Node(_))));
+        }
+
+        #[test]
+        fn checkpoints_with_two_tree_sizes_are_refused() {
+            let mut other = chain(8, &[6]);
+            let store = other.orchard.store_mut();
+            store.remove_checkpoint(&height(8)).unwrap();
+            let moved = Checkpoint::at_position(Position::from(6));
+            store.add_checkpoint(height(8), moved).unwrap();
+
+            let conflict = chain(8, &[1]).merge(other);
+            assert_eq!(conflict, Err(TreeConflict::Checkpoint(height(8))));
+        }
+
+        /// A mark that a spend removed in one tree is removed in the merged tree when the
+        /// checkpoint goes.
+        #[test]
+        fn removed_marks_of_both_checkpoints_stay() {
+            let mut spent = chain(8, &[1]);
+            let position = Position::from(1);
+            assert!(
+                spent
+                    .orchard
+                    .remove_mark(position, Some(&height(8)))
+                    .unwrap()
+            );
+
+            let mut merged = chain(8, &[6]);
+            merged.merge(spent).unwrap();
+            let checkpoint = merged.orchard.store().get_checkpoint(&height(8)).unwrap();
+            assert_eq!(
+                checkpoint.unwrap().marks_removed(),
+                &BTreeSet::from([position])
+            );
+        }
+
+        #[test]
+        fn truncate_goes_back_to_the_checkpoint_of_the_block() {
+            let mut truncated = trees((0..8).map(leaf), &[1, 6], true);
+            assert!(truncated.truncate(height(5)));
+
+            let reference = trees((0..5).map(leaf), &[1], true);
+            assert_eq!(marked(&truncated), [1]);
+            assert_eq!(witness(&truncated, 1, 5), witness(&reference, 1, 5));
+            let store = truncated.orchard.store();
+            assert_eq!(store.max_checkpoint_id().unwrap(), Some(height(5)));
+        }
+
+        #[test]
+        fn truncate_above_the_last_checkpoint_changes_nothing() {
+            let mut truncated = chain(8, &[1]);
+            assert!(truncated.truncate(height(8)));
+            assert!(truncated.truncate(height(20)));
+            assert_eq!(witness(&truncated, 1, 8), witness(&chain(8, &[1]), 1, 8));
+        }
+
+        #[test]
+        fn truncate_fails_without_a_checkpoint_at_the_block() {
+            assert!(!chain(8, &[1]).truncate(height(5)));
+        }
     }
 }

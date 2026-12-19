@@ -5,7 +5,7 @@ use std::sync::Arc;
 use lightwallet_grpc_client::GetClientError;
 use pepper_sync::error::{SyncError, SyncModeError};
 
-use crate::wallet::error::WalletError;
+use crate::wallet::{error::WalletError, merge::MergeError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LightClientError {
@@ -55,6 +55,22 @@ pub enum CreateError {
     Indexer(#[from] GetClientError),
     #[error("Failed to get the chain tip for the wallet birthday. {0}")]
     ChainTip(#[from] chain_router::SourceError),
+    #[error("The wallet is for {0}.")]
+    WrongChain(crate::config::ChainType),
+}
+
+/// Why [`crate::lightclient::LightClientBuilder::merge_stores`] failed. `input` is a position in
+/// the inputs.
+#[derive(Debug, thiserror::Error)]
+pub enum MergeStoresError {
+    #[error("There is no input.")]
+    NoInputs,
+    #[error("Input {input} was not opened. {source}")]
+    Open { input: usize, source: OpenError },
+    #[error("Merge failed. {0}")]
+    Merge(#[from] MergeError),
+    #[error("The merged wallet was not stored. {0}")]
+    Create(#[from] CreateError),
 }
 
 /// Why [`crate::lightclient::LightClient::open`] failed.

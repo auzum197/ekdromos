@@ -8,17 +8,17 @@ use zcash_client_backend::zip321::Zip321Error;
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::Zatoshis;
 
-/// A list of Receivers
+/// A list of [`Receiver`] targets.
 pub type Receivers = Vec<Receiver>;
 
-/// The superficial representation of the the consumer's intended receiver
+/// A consumer-specified payment recipient.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Receiver {
-    /// Where the value goes.
+    /// Recipient address.
     pub recipient_address: ZcashAddress,
-    /// How much.
+    /// Value to send.
     pub amount: Zatoshis,
-    /// Attached to the output when the receiver is shielded.
+    /// Memo attached to shielded outputs.
     pub memo: Option<MemoBytes>,
 }
 impl Receiver {
@@ -50,8 +50,6 @@ impl TryFrom<Receiver> for Payment {
 }
 
 /// Creates a [`zcash_client_backend::zip321::TransactionRequest`] from receivers.
-/// Note this fn is called to calculate the `spendable_shielded` balance
-/// shielding and TEX should be handled mutually exclusively
 pub fn transaction_request_from_receivers(
     receivers: Receivers,
 ) -> Result<TransactionRequest, Zip321Error> {

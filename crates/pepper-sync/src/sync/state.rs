@@ -62,7 +62,7 @@ where
     )
 }
 
-/// Creates a scan task to be sent to a [`crate::scan::task::ScanWorker`] for scanning.
+/// Creates the next `ScanTask` from sync state, if a range is ready.
 pub(crate) fn create_scan_task<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
@@ -144,7 +144,6 @@ where
     )))
 }
 
-/// Sets the `initial_sync_state` field at the start of the sync session
 pub(super) async fn set_initial_state<W>(
     consensus_parameters: &impl consensus::Parameters,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,

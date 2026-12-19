@@ -43,7 +43,6 @@ use sapling_crypto::{
     PaymentAddress, note_encryption::PreparedIncomingViewingKey, zip32::ExtendedSpendingKey,
 };
 
-/// Any old OS randomness
 #[must_use]
 pub fn random_txid() -> zcash_primitives::transaction::TxId {
     let mut rng = rand::rng();
@@ -51,7 +50,6 @@ pub fn random_txid() -> zcash_primitives::transaction::TxId {
     rng.fill(&mut seed);
     zcash_primitives::transaction::TxId::from_bytes(seed)
 }
-/// Any old OS randomness
 #[must_use]
 pub fn random_zaddr() -> (
     ExtendedSpendingKey,
@@ -149,8 +147,6 @@ pub mod nullifier {
 }
 
 mod sapling_crypto_note {
-    //! Sapling Note Mocker
-
     use sapling_crypto::Note;
     use sapling_crypto::PaymentAddress;
     use sapling_crypto::Rseed;
@@ -160,7 +156,6 @@ mod sapling_crypto_note {
 
     use super::default_zaddr;
 
-    /// A struct to build a mock [`sapling_crypto::Note`].
     #[derive(Clone)]
     pub struct SaplingCryptoNoteBuilder {
         recipient: Option<PaymentAddress>,
@@ -182,7 +177,6 @@ mod sapling_crypto_note {
         build_method!(value, NoteValue);
         build_method!(rseed, Rseed);
 
-        /// For any old zcaddr!
         pub fn randomize_recipient(&mut self) -> &mut Self {
             let (_, _, address) = super::random_zaddr();
             self.recipient(address)
@@ -211,8 +205,6 @@ mod sapling_crypto_note {
 }
 
 pub mod orchard_note {
-    //! Orchard Note Mocker
-
     use orchard::{
         Address, Note,
         keys::{FullViewingKey, SpendingKey},
@@ -224,7 +216,6 @@ pub mod orchard_note {
 
     use crate::testutils::build_method;
 
-    /// A struct to build a mock [`orchard::Note`].
     #[derive(Clone)]
     pub struct OrchardCryptoNoteBuilder {
         recipient: Option<Address>,
@@ -252,7 +243,6 @@ pub mod orchard_note {
         build_method!(random_seed, RandomSeed);
         build_method!(note_version, orchard::note::NoteVersion);
 
-        /// selects a default recipient address for the orchard note
         pub fn default_recipient(&mut self) -> &mut Self {
             let bytes = [0; 32];
             let sk = SpendingKey::from_bytes(bytes).unwrap();
@@ -262,7 +252,6 @@ pub mod orchard_note {
             self.recipient(recipient)
         }
 
-        /// selects a random recipient address for the orchard note
         pub fn randomize_recipient(&mut self) -> &mut Self {
             let mut rng = rand::rng();
 
@@ -282,7 +271,6 @@ pub mod orchard_note {
             self.recipient(recipient)
         }
 
-        /// selects a random nullifier for the orchard note
         pub fn randomize_rho_and_rseed(&mut self) -> &mut Self {
             let mut rng = rand::rng();
 
@@ -365,8 +353,6 @@ pub mod orchard_note {
 }
 
 pub mod proposal {
-    //! Module for mocking structs from [`zcash_client_backend::proposal`]
-
     use std::collections::BTreeMap;
     use std::num::NonZero;
 
@@ -392,7 +378,6 @@ pub mod proposal {
     use crate::utils::conversion::address_from_str;
     use crate::wallet::output::OutputRef;
 
-    /// Provides a builder for constructing a mock [`zcash_client_backend::proposal::Proposal`].
     pub struct ProposalBuilder {
         fee_rule: Option<FeeRule>,
         min_target_height: Option<BlockHeight>,
@@ -420,7 +405,6 @@ pub mod proposal {
         build_method!(confirmations_policy, ConfirmationsPolicy);
         build_method!(ironwood_active, bool);
 
-        /// Builds after all fields have been set.
         #[must_use]
         pub fn build(self) -> Proposal<FeeRule, OutputRef> {
             let step = self.steps.unwrap().first().clone();
@@ -457,7 +441,6 @@ pub mod proposal {
         }
     }
 
-    /// Provides a builder for constructing a mock [`zcash_client_backend::proposal::Step`].
     pub struct StepBuilder {
         transaction_request: Option<TransactionRequest>,
         payment_pools: Option<BTreeMap<usize, PoolType>>,
@@ -497,7 +480,6 @@ pub mod proposal {
         build_method!(is_shielding, bool);
         build_method!(ironwood_active, bool);
 
-        /// Builds after all fields have been set.
         #[must_use]
         pub fn build(self) -> Step<OutputRef> {
             Step::from_parts(
@@ -554,7 +536,6 @@ pub mod proposal {
         }
     }
 
-    /// Provides a builder for constructing a mock [`zcash_client_backend::zip321::TransactionRequest`].
     pub struct TransactionRequestBuilder {
         payments: Vec<Payment>,
     }
@@ -567,7 +548,6 @@ pub mod proposal {
 
         build_method_push!(payments, Payment);
 
-        /// Builds after all fields have been set.
         #[must_use]
         pub fn build(self) -> TransactionRequest {
             TransactionRequest::new(self.payments).unwrap()
@@ -582,7 +562,6 @@ pub mod proposal {
         }
     }
 
-    /// Provides a builder for constructing a mock [`zcash_client_backend::zip321::Payment`].
     pub struct PaymentBuilder {
         recipient_address: Option<ZcashAddress>,
         amount: Option<Zatoshis>,
@@ -600,7 +579,6 @@ pub mod proposal {
         build_method!(recipient_address, ZcashAddress);
         build_method!(amount, Zatoshis);
 
-        /// Builds after all fields have been set.
         #[must_use]
         pub fn build(&self) -> Payment {
             Payment::without_memo(

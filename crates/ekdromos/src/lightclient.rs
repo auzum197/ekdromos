@@ -71,12 +71,9 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Wallet struct owned by a [`crate::lightclient::LightClient`], with metadata and immutable wallet data stored outside
 /// the read/write lock.
 struct WalletMeta {
-    /// The chain type, extracted at construction for lock-free access.
     chain_type: ChainType,
     birthday: BlockHeight,
-    /// The mnemonic seed phrase, if this is a spending wallet.
     mnemonic: Option<Mnemonic>,
-    /// The locked mutable wallet state.
     wallet_data: Arc<RwLock<WalletDb>>,
 }
 
@@ -91,8 +88,6 @@ impl std::fmt::Debug for WalletMeta {
 }
 
 impl WalletMeta {
-    /// Creates a new `WalletMeta` by wrapping a [`crate::wallet::WalletDb`] in a lock alongside metadata and
-    /// immutable wallet data.
     fn new(wallet: WalletDb) -> Self {
         Self {
             chain_type: wallet.chain_type(),
@@ -126,12 +121,11 @@ pub struct WalletHandle<'a> {
 }
 
 impl WalletHandle<'_> {
-    /// The ID of the wallet.
     pub fn id(&self) -> WalletId {
         self.wallet_id
     }
 
-    /// The name, the birthday, the pause state and the last scanned block.
+    /// Metadata and sync progress summary for this wallet.
     pub async fn summary(&self) -> Result<WalletSummary, UnknownWallet> {
         let db = self.client.db().read().await;
         db.wallets()
@@ -196,8 +190,7 @@ impl WalletHandle<'_> {
             .map_err(|_| KeyError::NoViewCapability)
     }
 
-    /// What recovers the wallet without its file: the seed phrase, the birthday and the number of
-    /// accounts. `None` if the wallet has no seed.
+    /// Seed-based recovery data for this wallet, or `None` if it has no seed.
     pub async fn recovery_info(&self) -> Result<Option<RecoveryInfo>, UnknownWallet> {
         let db = self.client.db().read().await;
         db.recovery_info_of(self.wallet_id)
@@ -307,10 +300,7 @@ impl WalletHandleMut<'_> {
     }
 }
 
-/// A light client of the chain: one or more wallets and the chain data that they share. Responsible for network operations such as
-/// storing the indexer URI, creating gRPC clients and syncing the wallet to the blockchain.
-///
-/// `sync_mode` publishes the [`pepper_sync::wallet::SyncMode`] to the sync engine, which wakes on every change.
+/// A light client owning one or more wallets that share downloaded chain state, synced through configured chain sources.
 pub struct LightClient {
     sources: Arc<SourceSet>,
     strategy: Arc<dyn SyncStrategy<ChainType, WalletDb>>,
@@ -646,7 +636,6 @@ impl LightClient {
         &self.wallet.wallet_data
     }
 
-    /// The source set of this client.
     pub fn source_set(&self) -> &Arc<SourceSet> {
         &self.sources
     }
@@ -668,7 +657,6 @@ impl LightClient {
         Ok(())
     }
 
-    /// Returns server information.
     pub async fn server_info(&self) -> Result<ServerInfo, SourceError> {
         Ok(self.sources.info().await?.value)
     }
@@ -744,7 +732,6 @@ impl LightClient {
         self.db().read().await.unified_addresses()
     }
 
-    /// Returns the wallet's transparent addresses and their derivation identifiers.
     pub async fn transparent_addresses(&self) -> BTreeMap<TransparentAddressId, String> {
         self.db().read().await.transparent_addresses()
     }
@@ -1297,7 +1284,6 @@ mod tests {
         let reopened = open(Unlock::Plaintext).await.unwrap();
         assert_eq!(reopened.mnemonic_phrase(), lc.mnemonic_phrase());
 
-        // The first transparent address and unified address should be derived
         let transparent_addresses = lc.transparent_addresses().await;
         assert_eq!(
             "tmYd5GP6JxUxTUcz98NLPumEotvaMPaXytz",

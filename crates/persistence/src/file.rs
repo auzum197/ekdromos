@@ -245,7 +245,6 @@ impl ChainState {
         Ok(chain)
     }
 
-    /// The wallets with progress of their own.
     fn wallets_with_progress(&self) -> BTreeSet<WalletId> {
         let pq_scanned = self.pq_ledger.scanned_blocks().keys();
         self.next_blocks.keys().chain(pq_scanned).copied().collect()
@@ -562,7 +561,7 @@ impl WalletFile {
     /// ```no_run
     /// use ekdromos_persistence::WalletFile;
     ///
-    /// let file = WalletFile::read_any(std::fs::File::open("zingo-wallet.dat")?)?;
+    /// let file = WalletFile::read_any(std::fs::File::open("wallet.dat")?)?;
     /// println!("{} wallet, layout version {}", file.chain_type, file.read_version);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -1072,11 +1071,9 @@ mod tests {
 
     const EMPTY_NULLIFIER_MAP_LEN: usize = 4;
 
-    /// Byte offsets of the vectors in a [`fresh`] file, which holds one account, one unified
-    /// address, one transparent address and nothing else.
+    /// Byte offsets of the vectors in a serialized [`fresh`] file.
     struct Layout {
         written: Vec<u8>,
-        /// The offset and the length of the only entry of each vector in the wallet.
         wallet_vectors: Vec<(usize, usize)>,
         blocks: usize,
     }
@@ -1127,8 +1124,7 @@ mod tests {
         [current, flat]
     }
 
-    /// A wallet with a viewing key and a post-quantum transparent receiver that were imported later. Both use
-    /// account zero, like the first wallet.
+    /// A wallet file with additional imported wallets (viewing key, PQ receiver, and watched transparent addresses), all using account zero.
     fn with_imported_wallets() -> WalletFile {
         let mut file = fresh(ChainType::Mainnet);
         let viewing = WalletId::FIRST.next().unwrap();
@@ -1212,7 +1208,6 @@ mod tests {
         assert!(error_text(read).contains("duplicate watched transparent address"));
     }
 
-    /// The wallet that a file was made with can be removed if another one stays.
     #[test]
     fn file_without_the_first_wallet_is_read_back() {
         let mut file = with_imported_wallets();
@@ -1263,7 +1258,6 @@ mod tests {
         .concat()
     }
 
-    /// Repeats the single entry of the vector at `offset`.
     fn repeat_entry(written: &[u8], offset: usize, entry_len: usize) -> Vec<u8> {
         let entry = &written[offset + 1..offset + 1 + entry_len];
         splice_vector(written, offset, entry_len, &[entry, entry])

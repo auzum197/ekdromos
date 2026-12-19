@@ -42,7 +42,6 @@ impl WalletSerializer {
         }
     }
 
-    /// Whether the wallet is encrypted.
     #[must_use]
     pub fn is_encrypted(&self) -> bool {
         self.encryption.is_some()
@@ -90,7 +89,6 @@ impl WalletSerializer {
         Ok(Some(bytes))
     }
 
-    /// Serializes `wallet`.
     pub fn serialize(&self, wallet: &WalletDb) -> io::Result<Vec<u8>> {
         // The plaintext has the seed and the spending keys, so its buffer is zeroized on drop.
         let mut plaintext = Zeroizing::new(vec![]);

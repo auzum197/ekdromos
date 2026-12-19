@@ -228,7 +228,6 @@ impl Flow<'_> {
             .collect()
     }
 
-    /// The diagram as plain text, for tests.
     #[cfg(test)]
     pub fn render(&self, width: usize) -> Vec<String> {
         self.render_parts(width)
@@ -318,11 +317,9 @@ mod tests {
         let art = lines.join("\n");
         println!("{art}");
         assert_eq!(lines.len(), 5, "three rows plus two borders");
-        // the bus collects three inputs and turns into the box on the middle row
         assert!(lines[1].contains("a 1 ─┐"));
         assert!(lines[2].contains("b 2 ─┼──┤"));
         assert!(lines[3].contains("c 3 ─┘"));
-        // the box joins the outgoing bus, which forks to two labels
         assert!(lines[1].contains("├──┬─ d 4"));
         assert!(lines[2].contains("└─ e 5"));
         assert!(art.contains("transaction"));
@@ -365,7 +362,6 @@ mod tests {
     fn a_narrow_terminal_gets_no_diagram() {
         let long = "orchard      0.00020000 ZEC";
         assert!(render(&[long], &[long], 40).is_empty());
-        // short labels still fit the same width
         assert!(!render(&["a 1"], &["b 2"], 40).is_empty());
     }
 

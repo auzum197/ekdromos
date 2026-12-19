@@ -1,5 +1,3 @@
-//! Module for structs and types associated with witness construction
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -32,7 +30,6 @@ pub(crate) struct WitnessData {
 }
 
 impl WitnessData {
-    /// Creates new `WitnessData`
     pub(crate) fn new(
         sapling_initial_position: Position,
         orchard_initial_position: Position,
@@ -206,7 +203,6 @@ pub(crate) struct Frontiers {
 
 #[allow(dead_code)]
 impl Frontiers {
-    /// Construct a new empty chain state.
     pub(crate) fn empty(block_height: BlockHeight, block_hash: BlockHash) -> Self {
         Self {
             block_height,
@@ -242,7 +238,6 @@ impl Frontiers {
         }
     }
 
-    /// Returns the block height to which this chain state applies.
     pub(crate) fn block_height(&self) -> BlockHeight {
         self.block_height
     }
@@ -251,16 +246,12 @@ impl Frontiers {
         self.block_hash
     }
 
-    /// Returns the frontier of the Sapling note commitment tree as of the end of the block at
-    /// [`Self::block_height`].
     pub(crate) fn final_sapling_tree(
         &self,
     ) -> &Frontier<sapling_crypto::Node, { sapling_crypto::NOTE_COMMITMENT_TREE_DEPTH }> {
         &self.final_sapling_tree
     }
 
-    /// Returns the frontier of the Orchard note commitment tree as of the end of the block at
-    /// [`Self::block_height`].
     pub(crate) fn final_orchard_tree(
         &self,
     ) -> &Frontier<orchard::tree::MerkleHashOrchard, { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 }>

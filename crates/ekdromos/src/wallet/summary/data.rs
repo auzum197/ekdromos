@@ -17,7 +17,6 @@ use pepper_sync::keys::{
 use crate::wallet::keys::unified::{UnifiedAddressId, WalletUnifiedAddressId};
 use crate::wallet::output::SpendStatus;
 
-/// Scope enum with `std::fmt::Display` impl for use with summaries.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Scope {
     External,
@@ -153,19 +152,14 @@ pub enum WalletEventKind {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SentWalletEvent {
-    /// Transferring funds to an address that is not derived by the wallet.
     Send,
-    /// Transferring funds to an address that is derived by the wallet.
     SendToSelf(SelfSendWalletEvent),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SelfSendWalletEvent {
-    /// Sending funds to one of the wallet's own addresses, without a memo.
     Basic,
-    /// Shielding transparent funds to a shielded pool.
     Shield,
-    /// Sending memo to a wallet's own address.
     MemoToSelf,
     /// Transferring funds from a shielded pool to one of the wallet's own refund (ephemeral) addresses as the
     /// first step in a TEX transaction.
@@ -219,13 +213,11 @@ pub struct TransactionSummary {
     pub orchard_notes: Vec<BasicNoteSummary>,
     pub sapling_notes: Vec<BasicNoteSummary>,
     pub transparent_coins: Vec<BasicCoinSummary>,
-    /// The post-quantum transparent outputs that pay the wallet.
     pub pq_coins: Vec<BasicPqCoinSummary>,
     pub outgoing_ironwood_notes: Vec<OutgoingNoteSummary>,
     pub outgoing_orchard_notes: Vec<OutgoingNoteSummary>,
     pub outgoing_sapling_notes: Vec<OutgoingNoteSummary>,
     pub outgoing_transparent_coins: Vec<OutgoingCoinSummary>,
-    /// The post-quantum transparent outputs that do not pay the wallet.
     pub outgoing_pq_coins: Vec<OutgoingPqCoinSummary>,
 }
 
@@ -365,7 +357,6 @@ impl std::fmt::Display for TransactionSummary {
     }
 }
 
-/// Wraps a vec of transaction summaries for the implementation of `std::fmt::Display`
 #[derive(PartialEq, Debug)]
 pub struct TransactionSummaries(pub Vec<TransactionSummary>);
 
@@ -374,11 +365,10 @@ impl TransactionSummaries {
     pub fn new(transaction_summaries: Vec<TransactionSummary>) -> Self {
         TransactionSummaries(transaction_summaries)
     }
-    /// Implicitly dispatch to the wrapped data
     pub fn iter(&self) -> std::slice::Iter<'_, TransactionSummary> {
         self.0.iter()
     }
-    /// Sum total of all fees paid in sending transactions
+    /// Total fees paid across confirmed sent transactions.
     #[must_use]
     pub fn paid_fees(&self) -> u64 {
         self.iter()
@@ -502,7 +492,6 @@ impl std::fmt::Display for WalletEvent {
     }
 }
 
-/// A wrapper struct for implementing display on a list of wallet events.
 #[derive(PartialEq, Debug)]
 pub struct WalletEvents(Vec<WalletEvent>);
 impl<'a> std::iter::IntoIterator for &'a WalletEvents {
@@ -549,9 +538,6 @@ impl std::fmt::Display for WalletEvents {
     }
 }
 
-/// Note summary.
-///
-/// Intended for returning a standalone summary of all notes to the user / consumer outside the context of transactions.
 #[allow(missing_docs)]
 #[derive(Debug)]
 pub struct NoteSummary {
@@ -608,7 +594,6 @@ impl std::fmt::Display for NoteSummary {
     }
 }
 
-/// A wrapper struct for implementing display on a vec of note summaries
 #[derive(Debug)]
 pub struct NoteSummaries(Vec<NoteSummary>);
 
@@ -659,10 +644,6 @@ impl std::fmt::Display for NoteSummaries {
     }
 }
 
-/// Basic note summary.
-///
-/// Intended in the context of a transaction summary to provide the most useful data to user without cluttering up
-/// the interface. See [`NoteSummary`] for a note summary that is intended for use independently.
 #[derive(Clone, PartialEq, Debug)]
 pub struct BasicNoteSummary {
     pub value: u64,
@@ -705,7 +686,6 @@ impl std::fmt::Display for BasicNoteSummary {
     }
 }
 
-/// Wraps a vec of note summaries for the implementation of `std::fmt::Display`
 pub struct BasicNoteSummaries(Vec<BasicNoteSummary>);
 
 impl std::fmt::Display for BasicNoteSummaries {
@@ -717,10 +697,6 @@ impl std::fmt::Display for BasicNoteSummaries {
     }
 }
 
-/// Coin summary.
-///
-/// Intended for returning a standalone summary of all transparent coins to the user / consumer outside the context of
-/// transactions.
 #[allow(missing_docs)]
 pub struct CoinSummary {
     pub value: u64,
@@ -780,7 +756,6 @@ pub struct PqCoinSummary {
     pub spend_status: SpendStatus,
     pub txid: TxId,
     pub output_index: u32,
-    /// The key that the coin pays.
     pub key_id: PqKeyId,
 }
 
@@ -792,13 +767,11 @@ pub struct ReceivedTotals {
     pub transparent: BTreeMap<TransparentAddressId, u64>,
 }
 
-/// Post-quantum transparent coin in a transaction summary.
 #[derive(Clone, PartialEq, Debug)]
 pub struct BasicPqCoinSummary {
     pub value: u64,
     pub spend_status: SpendStatus,
     pub output_index: u32,
-    /// The key that the coin pays.
     pub key_id: PqKeyId,
 }
 
@@ -822,7 +795,6 @@ impl std::fmt::Display for BasicPqCoinSummary {
     }
 }
 
-/// Post-quantum transparent output that pays someone else.
 #[derive(Clone, PartialEq, Debug)]
 pub struct OutgoingPqCoinSummary {
     pub value: u64,
@@ -854,7 +826,6 @@ fn display_lines(summaries: &[impl std::fmt::Display]) -> String {
         .collect()
 }
 
-/// Transparent coin summary.
 // TODO: add scope to distinguish "refund" scope wallet events
 #[derive(Clone, PartialEq, Debug)]
 pub struct BasicCoinSummary {
@@ -887,7 +858,6 @@ impl std::fmt::Display for BasicCoinSummary {
         )
     }
 }
-/// Wraps a vec of transparent coin summaries for the implementation of `std::fmt::Display`
 pub struct BasicCoinSummaries(Vec<BasicCoinSummary>);
 
 impl std::fmt::Display for BasicCoinSummaries {
@@ -940,7 +910,6 @@ impl std::fmt::Display for OutgoingNoteSummary {
     }
 }
 
-/// Wraps a vec of outgoing note summaries for the implementation of `std::fmt::Display`
 pub struct OutgoingNoteSummaries(Vec<OutgoingNoteSummary>);
 
 impl std::fmt::Display for OutgoingNoteSummaries {
@@ -973,7 +942,6 @@ impl std::fmt::Display for OutgoingCoinSummary {
     }
 }
 
-/// Wraps a vec of outgoing coin summaries for the implementation of `std::fmt::Display`
 pub struct OutgoingCoinSummaries(Vec<OutgoingCoinSummary>);
 
 impl std::fmt::Display for OutgoingCoinSummaries {

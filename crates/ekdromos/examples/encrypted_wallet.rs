@@ -65,7 +65,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         bip0039::Mnemonic::<bip0039::English>::from_phrase(&seed_phrase)?.into_entropy();
     client.close().await?;
 
-    // The store has an encrypted envelope.
     let encrypted = store.load()?.ok_or("the client saves a new wallet")?;
     assert!(encryption::is_encrypted(&encrypted));
     assert!(
@@ -73,12 +72,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "the seed must not appear in the encrypted bytes"
     );
 
-    // A wrong passphrase is rejected rather than returning a corrupt wallet.
     let wrong = Unlock::Passphrase("not the passphrase".to_string());
     let refused = LightClient::builder(network).open(store.clone(), wrong);
     assert!(refused.await.is_err());
 
-    // Open the stored bytes with the same passphrase and confirm the seed round-trips.
     let reopened = LightClient::builder(network)
         .open(store, Unlock::Passphrase(passphrase))
         .await?;
@@ -92,7 +89,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// True if `needle` occurs as a contiguous run within `haystack`.
 fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty()
         && needle.len() <= haystack.len()

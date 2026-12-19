@@ -34,7 +34,7 @@ pub trait Router: Send + Sync {
     fn on_failure(&self, _source: SourceId, _error: &SourceError) {}
 }
 
-/// The state of a source in a [`Failover`] or [`Quorum`] router.
+/// Tracked health state of a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SourceHealth {
@@ -132,7 +132,7 @@ impl HealthLog {
     }
 }
 
-/// One source for each request. Sources with assumed integrity are first.
+/// Routes each request to one source at a time, ordered by health, integrity, and privacy.
 #[derive(Debug, Default)]
 pub struct Failover(HealthLog);
 
@@ -157,8 +157,7 @@ impl Router for Failover {
     }
 }
 
-/// Small responses need a quorum, unless a source with assumed integrity is available.
-/// Block ranges and transactions use one source.
+/// Requires a quorum on comparable point queries unless a source with assumed integrity is preferred. Uses failover for other requests.
 #[derive(Debug)]
 pub struct Quorum {
     need: usize,

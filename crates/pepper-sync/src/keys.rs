@@ -23,8 +23,7 @@ pub use ekdromos_common::keys::{
     AddressIndex, KeyId, WalletAccountId, WalletId, decode_address, decode_unified_address,
 };
 
-/// A key that can be used to perform trial decryption and nullifier
-/// computation for a `CompactSaplingOutput` or `CompactOrchardAction`.
+/// A key that performs trial decryption and nullifier computation for shielded compact outputs.
 pub trait ScanningKeyOps<D: Domain, Nf> {
     /// Prepare the key for use in batch trial decryption.
     fn prepare(&self) -> D::IncomingViewingKey;
@@ -146,8 +145,6 @@ pub(crate) struct ScanningKeys {
 }
 
 impl ScanningKeys {
-    /// Constructs a [`ScanningKeys`] from an iterator of [`zcash_keys::keys::UnifiedFullViewingKey`]s,
-    /// along with the account identifiers corresponding to those UFVKs.
     pub(crate) fn from_account_ufvks(
         ufvks: impl IntoIterator<Item = (WalletAccountId, UnifiedFullViewingKey)>,
     ) -> Self {

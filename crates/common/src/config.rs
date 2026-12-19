@@ -7,9 +7,7 @@ use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 
 /// Default capacity of the sync event broadcast channel.
 ///
-/// Sized for cadence tolerance: per-batch fan-out is essentially one `RangeScanned` plus a rare
-/// small transaction burst, so this gives a foregrounded subscriber seconds of slack at peak
-/// initial-sync cadence. A backgrounded subscriber lags and reconciles by design.
+/// Sized to give foreground subscribers brief lag tolerance while background subscribers lag and reconcile by design.
 pub const DEFAULT_EVENT_CHANNEL_CAPACITY: usize = 512;
 
 /// Performance level.
@@ -17,17 +15,14 @@ pub const DEFAULT_EVENT_CHANNEL_CAPACITY: usize = 512;
 /// The higher the performance level the higher the memory usage and storage.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PerformanceLevel {
-    /// - number of outputs per batch is quartered
-    /// - nullifier map only contains chain tip
+    /// Lowest memory usage and batch throughput.
     Low,
-    /// - nullifier map has a small maximum size
-    /// - nullifier map only contains chain tip
+    /// Reduced memory usage and moderate batch throughput.
     Medium,
-    /// - nullifier map has a large maximum size
+    /// High batch throughput with bounded memory usage.
     #[default]
     High,
-    /// - number of outputs per batch is quadrupled
-    /// - nullifier map has no maximum size
+    /// Highest batch throughput with unbounded nullifier map growth.
     ///
     /// WARNING: this may cause the wallet to become less responsive on slower systems and may use a lot of memory for
     /// wallets with a lot of transactions.
@@ -98,7 +93,7 @@ pub struct SyncConfig {
     pub transparent_address_discovery: TransparentAddressDiscovery,
     /// Performance level
     pub performance_level: PerformanceLevel,
-    /// Capacity of the sync event broadcast channel. See `pepper_sync::events`.
+    /// Capacity of the sync event broadcast channel.
     pub event_channel_capacity: usize,
     /// What sync does with a transaction that has unknown bundles.
     pub unrecognized_bundles: UnrecognizedBundlePolicy,
@@ -223,7 +218,7 @@ impl Default for TransparentAddressDiscovery {
 }
 
 impl TransparentAddressDiscovery {
-    /// Constructs a transparent address discovery config with a gap limit of 1 and ignoring the internal scope.
+    /// Minimal transparent address discovery using default scopes.
     #[must_use]
     pub fn minimal() -> Self {
         Self {
@@ -232,7 +227,7 @@ impl TransparentAddressDiscovery {
         }
     }
 
-    /// Constructs a transparent address discovery config with a gap limit of 20 for all scopes.
+    /// Wider transparent address discovery across all scopes for wallet recovery.
     #[must_use]
     pub fn recovery() -> Self {
         Self {
@@ -278,7 +273,7 @@ impl Default for TransparentAddressDiscoveryScopes {
 }
 
 impl TransparentAddressDiscoveryScopes {
-    /// Constructor with all all scopes active.
+    /// Discovers addresses across all scopes.
     #[must_use]
     pub fn recovery() -> Self {
         Self {

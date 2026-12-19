@@ -70,7 +70,6 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
     }
 }
 
-/// A bar split by how much each pool holds, in the pools' colours.
 fn pool_bar(b: &Balance, width: usize, t: &Theme) -> Line<'static> {
     Line::from(
         pool_split(b, width)
@@ -80,7 +79,6 @@ fn pool_bar(b: &Balance, width: usize, t: &Theme) -> Line<'static> {
     )
 }
 
-/// Each pool that holds something, with its amount.
 fn pool_legend(b: &Balance, t: &Theme) -> Line<'static> {
     let mut spans = Vec::new();
     for (pool, balance) in b.pools().into_iter().filter(|(_, p)| p.total() > 0) {

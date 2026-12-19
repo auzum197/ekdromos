@@ -7,8 +7,7 @@
 //! by txid, and per-height serialized commitment-tree states, plus a
 //! mempool that [`MockChain::mine_mempool`] turns into the next block.
 //! [`MockIndexerService`] serves that state over the wire protocol
-//! `GrpcIndexer` speaks (the zaino-proto codegen is wire-identical to
-//! the lightwallet-protocol codegen). [`MockNet`] launches the server on
+//! `GrpcIndexer` speaks. [`MockNet`] launches the server on
 //! an ephemeral localhost port and builds `LightClient`s pointed at it.
 //!
 //! Funding: a "faucet" is a [`SyntheticWalletBuilder`] wallet whose
@@ -19,7 +18,7 @@
 //! of those blocks reconstructs the same tree.
 //!
 //! Available to ekdromos's own unit tests and, via the `testutils`
-//! feature, to downstream test crates (e.g. libtonode-tests).
+//! feature, to downstream test crates.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -1000,10 +999,7 @@ impl Default for MockChain {
 }
 
 impl MockChain {
-    /// An empty regtest chain at height 0 with the default (everything
-    /// at height 1) activation schedule, matching
-    /// [`SyntheticWalletBuilder`]'s default and [`MockNet::client`]'s
-    /// config.
+    /// Creates an empty regtest chain using `REGTEST_NETWORK` activation heights.
     pub fn new() -> Self {
         Self::with_activation_heights(REGTEST_NETWORK)
     }

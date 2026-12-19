@@ -48,8 +48,7 @@ pub fn invalid_data(message: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
-/// Rejects a struct version older than the one the first layout 41 release wrote. Those layouts are
-/// no longer readable, and decoding one with the current layout would misread its fields.
+/// Rejects struct versions older than `oldest`, which are no longer readable.
 pub fn check_oldest_version(version: u8, oldest: u8, name: &str) -> io::Result<u8> {
     if version < oldest {
         Err(invalid_data(format!(

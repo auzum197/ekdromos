@@ -2,9 +2,7 @@
 
 pub const ZATS_PER_ZEC: u64 = 100_000_000;
 
-/// Formats zatoshis as ZEC with display precision chosen by magnitude: two places at 100 ZEC
-/// and above, four places below that, and all eight below 0.01 ZEC. Trailing zeros are
-/// trimmed. A nonzero amount is never shown as zero.
+/// Formats zatoshis as ZEC with magnitude-based precision and trimmed trailing zeros. Never rounds a nonzero amount to zero.
 pub fn zec(zats: u64) -> String {
     if zats == 0 {
         return "0".into();
@@ -48,7 +46,6 @@ fn trim(s: String) -> String {
     }
 }
 
-/// Groups thousands with commas.
 pub fn group(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -61,7 +58,6 @@ pub fn group(n: u64) -> String {
     out
 }
 
-/// Local date and time for a unix timestamp.
 pub fn datetime(ts: u32) -> String {
     match chrono::DateTime::from_timestamp(i64::from(ts), 0) {
         Some(utc) if ts > 0 => utc
@@ -72,7 +68,6 @@ pub fn datetime(ts: u32) -> String {
     }
 }
 
-/// Local date only.
 pub fn date(ts: u32) -> String {
     match chrono::DateTime::from_timestamp(i64::from(ts), 0) {
         Some(utc) if ts > 0 => utc
@@ -91,7 +86,6 @@ pub fn duration(seconds: u64) -> String {
     }
 }
 
-/// Keeps the head and tail of a long string, joined by an ellipsis.
 pub fn truncate_middle(s: &str, max: usize) -> String {
     let n = s.chars().count();
     if n <= max || max < 5 {
@@ -104,7 +98,6 @@ pub fn truncate_middle(s: &str, max: usize) -> String {
     format!("{start}…{end}")
 }
 
-/// Cuts a string to `max` characters, ending with an ellipsis when cut.
 pub fn truncate_end(s: &str, max: usize) -> String {
     let n = s.chars().count();
     if n <= max {
@@ -124,7 +117,6 @@ pub fn bar_split(frac: f64, width: usize) -> (usize, usize) {
     (filled, width - filled)
 }
 
-/// Text progress bar of `width` cells.
 #[cfg(test)]
 pub fn bar(frac: f64, width: usize) -> String {
     let (filled, empty) = bar_split(frac, width);

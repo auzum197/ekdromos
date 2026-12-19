@@ -33,10 +33,8 @@ pub enum ParsedMemo {
     },
 }
 
-/// Packs a list of UAs into a memo. The UA only memo is version 0 of the protocol
-/// Note that a UA's raw representation is 1 byte for length, +22 for a T-receiver,
-/// +45 for a Sapling receiver, and +45 for an Orchard receiver. This totals a maximum
-/// of 113 bytes per UA, and attempting to write more than 511 bytes will cause an error.
+/// Encodes a version 0 wallet-internal memo containing unified addresses.
+/// Returns an error if the encoded payload exceeds the 511-byte memo limit.
 #[deprecated(note = "prefer version 1")]
 pub fn create_wallet_internal_memo_version_0(
     consensus_parameters: &impl Parameters,
@@ -59,12 +57,8 @@ pub fn create_wallet_internal_memo_version_0(
     }
 }
 
-/// Packs a list of UAs and/or ephemeral address indexes. into a memo.
-/// Note that a UA's raw representation is 1 byte for length, +22 for a T-receiver,
-/// +45 for a Sapling receiver, and +45 for an Orchard receiver. This totals a maximum
-/// of 113 bytes per UA, and attempting to write more than 511 bytes will cause an error.
-/// Ephemeral address indexes are `CompactSize` encoded, so for most use cases will only be
-/// one byte.
+/// Encodes a version 1 wallet-internal memo containing unified addresses and ephemeral address indexes.
+/// Returns an error if the encoded payload exceeds the 511-byte memo limit.
 pub fn create_wallet_internal_memo_version_1(
     consensus_parameters: &impl Parameters,
     uas: &[UnifiedAddress],

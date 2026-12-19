@@ -3,10 +3,10 @@
 /// The number of blocks most tests start with.
 pub const BASE_HEIGHT: u32 = 3;
 
-/// TODO: Add Mod Description Here!
+/// Mnemonic seed phrases used across tests.
 pub mod seeds {
 
-    /// TODO: Add Doc Comment Here!
+    /// Test seed phrase for darkside and multi-wallet tests.
     pub const DARKSIDE_SEED: &str = "still champion voice habit trend flight survey between bitter process artefact blind carbon truly provide dizzy crush flush breeze blouse charge solid fish spread";
     /// `ABANDON_ART_SEED` is the canonical BIP-39 vector for all-zero
     /// 256-bit entropy: 23 repetitions of the wordlist's first word
@@ -20,31 +20,28 @@ pub mod seeds {
         let mut words = vec!["abandon"; 23];
         words.push("art");
         assert_eq!(ABANDON_ART_SEED, words.join(" "));
-        // TODO user get_zaddr_from_bip39seed to generate this address from that seed.
     }
 
-    /// Generate test seed
-    /// TODO: Add Doc Comment Here!
+    /// Canonical BIP-39 test seed phrase from all-zero 256-bit entropy.
     pub const ABANDON_ART_SEED: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon abandon abandon art";
-    /// TODO: Add Doc Comment Here!
+    /// Default recipient test seed phrase.
     pub const HOSPITAL_MUSEUM_SEED: &str = "hospital museum valve antique skate museum \
      unfold vocal weird milk scale social vessel identify \
      crowd hospital control album rib bulb path oven civil tank";
-    /// TODO: Add Doc Comment Here!
+    /// Secondary test seed phrase.
     pub const CHIMNEY_BETTER_SEED: &str = "chimney better bulb horror rebuild whisper improve intact letter giraffe brave rib appear bulk aim burst snap salt hill sad merge tennis phrase raise";
 }
 
-/// faucet addresses
-/// TODO: Add Doc Comment Here!
+/// Regtest unified address derived from `seeds::ABANDON_ART_SEED`.
 pub const REG_O_ADDR_FROM_ABANDONART: &str = "uregtest1zkuzfv5m3yhv2j4fmvq5rjurkxenxyq8r7h4daun2zkznrjaa8ra8asgdm8wwgwjvlwwrxx7347r8w0ee6dqyw4rufw4wg9djwcr6frzkezmdw6dud3wsm99eany5r8wgsctlxquu009nzd6hsme2tcsk0v3sgjvxa70er7h27z5epr67p5q767s2z5gt88paru56mxpm6pwz0cu35m";
-/// TODO: Add Doc Comment Here!
+/// Regtest Sapling address derived from `seeds::ABANDON_ART_SEED`.
 pub const REG_Z_ADDR_FROM_ABANDONART: &str =
     "zregtestsapling1fmq2ufux3gm0v8qf7x585wj56le4wjfsqsj27zprjghntrerntggg507hxh2ydcdkn7sx8kya7p";
-/// TODO: Add Doc Comment Here!
+/// Regtest transparent address derived from `seeds::ABANDON_ART_SEED`.
 pub const REG_T_ADDR_FROM_ABANDONART: &str = "tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd";
-/// TODO: Add Doc Comment Here!
+/// Regtest Orchard-only unified address for offloading funds in tests.
 pub const FUND_OFFLOAD_ORCHARD_ONLY: &str = "uregtest1duh3glf8uk5he5cpmlzsfvkn34de4uudyahdr7p6j0p6zs2tujgdxqmzgvtquwc5cphwufku93a0p5ksxzwx0qk92kkd5nrdzs5tngw6";
 
 /// Zebrad default miner address. Regtest/Testnet transparent address for [Abandon Abandon .. Art] seed (entropy all zeros)
@@ -52,11 +49,11 @@ pub const ZEBRAD_DEFAULT_MINER: &str = REG_T_ADDR_FROM_ABANDONART;
 
 /// Regtest block rewards
 pub mod block_rewards {
-    /// TODO: Add Doc Comment Here!
+    /// Sapling block reward in zatoshis.
     pub const SAPLING: u64 = 500_000_000;
-    /// TODO: Add Doc Comment Here!
+    /// Blossom block reward in zatoshis.
     pub const BLOSSOM: u64 = 500_000_000;
-    /// TODO: Add Doc Comment Here!
+    /// Canopy block reward in zatoshis.
     pub const CANOPY: u64 = 625_000_000;
 }
 

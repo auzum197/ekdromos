@@ -1,14 +1,9 @@
 //! Watch the sync event stream for a view-only wallet.
 //!
-//! Creates a throwaway wallet from a UFVK, syncs it, and prints transactions the moment the
-//! engine commits them. The live status block shows overall progress with an ETA, plus one
-//! indented line per scan range with an estimated batch bar and spinner. When a batch commits,
-//! its line is marked DONE in place and lingers next to any still-scanning sibling until the
-//! next batch starts, when it is flushed into the scrollback log. Progress is computed from the
-//! event stream. Each batch line follows the engine's lifecycle: a scanning bar, then
-//! `WAITING FOR OTHER TASKS` while it is blocked behind the serialized commit stage, then a
-//! committing bar, each estimated from the engine's measured per-phase timing. A finished batch
-//! prints its wait and per-phase times. Nothing is written to disk.
+//! Creates an in-memory wallet from a UFVK, syncs it, and prints committed transactions as they
+//! arrive. A live status block renders overall progress with an ETA alongside one indented line
+//! per in-flight scan batch, tracking its scan, commit-queue wait, and commit phases from the
+//! event stream before flushing finished batches into scrollback. Nothing is written to disk.
 //!
 //! ```text
 //! cargo run --release -p ekdromos --example sync_events -- <UFVK> <BIRTHDAY> \
@@ -40,7 +35,6 @@ const USAGE: &str =
 
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-/// Indent applied to every batch line so it nests under the overall progress line.
 const BATCH_INDENT: &str = "  ";
 
 struct Args {
@@ -171,22 +165,11 @@ struct InFlightBatch {
     phase: Phase,
 }
 
-/// Terminal view: event lines print and scroll, a status block redraws in place underneath.
+/// Terminal view that prints event lines above an in-place status block of overall progress and
+/// active batches.
 ///
-/// The block is one overall line plus one indented line per batch. A batch line shows live
-/// progress while scanning and is marked DONE in place when it commits, staying in the block
-/// next to any still-scanning sibling until the next batch starts and flushes it into the
-/// scrollback log. Every status line is truncated to the terminal width: a wrapped status line
-/// would occupy two physical rows and break the cursor movements that redraw the block.
-///
-/// A batch line reflects its lifecycle phase. While scanning it shows a bar estimated from the
-/// measured scan rate (fetch plus decryption plus tree construction per output). When it
-/// finishes scanning but is blocked behind the serialized commit stage it shows `WAITING FOR
-/// OTHER TASKS`, with no bar, because it is making no progress. When it acquires the wallet lock
-/// it shows a committing bar estimated from the measured commit rate. Each rate is averaged over
-/// a window of recent batches from the engine's `ScanTiming` breakdown on `RangeScanned`. The
-/// overall ETA is separate: it is the directly observed rate at which scanned outputs accumulate
-/// in wall time, which already reflects however the work parallelises or serialises.
+/// Every status line is truncated to the terminal width: a wrapped status line would occupy two
+/// physical rows and break the cursor movements that redraw the block.
 struct View {
     outputs_total: u64,
     outputs_scanned: u64,
@@ -236,18 +219,14 @@ impl View {
         }
     }
 
-    /// Outputs per second of scan work (fetch, decryption, and tree construction) over the
-    /// recent window, for the scanning bar.
     fn scan_throughput(&self) -> Option<f64> {
         self.rate(|timing| timing.fetch + timing.decryption + timing.tree)
     }
 
-    /// Outputs per second of commit work over the recent window, for the committing bar.
     fn commit_throughput(&self) -> Option<f64> {
         self.rate(|timing| timing.commit.total())
     }
 
-    /// Outputs per second for the phase duration `phase` extracts from each windowed batch.
     fn rate(&self, phase: impl Fn(&ScanTiming) -> Duration) -> Option<f64> {
         let outputs: u64 = self.timing_log.iter().map(|(outputs, _)| outputs).sum();
         let seconds: f64 = self
@@ -268,7 +247,6 @@ impl View {
             .then(|| (last_outputs - first_outputs) as f64 / span)
     }
 
-    /// Truncates a status line so it cannot wrap.
     fn fit(&self, line: String) -> String {
         let max = self.term_width.saturating_sub(1);
         if line.chars().count() <= max {
@@ -310,8 +288,7 @@ impl View {
             Phase::Done(done) => {
                 let timing = &done.timing;
                 let commit = &timing.commit;
-                // the commit breakdown leads (the suspect under investigation). it survives the
-                // width truncation while pinned, and prints in full once flushed to history
+                // Commit breakdown leads so it survives width truncation while pinned.
                 format!(
                     "{BATCH_INDENT}✓ scanned {start}..{end} [{priority}] ({} blocks, {} outputs) \
                      in {} · commit {} [ckpt {} · front {} · insert {} · spend_fetch {} · \
@@ -414,21 +391,18 @@ impl View {
         }
     }
 
-    /// Prints a line above the status block.
     fn line(&mut self, text: &str) {
         self.clear_status();
         println!("{text}");
         self.draw_status();
     }
 
-    /// Finds an in-flight batch by range that has not yet committed.
     fn live_batch(&mut self, range: &Range<u32>) -> Option<&mut InFlightBatch> {
         self.in_flight
             .iter_mut()
             .find(|batch| batch.range == *range && !matches!(batch.phase, Phase::Done(_)))
     }
 
-    /// Moves the batch covering `range` from scanning into the waiting-for-commit phase.
     fn batch_scan_completed(&mut self, range: &Range<u32>) {
         if let Some(batch) = self.live_batch(range) {
             batch.phase = Phase::Waiting {
@@ -437,7 +411,6 @@ impl View {
         }
     }
 
-    /// Moves the batch covering `range` into the committing phase, capturing how long it waited.
     fn batch_commit_started(&mut self, range: &Range<u32>) {
         if let Some(batch) = self.live_batch(range) {
             let waited = match &batch.phase {
@@ -484,8 +457,6 @@ impl View {
         }
     }
 
-    /// Prints every settled DONE batch as a permanent scrollback line and drops it from the
-    /// block. The caller redraws the block afterwards.
     fn flush_done(&mut self) {
         let lines: Vec<String> = self
             .in_flight
@@ -504,8 +475,6 @@ impl View {
             .retain(|batch| !matches!(batch.phase, Phase::Done(_)));
     }
 
-    /// Records a batch handed to a scan worker, flushing any settled DONE batches into the log
-    /// to bound the block and replacing a retried range's stale entry.
     fn batch_started(&mut self, batch: InFlightBatch) {
         self.flush_done();
         self.in_flight.retain(|other| other.range != batch.range);
@@ -518,7 +487,6 @@ impl View {
     }
 
     fn finish(&mut self) {
-        // flush the last generation of DONE batches into the log, then erase the live block
         self.flush_done();
         self.clear_status();
     }
@@ -611,7 +579,6 @@ async fn handle_event(event: SequencedSyncEvent, view: &mut View, lc: &LightClie
             let outputs = u64::from(sapling_outputs + orchard_outputs + ironwood_outputs);
             let range = u32::from(range.start)..u32::from(range.end);
             if view.batch_committed(&range, outputs, timing) {
-                // the batch's own line now re-renders as DONE in place
                 view.draw_status();
             } else {
                 // no scanning entry matched (a refetch range, or one cleared by a reorg): log

@@ -42,7 +42,6 @@ async fn drive(
 
 #[tokio::test]
 async fn watch_only_wallet_sees_a_payment_through_the_backend() {
-    // a seeded recipient whose viewing key the watch-only wallet imports
     let mut net = MockNet::launch().await;
     let mut recipient = net
         .client(ekdromos::testutils::vectors::seeds::HOSPITAL_MUSEUM_SEED)
@@ -63,7 +62,6 @@ async fn watch_only_wallet_sees_a_payment_through_the_backend() {
         (ufvk, address)
     };
 
-    // pay the recipient, mine the block, then bury it under enough confirmations
     let funding = faucet_funding_transaction(vec![(&address, PAYMENT, None)]).await;
     net.chain.write().await.mine_block(vec![funding]);
     let paid_at = u64::from(net.chain_height().await);
@@ -82,7 +80,6 @@ async fn watch_only_wallet_sees_a_payment_through_the_backend() {
         .unwrap();
     let confirmed = |zats: Option<zcash_protocol::value::Zatoshis>| zats.map_or(0, u64::from);
 
-    // create the watch-only wallet through the backend, exactly as the wizard would
     let server = net.indexer_uri().to_string();
     let dir = tempfile::tempdir().unwrap();
     let config = BackendConfig {
@@ -145,7 +142,6 @@ async fn watch_only_wallet_sees_a_payment_through_the_backend() {
             .is_some_and(|tip| u64::from(tip) >= paid_at + 3)
     );
 
-    // quit the way the user does: q, then wait for the backend to confirm it saved
     for command in reduce(&mut state, Action::Key(Key::Char('q'))) {
         cmd_tx.send(command).unwrap();
     }
@@ -153,7 +149,6 @@ async fn watch_only_wallet_sees_a_payment_through_the_backend() {
     drive(&mut state, &mut act_rx, &cmd_tx, |s| s.exit).await;
     backend.await.unwrap();
 
-    // the file on disk is encrypted, and reopening it with the passphrase restores the view
     let path = config.wallet_path(Network::Regtest);
     let head = std::fs::read(&path).unwrap();
     assert!(ekdromos::wallet::encryption::is_encrypted(&head));

@@ -109,7 +109,6 @@ impl CompactTx {
     }
 }
 
-/// The commitment, the ephemeral key and the ciphertext of a compact output.
 type OutputBytes = ([u8; 32], [u8; 32], [u8; COMPACT_NOTE_SIZE]);
 
 /// The bytes of a compact output or action. The protocol types have no equality.

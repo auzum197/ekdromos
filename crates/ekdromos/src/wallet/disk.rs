@@ -1,9 +1,7 @@
 //! Reading and writing the wallets of a client through the wallet file layout in
 //! `ekdromos_persistence`.
 //!
-//! A [`crate::lightclient::LightClient`] encrypts the file if it was created with
-//! [`crate::lightclient::Encryption::Passphrase`], or after
-//! [`crate::lightclient::LightClient::set_passphrase`].
+//! Files can be encrypted at rest via `WalletSerializer`.
 
 use std::{
     collections::BTreeMap,

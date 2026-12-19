@@ -591,7 +591,6 @@ fn screen_key(state: &mut State, key: Key) -> Vec<Command> {
             };
             return Vec::new();
         }
-        // each tab's key is its first letter, and works from every screen
         Key::Char('h') => {
             state.screen = Screen::Home;
             return Vec::new();
@@ -989,7 +988,6 @@ mod tests {
             keys(&mut s, &[Key::Char('f'), Key::Char('y')]),
             copied("u1old")
         );
-        // the list and its QR view use the same form
         assert_eq!(
             keys(&mut s, &[Key::Char('a'), Key::Char('y')]),
             copied("u1old")
@@ -1270,13 +1268,11 @@ mod tests {
         let mut s = State::new(Phase::Wizard(Wizard::new(None)), now());
         let Phase::Wizard(w) = &s.phase else { panic!() };
         assert_eq!(w.step, WizardStep::Ufvk, "the key comes first");
-        // something that is not a viewing key is rejected
         reduce(&mut s, Action::Paste("u1notakey".into()));
         keys(&mut s, &[Key::Enter]);
         let Phase::Wizard(w) = &s.phase else { panic!() };
         assert_eq!(w.step, WizardStep::Ufvk);
         assert!(w.error.as_deref().unwrap().contains("uviewtest1"));
-        // clear and paste a testnet key: the network and the default server follow
         for _ in 0..20 {
             keys(&mut s, &[Key::Backspace]);
         }
@@ -1287,7 +1283,6 @@ mod tests {
         assert_eq!(w.network, Some(Network::Testnet));
         assert_eq!(w.server, Network::Testnet.default_server());
         keys(&mut s, &[Key::Enter]);
-        // birthday: letters ignored, zero rejected
         keys(&mut s, &[Key::Char('a'), Key::Char('0'), Key::Enter]);
         let Phase::Wizard(w) = &s.phase else { panic!() };
         assert_eq!(w.step, WizardStep::Birthday);
@@ -1297,7 +1292,6 @@ mod tests {
         );
         let Phase::Wizard(w) = &s.phase else { panic!() };
         assert_eq!(w.step, WizardStep::Passphrase);
-        // passphrase mismatch bounces back
         keys(
             &mut s,
             &[Key::Char('a'), Key::Enter, Key::Char('b'), Key::Enter],
@@ -1306,7 +1300,6 @@ mod tests {
         assert_eq!(w.step, WizardStep::Passphrase);
         assert!(w.error.is_some());
         assert!(w.passphrase.is_empty());
-        // matching passphrase submits
         let cmds = keys(
             &mut s,
             &[Key::Char('p'), Key::Enter, Key::Char('p'), Key::Enter],
@@ -1322,7 +1315,6 @@ mod tests {
             })]
         );
         assert!(matches!(s.phase, Phase::Loading(_)));
-        // failure returns to the key step with the message
         reduce(&mut s, Action::OpenFailed("bad key".into()));
         let Phase::Wizard(w) = &s.phase else { panic!() };
         assert_eq!(w.step, WizardStep::Ufvk);

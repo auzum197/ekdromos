@@ -23,9 +23,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
     draw_list(frame, inset(area), state, t, true);
 }
 
-/// The transaction list shared by Home and Transactions: when, how much, what kind of
-/// transaction it was, its memo, and a flag only if it is not settled. The kind and the memo
-/// have a column each, so one never stands in for the other. `with_time` adds the time of day.
+/// Renders the transaction table shared by Home and Transactions. When `with_time` is true, timestamps include the time of day.
 pub fn draw_list(frame: &mut Frame, area: Rect, state: &State, t: &Theme, with_time: bool) {
     let kind_width = state
         .txs
@@ -91,7 +89,6 @@ fn flag(tx: &TxRow) -> &'static str {
     }
 }
 
-/// Incoming green, outgoing red, moves within the wallet in the info colour.
 fn kind_style(kind: TxKind, t: &Theme) -> Style {
     match kind {
         TxKind::Received => t.positive,
@@ -100,7 +97,6 @@ fn kind_style(kind: TxKind, t: &Theme) -> Style {
     }
 }
 
-/// Settled transactions recede; pending and failed ones stand out.
 fn status_style(status: TxStatus, t: &Theme) -> Style {
     match status {
         TxStatus::Confirmed(_) => t.muted,
@@ -330,7 +326,6 @@ fn signed_full(tx: &TxRow) -> String {
     format!("{sign}{}", format::zec_full(tx.value))
 }
 
-/// The two lines inside the box: what the transaction did, and what it cost.
 fn box_lines(tx: &TxRow) -> Vec<String> {
     let mut lines = vec![tx.kind.long().to_string()];
     if let Some(fee) = tx.fee {
@@ -339,7 +334,6 @@ fn box_lines(tx: &TxRow) -> Vec<String> {
     lines
 }
 
-/// Width of the widest entry, for sizing a column to its content.
 fn widest(entries: impl Iterator<Item = String>) -> usize {
     entries.map(|e| e.chars().count()).max().unwrap_or(0)
 }
@@ -355,7 +349,6 @@ fn output_tag(o: &OutputRow) -> &'static str {
     }
 }
 
-/// Diagram order: payments out first, then what stayed in the wallet, change last.
 fn rank(o: &OutputRow) -> u8 {
     match o.role {
         OutputRole::Sent => 0,
@@ -365,7 +358,6 @@ fn rank(o: &OutputRow) -> u8 {
     }
 }
 
-/// Turns diagram pieces into styled lines. Each label takes the style its caller gave it.
 fn paint(rows: Vec<Vec<Piece>>, t: &Theme, left: &[Style], right: &[Style]) -> Vec<Line<'static>> {
     rows.into_iter()
         .map(|row| {
@@ -390,8 +382,7 @@ fn paint(rows: Vec<Vec<Piece>>, t: &Theme, left: &[Style], right: &[Style]) -> V
         .collect()
 }
 
-/// Spent wallet outputs on the left, every output of the transaction on the right, each line
-/// in its pool's colour. Change comes last and stays muted.
+/// Builds the inputs-to-outputs flow diagram for a transaction.
 fn inputs_outputs_flow(tx: &TxRow, width: usize, t: &Theme) -> Vec<Line<'static>> {
     // columns inside the labels are as wide as their widest entry, and the amount always sits
     // next to the wire
@@ -446,7 +437,6 @@ fn inputs_outputs_flow(tx: &TxRow, width: usize, t: &Theme) -> Vec<Line<'static>
     paint(rows, t, &left_styles, &right_styles)
 }
 
-/// Value coming in on the left, value going out on the right.
 fn wallet_event_flow(tx: &TxRow, width: usize, t: &Theme) -> Vec<Line<'static>> {
     let (incoming, outgoing): (Vec<_>, Vec<_>) = tx
         .wallet_events
@@ -489,8 +479,7 @@ fn wallet_event_flow(tx: &TxRow, width: usize, t: &Theme) -> Vec<Line<'static>> 
     paint(rows, t, &left_styles, &right_styles)
 }
 
-/// Pool, value, index, and scope of one output. `quiet` mutes the whole line, for change,
-/// whose section heading already says what it is.
+/// Formats one output detail line. When `quiet` is true, mutes the line and omits scope.
 fn output_line(o: &OutputRow, t: &Theme, quiet: bool) -> Line<'static> {
     let (pool, value) = if quiet {
         (t.muted, t.muted)

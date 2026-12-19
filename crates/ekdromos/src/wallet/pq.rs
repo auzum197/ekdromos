@@ -51,28 +51,20 @@ pub struct PqReceiveAddress {
 /// A post-quantum transparent address or receiver list is not available.
 #[derive(Debug, thiserror::Error)]
 pub enum PqKeyError {
-    /// The wallet derives its receivers from its seed.
     #[error("the wallet has a seed, from which it derives its post-quantum transparent receivers")]
     DerivedFromSeed,
-    /// The wallet has no such account.
     #[error("no keys found for the given account")]
     NoAccountKeys,
-    /// The wallet watches no receivers of the account.
     #[error("the wallet has no post-quantum transparent receivers of the given account")]
     NoReceivers,
-    /// NU8 is not active at the next block.
     #[error("post-quantum transparent addresses are available from NU8, which is not active")]
     Nu8NotActive,
-    /// No receiver was derived.
     #[error(transparent)]
     Receiver(#[from] PqReceiverError),
-    /// The list changes a receiver that the wallet watches.
     #[error(transparent)]
     ChangedReceiver(#[from] ChangedReceiver),
-    /// Another account of the wallet watches a receiver of the list.
     #[error("account {0} of the wallet already watches a receiver of the list")]
     AlreadyWatched(WalletAccountId),
-    /// The encoding is wrong.
     #[error(transparent)]
     ReceiverList(#[from] PqReceiverListError),
 }
@@ -127,7 +119,6 @@ impl WalletDb {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Each watched receiver with its key.
     pub(super) fn pq_receiver_entries(&self) -> impl Iterator<Item = (PqKeyId, PqReceiver)> {
         self.wallets
             .iter()
@@ -347,7 +338,6 @@ impl WalletDb {
             .collect()
     }
 
-    /// The post-quantum transparent outputs of `transaction` that do not pay the wallet.
     pub(super) fn outgoing_pq_coins(
         &self,
         transaction: &WalletTransaction,
@@ -382,7 +372,6 @@ impl WalletDb {
             .collect()
     }
 
-    /// The coins that `transaction` pays to the wallet.
     pub(super) fn pq_coins_of(
         &self,
         transaction: &WalletTransaction,
@@ -406,7 +395,6 @@ impl WalletDb {
             .any(|coin| coin.spend.is_some_and(|spend| spend.txid == txid))
     }
 
-    /// Whether `transaction` has a post-quantum transparent output that does not pay the wallet.
     pub(super) fn pays_other_pq_receivers(&self, transaction: &WalletTransaction) -> bool {
         let outputs = transaction
             .transaction()

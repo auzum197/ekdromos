@@ -5,26 +5,19 @@
 use ekdromos_common::price::Price;
 use serde::Deserialize;
 
-/// Errors with price requests and parsing.
 // TODO: remove unused when historical data is implemented
 #[derive(Debug, thiserror::Error)]
 pub enum PriceError {
-    /// Request failed.
     #[error("request failed. {0}")]
     RequestFailed(#[from] reqwest::Error),
-    /// Deserialization failed.
     #[error("deserialization failed. {0}")]
     DeserializationFailed(#[from] serde_json::Error),
-    /// Parse error.
     #[error("parse error. {0}")]
     ParseError(#[from] std::num::ParseFloatError),
-    /// Price list start time not set. Call `PriceList::set_start_time`.
     #[error("price list start time has not been set.")]
     PriceListNotInitialized,
-    /// Decimal conversion error.
     #[error("decimal conversion error. {0}")]
     DecimalError(#[from] rust_decimal::Error),
-    /// Invalid price.
     #[error("invalid price.")]
     InvalidPrice,
 }

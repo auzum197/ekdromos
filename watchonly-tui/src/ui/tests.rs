@@ -232,7 +232,7 @@ fn every_main_screen_renders() {
     }
 }
 
-/// The populated wallet with a scan plan: scanned at both ends, a live batch at the tip.
+/// Populated wallet state on the Sync screen with a sample scan plan and active batch.
 fn planned() -> State {
     let mut s = populated();
     s.screen = Screen::Sync;
@@ -530,7 +530,6 @@ fn overlays_render() {
             Overlay::None => unreachable!(),
         }
     }
-    // the outgoing address wraps in the detail view instead of being cut
     s.overlay = Overlay::TxDetail {
         mode: DetailMode::InputsOutputs,
     };
@@ -538,7 +537,6 @@ fn overlays_render() {
     let out = render(&s, 100, 40);
     assert!(out.contains("xxxxxxxx"));
     assert!(out.contains("fee"));
-    // spent wallet outputs are listed, including the shielded pool they came from
     assert!(out.contains("Spent from this wallet"));
     assert!(out.contains("ironwood"), "the input's pool");
     assert!(out.contains("spent note memo"), "the input's memo");
@@ -686,14 +684,12 @@ fn both_detail_views_draw_a_flow_diagram() {
     assert!(out.contains("────┤"), "a lone received event needs no bus");
     assert!(out.contains("shield"), "outgoing events leave on the right");
 
-    // the smallest supported terminal still gets a diagram
     s.overlay = Overlay::TxDetail {
         mode: DetailMode::InputsOutputs,
     };
     assert!(render(&s, 80, 24).contains("──┤"));
 }
 
-/// Every colour a rendered screen uses, foreground and background.
 fn colours(buffer: &Buffer) -> Vec<Color> {
     buffer
         .content()
@@ -955,14 +951,12 @@ fn change_is_listed_last_and_left_uncoloured() {
     let buffer = draw(&s, 100, 40);
     let text = render(&s, 100, 40);
     let lines: Vec<&str> = text.lines().collect();
-    // the colour of the first cell of `word` on `row`
     let fg_at = |row: usize, word: &str| {
         let byte = lines[row].find(word).unwrap();
         let col = lines[row][..byte].chars().count() as u16;
         buffer[(col, row as u16)].fg
     };
 
-    // in the diagram, the payment comes first in its pool colour; change follows, muted
     let paid = lines
         .iter()
         .position(|l| l.contains("sapling") && l.contains("sent"))
@@ -979,7 +973,6 @@ fn change_is_listed_last_and_left_uncoloured() {
     );
     assert_eq!(fg_at(back, "0.0015"), muted, "change is not coloured");
 
-    // in the lists, change has its own section after the payments, not under received
     assert!(
         !lines.iter().any(|l| l.contains("Received by this wallet")),
         "change is not a receipt"
@@ -996,7 +989,6 @@ fn change_is_listed_last_and_left_uncoloured() {
         "the change line is muted"
     );
 
-    // a transaction without change has no change section
     s.txs[1].outputs.retain(|o| o.role == OutputRole::Sent);
     assert!(!render(&s, 100, 40).lines().any(|l| l.trim() == "Change"));
 }
@@ -1007,7 +999,6 @@ fn indent_of(out: &str, needle: &str) -> usize {
     line.chars().take_while(|c| *c == ' ').count()
 }
 
-/// Every piece of content starts at the same left edge.
 const EDGE: usize = super::EDGE as usize;
 
 #[test]
@@ -1075,7 +1066,6 @@ fn the_bars_share_the_bodys_edges() {
     let buffer = draw(&s, w, h);
     let out = render(&s, w, h);
     let lines: Vec<&str> = out.lines().collect();
-    // the active tab's pill starts on the edge, like the body's text
     assert_eq!(
         buffer[(EDGE as u16 - 1, 0)].bg,
         Color::Rgb(0x28, 0x28, 0x28)
@@ -1085,14 +1075,12 @@ fn the_bars_share_the_bodys_edges() {
         surface,
         "the Home pill starts at the edge"
     );
-    // the status ends two columns from the right, mirroring the left
     let header = lines[0].trim_end();
     assert_eq!(
         header.chars().count(),
         usize::from(w) - EDGE,
         "status ends at the edge"
     );
-    // the footer's first key and the body's first word share a column
     let footer = lines[usize::from(h) - 1];
     assert_eq!(footer.chars().take_while(|c| *c == ' ').count(), EDGE);
     assert_eq!(indent_of(&out, "Recent transactions"), EDGE);
@@ -1179,7 +1167,6 @@ fn a_move_between_pools_names_the_pool_and_never_says_sent() {
     assert!(out.contains("Sent to this wallet"));
     assert!(!out.contains("Sent to others"));
 
-    // the list names it too, with the moved amount and no sign
     s.overlay = Overlay::None;
     let list = render(&s, 100, 40);
     let row = list
@@ -1224,7 +1211,6 @@ fn the_kind_and_the_memo_each_have_their_own_column() {
             .iter()
             .find(|l| l.contains("pending"))
             .expect("the row without one");
-        // the row with a memo still says what kind of transaction it was
         assert!(received.contains("received"), "{screen:?}: {received}");
         let col = |row: &str, word: &str| row[..row.find(word).unwrap()].chars().count();
         assert_eq!(

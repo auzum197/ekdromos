@@ -1,12 +1,9 @@
 //! Test scenarios on the stateful mock indexer: a chain, a client
-//! builder, and funded clients, in the shapes the node-backed suites
-//! used.
+//! builder, and funded clients.
 //!
-//! The node-backed suites ran on zcashd regtest, which has no NU6.3, and
-//! mined a 625_000_000 zat reward to the faucet in every block, starting
-//! with three blocks at launch. The scenarios here keep the reward:
-//! [`MockNet::generate_blocks`] pays [`BLOCK_REWARD`] to the faucet's address
-//! for the chosen pool. The `_default` scenarios use the default activation
+//! [`MockNet::generate_blocks`] pays [`BLOCK_REWARD`] to the faucet's
+//! address for the chosen pool, starting with [`LAUNCH_BLOCKS`] blocks
+//! at launch. The `_default` scenarios use [`REGTEST_NETWORK`] activation
 //! heights, where NU6.3 is active from height 1.
 
 use crate::config::{LocalNetwork, REGTEST_NETWORK};
@@ -35,8 +32,7 @@ pub use crate::testutils::mock_indexer::BLOCK_REWARD;
 /// started at height 3 with three rewards in the faucet.
 pub const LAUNCH_BLOCKS: u32 = 3;
 
-/// Every upgrade through NU6.2 active at height 1, NU6.3 never: the chain
-/// zcashd served the node-backed suites.
+/// Regtest activation schedule with NU6.3 (Ironwood) disabled.
 pub fn pre_ironwood_activation_heights() -> LocalNetwork {
     LocalNetwork {
         nu6_3: None,
@@ -135,7 +131,7 @@ fn faucet_address(mine_to_pool: PoolType) -> &'static str {
 }
 
 /// Launches a mock chain that pays the faucet's `mine_to_pool` address in
-/// every block, mines the launch block, and returns a client builder for it.
+/// every block, mines the initial launch blocks, and returns a client builder for it.
 pub async fn custom_clients(
     mine_to_pool: PoolType,
     configured_activation_heights: LocalNetwork,
@@ -176,7 +172,7 @@ pub async fn unfunded_client_default() -> (MockNet, LightClient) {
     unfunded_client(REGTEST_NETWORK).await
 }
 
-/// A synced faucet holding the launch block's reward.
+/// A synced faucet holding the rewards from the initial launch blocks.
 pub async fn faucet(
     mine_to_pool: PoolType,
     configured_activation_heights: LocalNetwork,

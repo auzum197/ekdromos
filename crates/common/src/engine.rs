@@ -428,19 +428,10 @@ pub trait SyncStateOps: sealed::Sealed {
     /// Adds a scanned range from `birthday` to the first range, if `birthday` is below it.
     fn extend_to_birthday(&mut self, birthday: BlockHeight);
 
-    /// Returns each range that is in work to a priority that the scheduler selects again.
-    ///
-    /// A range that was scanning is set to `FoundNote` to be prioritised for scanning.
-    /// A range that was refetching nullifiers is set to `ScannedWithoutMapping` so the nullifiers are fetched again.
-    /// Used when the work on these ranges stopped before its results were committed: at the start of a session, and
-    /// when a re-org stops the scanner during one.
+    /// Resets in-progress scan ranges so the scheduler selects them again after interrupted work.
     fn reset_scan_ranges(&mut self);
 
-    /// Plans the scan ranges at the start of a sync session.
-    ///
-    /// Recovers from an interrupted session, extends the ranges to `chain_height`, prioritises scan targets and the
-    /// chain tip, and sets up verification of the lowest unscanned blocks. Returns the block height that reorg
-    /// detection starts from.
+    /// Plans scan ranges for a sync session up to `chain_height` and returns the height where reorg verification begins.
     ///
     /// If the returned height is above `chain_height` there is nothing left to verify above the scanned blocks. The
     /// caller should then compare the chain tip block hash with the wallet's and call
@@ -466,17 +457,13 @@ pub trait SyncStateOps: sealed::Sealed {
     /// Merges all adjacent ranges of a given `scan_priority`.
     fn merge_scan_ranges(&mut self, scan_priority: ScanPriority);
 
-    /// Splits the range containing [`truncate_height` + 1] and removes all ranges containing block heights above
-    /// `truncate_height`.
-    /// If `truncate_height` is zero, the sync state will be cleared completely.
+    /// Removes all scan ranges above `truncate_height`, clearing sync state when zero.
     fn truncate_scan_ranges(&mut self, truncate_height: BlockHeight);
 
     /// Removes the shard ranges that end above `truncate_height`.
     fn truncate_shard_ranges(&mut self, truncate_height: BlockHeight);
 
-    /// Splits out the highest or lowest `VERIFY_BLOCK_RANGE_SIZE` blocks from the scan range containing the given `block height`
-    /// and sets it's priority to `Verify`.
-    /// Returns a clone of the scan range to be verified.
+    /// Marks the verification window at the chosen end of the range containing `block_height` as `Verify` and returns it.
     fn set_verify_scan_range(
         &mut self,
         block_height: BlockHeight,
@@ -493,10 +480,7 @@ pub trait SyncStateOps: sealed::Sealed {
         scan_targets: T,
     );
 
-    /// Punches in the `shielded_protocol` shard block range surrounding the `block_height` with `ScanPriority::FoundNote`.
-    ///
-    /// If `shielded_protocol` is `None`, punch in the surrounding `NARROW_SCAN_AREA` blocks starting from the
-    /// closest lower multiple of `NARROW_SCAN_AREA` to `block_height`.
+    /// Marks the shard range for `shielded_protocol` (or a narrow window when `None`) around `block_height` as `FoundNote`.
     fn set_found_note_scan_range(
         &mut self,
         consensus_parameters: &impl consensus::Parameters,
@@ -532,27 +516,10 @@ pub trait SyncStateOps: sealed::Sealed {
     /// Panics if no scan range is found with a block range of exactly `block_range`.
     fn set_scan_priority(&mut self, block_range: &Range<BlockHeight>, scan_priority: ScanPriority);
 
-    /// Punches in a `scan_priority` for a given `block_range`.
-    ///
-    /// This function will set all scan ranges with block range bounds contained by `block_range` to the given
-    /// `scan_priority`.
-    /// If any scan ranges are found to overlap with the given `block_range`, they will be split at the boundary and
-    /// the new scan ranges contained by `block_range` will be set to `scan_priority`.
-    /// Any scan ranges that fully contain the `block_range` will be split out with the given `scan_priority`.
-    /// Any scan ranges with `Scanning`, `RefetchingNullifiers`, `Scanned` or `ScannedWithoutMapping` priority or with higher (or equal) priority than
-    /// `scan_priority` will be ignored.
+    /// Raises priority to `scan_priority` across `block_range`, splitting overlapping ranges and leaving scanned, in-progress, or higher-priority ranges unchanged.
     fn punch_scan_priority(&mut self, block_range: Range<BlockHeight>, scan_priority: ScanPriority);
 
-    /// Selects and prepares the next scan range for scanning.
-    ///
-    /// Sets the range for scanning to `Scanning` priority but returns the scan range with its initial priority for use
-    /// in scanning and post-scan processing.
-    /// If the selected range is of `ScannedWithoutMapping` priority, the range is set to `RefetchingNullifiers` but
-    /// returns the scan range with priority `ScannedWithoutMapping` for use in scanning and post-scan processing.
-    /// Returns `None` if there are no more ranges to scan.
-    ///
-    /// Set `nullifier_map_limit_exceeded` to `true` if the nullifiers are not going to be mapped to the wallet's main
-    /// nullifier map due to performance constraints.
+    /// Selects the next range to process, marks it in-progress, and returns it with its previous priority, or `None` when none remain.
     fn select_scan_range(
         &mut self,
         consensus_parameters: &impl consensus::Parameters,

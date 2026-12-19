@@ -1,9 +1,7 @@
-//! TODO
+//! Test helper macros.
 
 /// Legacy addresses can be extracted from the receivers, per:
 /// <https://zips.z.cash/zip-0316>
-// TODO: is this needed as a macro?
-// TODO: change unified to orchard as both are unified with orchard-only or sapling-only receiver selections
 #[macro_export]
 macro_rules! get_base_address_macro {
     ($client:expr, $address_protocol:expr) => {

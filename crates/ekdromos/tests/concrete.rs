@@ -178,7 +178,6 @@ mod fast {
             .await;
         let network = recipient.chain_type();
 
-        // create a range of UAs to be discovered when recipient is reset
         let (orchard_only_id, orchard_only_addr) = recipient
             .generate_unified_address(
                 ReceiverSelection::orchard_only(),
@@ -212,7 +211,6 @@ mod fast {
             .map(|addr| encode_payment_address_p(&network, addr))
             .unwrap();
 
-        // send to the UAs so they are recorded on chain
         local_net.generate_blocks(3).await;
         faucet.sync_and_await().await.unwrap();
         from_inputs::quick_send(
@@ -232,7 +230,6 @@ mod fast {
         .unwrap();
         local_net.generate_blocks(1).await;
 
-        // rebuild recipient and check the UAs don't exist in the wallet
         let mut recipient = client_builder
             .build_client(
                 WalletConfig::MnemonicPhrase {
@@ -256,7 +253,6 @@ mod fast {
             );
         }
 
-        // sync recipient and check the UAs have been discovered
         recipient.sync_and_await().await.unwrap();
         assert_eq!(
             recipient
@@ -335,7 +331,6 @@ mod fast {
         recipient.send_stored_proposal(true).await.unwrap();
     }
 
-    /// This tests checks that `messages_containing` returns an empty vector when empty memos are included.
     #[tokio::test]
     async fn filter_empty_messages() {
         let mut environment = RegtestEnvironment::setup().await;
@@ -399,18 +394,7 @@ mod fast {
         assert_eq!(single_message.len(), 1);
     }
 
-    /// Test sending and receiving messages between three parties.
-    ///
-    /// This test case consists of the following sequence of events:
-    ///
-    /// 1. Alice sends a message to Bob.
-    /// 2. Alice sends another message to Bob.
-    /// 3. Bob sends a message to Alice.
-    /// 4. Alice sends a message to Charlie.
-    /// 5. Charlie sends a message to Alice.
-    ///
-    /// After the messages are sent, the test checks that the `messages_containing` method
-    /// returns the expected messages for each party in the correct order.
+    /// Checks that `messages_containing` filters per-party threads and preserves chronological order.
     #[tokio::test]
     async fn message_thread() {
         let (local_net, mut faucet, mut recipient, _txid) =
@@ -427,7 +411,6 @@ mod fast {
                     .unwrap();
             };
         }
-        // Addresses: alice, bob, charlie
         let alice = get_base_address(&recipient, PoolType::ORCHARD).await;
         let (_, bob) = faucet
             .generate_unified_address(
@@ -549,13 +532,11 @@ mod fast {
         assert_eq!(wallet_events_bob.len(), 3);
         assert_eq!(wallet_events_charlie.len(), 2);
 
-        // ALL MESSAGES (First one should be the oldest one)
         assert!(
             all_messages
                 .windows(2)
                 .all(|pair| { pair[0].blockheight <= pair[1].blockheight })
         );
-        // ALL EVENTS (First one should be the most recent one)
         assert!(
             all_events
                 .windows(2)
@@ -563,8 +544,7 @@ mod fast {
         );
     }
 
-    /// Tests that wallet events are properly sorted by block height and index.
-    /// It also tests that repeated retrievals return the same events.
+    /// Checks that `wallet_events` returns stable ordering across repeated and reversed queries.
     #[tokio::test]
     async fn wallet_events() {
         let mut environment = RegtestEnvironment::setup().await;
@@ -1068,7 +1048,6 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
             only_step.balance().fee_required(),
             Zatoshis::const_from_u64(expected_fee)
         );
-        // Only one change item. I guess change could be split between pools?
         assert_eq!(only_step.balance().proposed_change().len(), 1);
         assert_eq!(
             only_step
@@ -1229,14 +1208,6 @@ mod slow {
 
     #[tokio::test]
     async fn test_scanning_in_watch_only_mode() {
-        // # Scenario:
-        // 3. reset wallet
-        // 4. for every combination of FVKs
-        //     4.1. init a wallet with UFVK
-        //     4.2. check that the wallet is empty
-        //     4.3. rescan
-        //     4.4. check that notes and utxos were detected by the wallet
-
         let (local_net, mut client_builder) = scenarios::custom_clients_default().await;
         let mut faucet = client_builder
             .build_faucet(local_net.activation_heights())
@@ -1263,11 +1234,9 @@ mod slow {
             (recipient_sapling.as_str(), 20_000u64, None),
             (recipient_unified.as_str(), 30_000u64, None),
         ];
-        // 1. fill wallet with a coinbase transaction by syncing faucet with 1-block increase
         increase_height_and_wait_for_client(&local_net, &mut faucet, 1)
             .await
             .unwrap();
-        // 2. send a transaction containing all types of outputs
         from_inputs::quick_send(&mut faucet, addr_amount_memos)
             .await
             .unwrap();
@@ -1294,7 +1263,6 @@ mod slow {
         assert_eq!(sent_s_value, 20_000u64);
         assert_eq!(sent_o_value, 30_000u64);
 
-        // check that rescan works
         original_recipient.rescan_and_await().await.unwrap();
         check_client_balances!(original_recipient, i: sent_o_value o: 0 s: sent_s_value t: sent_t_value);
 
@@ -1390,7 +1358,6 @@ mod slow {
     async fn t_incoming_t_outgoing_disallowed() {
         let (local_net, mut faucet, mut recipient) = scenarios::faucet_recipient_default().await;
 
-        // 2. Get an incoming transaction to a t address
         let recipient_taddr = get_base_address_macro!(recipient, "transparent");
         let value = 100_000;
 
@@ -1403,7 +1370,6 @@ mod slow {
             .unwrap();
         recipient.sync_and_await().await.unwrap();
 
-        // 3. Test the list
         let transaction = recipient
             .db()
             .read()
@@ -1418,7 +1384,6 @@ mod slow {
         assert_eq!(transaction.blockheight, 4.into());
         assert_eq!(transaction.value, value);
 
-        // 4. We can't spend the funds, as they're transparent. We need to shield first
         let sent_value = 20_000;
         let sent_transaction_error = from_inputs::quick_send(
             &mut recipient,
@@ -1489,7 +1454,6 @@ mod slow {
     }
     #[tokio::test]
     async fn send_to_transparent_and_sapling_maintain_balance() {
-        // Receipt of orchard funds
         let recipient_initial_funds = 100_000_000;
         let (ref local_net, mut faucet, mut recipient, _txid) =
             scenarios::faucet_funded_recipient_default(recipient_initial_funds).await;
@@ -1525,7 +1489,6 @@ mod slow {
             outgoing_pq_coins: vec![],
         };
 
-        // Send to faucet (external) sapling
         let first_send_to_sapling = 20_000;
         from_inputs::quick_send(
             &mut recipient,
@@ -1579,7 +1542,6 @@ mod slow {
             outgoing_pq_coins: vec![],
         };
 
-        // Send to faucet (external) transparent
         let first_send_to_transparent = 20_000;
         let summary_external_transparent = TransactionSummary {
             txid: utils::conversion::txid_from_hex_encoded_str(TEST_TXID).unwrap(),
@@ -1634,8 +1596,6 @@ mod slow {
             &summary_external_transparent,
         );
 
-        // Check several expectations about recipient wallet state:
-        //  (1) shielded balance total is expected amount
         let expected_funds = recipient_initial_funds
             - first_send_to_sapling
             - (4 * u64::from(MARGINAL_FEE))
@@ -1650,7 +1610,6 @@ mod slow {
                     .unwrap(),
                 expected_funds.try_into().unwrap()
             );
-            //  (2) The balance is not yet verified
             assert_eq!(
                 recipient_wallet
                     .confirmed_balance::<IronwoodNote>(zip32::AccountId::ZERO)
@@ -1708,7 +1667,6 @@ mod slow {
             .await
             .unwrap();
 
-        // Send to external (faucet) transparent
         let second_send_to_transparent = 20_000;
         let summary_external_transparent_2 = TransactionSummary {
             txid: utils::conversion::txid_from_hex_encoded_str(TEST_TXID).unwrap(),
@@ -1751,7 +1709,6 @@ mod slow {
         .await
         .unwrap();
 
-        // Send to faucet (external) sapling 2
         let second_send_to_sapling = 20_000;
         let summary_external_sapling_2 =
 
@@ -1805,7 +1762,6 @@ TransactionSummary {
             .await
             .unwrap();
 
-        // Third external transparent
         let external_transparent_3 = 20_000;
         let summary_external_transparent_3 = TransactionSummary {
             txid: utils::conversion::txid_from_hex_encoded_str(TEST_TXID).unwrap(),
@@ -1880,7 +1836,6 @@ TransactionSummary {
         let (local_net, mut faucet, mut recipient) = scenarios::faucet_recipient_default().await;
         let faucet_to_recipient_amount = 20_000u64;
         let recipient_to_faucet_amount = 10_000u64;
-        // check start state
         faucet.sync_and_await().await.unwrap();
         let wallet_fully_scanned_height = faucet
             .db()
@@ -1895,7 +1850,6 @@ TransactionSummary {
             .unwrap();
         check_client_balances!(faucet, i: three_blocks_reward o: 0 s: 0 t: 0);
 
-        // post transfer to recipient, and verify
         from_inputs::quick_send(
             &mut faucet,
             vec![(
@@ -1926,7 +1880,6 @@ TransactionSummary {
         check_client_balances!(faucet, i: faucet_orch o: 0 s: 0 t: 0);
         check_client_balances!(recipient, i: faucet_to_recipient_amount o: 0 s: 0 t: 0);
 
-        // post half back to faucet, and verify
         from_inputs::quick_send(
             &mut recipient,
             vec![(
@@ -2104,11 +2057,9 @@ TransactionSummary {
 
     #[tokio::test]
     async fn sapling_incoming_sapling_outgoing() {
-        // TODO:  Add assertions about Sapling change note.
         let (local_net, mut faucet, mut recipient) = scenarios::faucet_recipient_default().await;
         let value = 100_000;
 
-        // 2. Send an incoming transaction to fill the wallet
         let faucet_funding_txid = from_inputs::quick_send(
             &mut faucet,
             vec![(&get_base_address_macro!(&recipient, "sapling"), value, None)],
@@ -2132,7 +2083,6 @@ TransactionSummary {
             4.into()
         );
 
-        // 3. Check the balance is correct, and we received the incoming transaction from ?outside?
         let balance = recipient
             .account_balance(zip32::AccountId::ZERO)
             .await
@@ -2184,7 +2134,6 @@ TransactionSummary {
             assert_eq!(received_note.note().recipient(), recipient_sapling_address);
         }
 
-        // 4. Send z-to-z transaction to external z address with a memo
         let sent_value = 2_000;
         let outgoing_memo = "Outgoing Memo";
 
@@ -2200,9 +2149,6 @@ TransactionSummary {
         .unwrap()
         .first()
         .to_string();
-
-        // 5. Check the pending transaction is present
-        // 5.1 Check notes
 
         let sapling_notes = recipient
             .db()
@@ -2290,7 +2236,6 @@ TransactionSummary {
             assert_eq!(outgoing_sapling_note.value(), sent_value);
         }
 
-        // 6. Mine the sent transaction
         increase_height_and_wait_for_client(&local_net, &mut recipient, 1)
             .await
             .unwrap();
@@ -2308,8 +2253,6 @@ TransactionSummary {
             );
         }
 
-        // 7. Check the notes to see that we have one spent sapling note and one unspent sapling note (change)
-        // Which is immediately spendable.
         let recipient_wallet = recipient.db().read().await;
         let sapling_notes = recipient_wallet.note_summaries::<SaplingNote>(true);
         let orchard_notes = recipient_wallet.note_summaries::<OrchardNote>(true);
@@ -2495,7 +2438,6 @@ TransactionSummary {
         assert_eq!(bal.confirmed_ironwood_balance.unwrap().into_u64(), value);
         assert_eq!(bal.unconfirmed_ironwood_balance.unwrap().into_u64(), 0);
 
-        // 3. Mine 10 blocks
         increase_height_and_wait_for_client(&local_net, &mut recipient, 10)
             .await
             .unwrap();
@@ -2507,7 +2449,6 @@ TransactionSummary {
         assert_eq!(bal.confirmed_ironwood_balance.unwrap().into_u64(), value);
         assert_eq!(bal.unconfirmed_ironwood_balance.unwrap().into_u64(), 0);
 
-        // 4. Spend the funds
         let sent_value = 2000;
         let outgoing_memo = "Outgoing Memo";
 
@@ -2536,7 +2477,6 @@ TransactionSummary {
             new_bal
         );
 
-        // 5. Mine the pending block, making the funds verified and spendable.
         increase_height_and_wait_for_client(&local_net, &mut recipient, 10)
             .await
             .unwrap();
@@ -2571,7 +2511,6 @@ TransactionSummary {
         let pmc_taddr = get_base_address_macro!(pool_migration_client, "transparent");
         let pmc_sapling = get_base_address_macro!(pool_migration_client, "sapling");
         let pmc_unified = get_base_address_macro!(pool_migration_client, "unified");
-        // Ensure that the client has confirmed spendable funds
         increase_height_and_wait_for_client(&local_net, &mut faucet, 3)
             .await
             .unwrap();
@@ -2582,16 +2521,11 @@ TransactionSummary {
             };
         }
 
-        // pmc receives 100_000 orchard
         from_inputs::quick_send(&mut faucet, vec![(&pmc_unified, 100_000, None)])
             .await
             .unwrap();
         bump_and_check_pmc!(i: 100_000 s: 0 t: 0);
 
-        // to transparent and sapling from orchard
-        //
-        // Expected Fees:
-        // 5_000 for transparent + 10_000 for orchard + 10_000 for sapling == 25_000
         from_inputs::quick_send(
             &mut pool_migration_client,
             vec![(&pmc_taddr, 30_000, None), (&pmc_sapling, 30_000, None)],
@@ -2605,7 +2539,6 @@ TransactionSummary {
                 where this test expects it spent"]
     #[tokio::test]
     async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
-        // Test all possible promoting note source combinations
         let (local_net, mut client_builder) = scenarios::custom_clients_default().await;
         let mut faucet = client_builder
             .build_faucet(local_net.activation_heights())
@@ -2625,7 +2558,6 @@ TransactionSummary {
         let pmc_sapling = get_base_address_macro!(client, "sapling");
         let pmc_unified = get_base_address_macro!(client, "unified");
 
-        // Ensure that the faucet has confirmed spendable funds
         increase_height_and_wait_for_client(&local_net, &mut faucet, 1)
             .await
             .unwrap();
@@ -2638,21 +2570,12 @@ TransactionSummary {
         }
 
         let mut test_dev_total_expected_fee = 0;
-        // 1 pmc receives 50_000 transparent
-        //  # Expected Fees to recipient:
-        //    - legacy: 0
-        //    - 317:    0
         from_inputs::quick_send(&mut faucet, vec![(&pmc_taddr, 50_000, None)])
             .await
             .unwrap();
         bump_and_check!(o: 0 s: 0 t: 50_000);
         assert_eq!(test_dev_total_expected_fee, 0);
 
-        // 2 pmc shields 50_000 transparent, to orchard paying fee
-        //  t -> o
-        //  # Expected Fees to recipient:
-        //    - legacy: 10_000
-        //    - 317:    15_000 1-orchard + 1-dummy + 1-transparent in
         client.quick_shield(zip32::AccountId::ZERO).await.unwrap();
         bump_and_check!(o: 35_000 s: 0 t: 0);
         test_dev_total_expected_fee += 15_000;
@@ -2661,10 +2584,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 3 pmc receives 50_000 sapling
-        //  # Expected Fees to recipient:
-        //    - legacy: 0
-        //    - 317:    0
         from_inputs::quick_send(&mut faucet, vec![(&pmc_sapling, 50_000, None)])
             .await
             .unwrap();
@@ -2674,11 +2593,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 4 pmc migrates 30_000 from sapling to orchard plus fee
-        //  z -> o
-        //  # Expected Fees:
-        //    - legacy: 10_000
-        //    - 317:    20_000
         from_inputs::quick_send(&mut client, vec![(&pmc_unified, 30_000, None)])
             .await
             .unwrap();
@@ -2689,11 +2603,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 5 Self send of 55_000 paying 10_000 fee
-        //  o -> o
-        //  # Expected Fees:
-        //    - legacy: 10_000
-        //    - 317:    10_000
         from_inputs::quick_send(&mut client, vec![(&pmc_unified, 55_000, None)])
             .await
             .unwrap();
@@ -2704,11 +2613,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 6 to transparent and sapling from orchard
-        //  o -> tz
-        //  # Expected Fees:
-        //    - legacy: 10_000
-        //    - 317:    5_000 for transparent out + 10_000 for orchard + 10_000 for sapling == 25_000
         from_inputs::quick_send(
             &mut client,
             vec![(&pmc_taddr, 10_000, None), (&pmc_sapling, 10_000, None)],
@@ -2722,7 +2626,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 7 Receive 500_000 to transparent
         from_inputs::quick_send(&mut faucet, vec![(&pmc_taddr, 500_000, None)])
             .await
             .unwrap();
@@ -2732,11 +2635,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 8 Shield transparent to orchard
-        //  t -> o
-        //  # Expected Fees:
-        //    - legacy: 10_000
-        //    - 317:    20_000 = 10_000 orchard and o-dummy + 10_000 (2 t-notes)
         client.quick_shield(zip32::AccountId::ZERO).await.unwrap();
         bump_and_check!(o: 500_000 s: 10_000 t: 0);
         test_dev_total_expected_fee += 20_000;
@@ -2745,12 +2643,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 9 self o send orchard to orchard
-        // TODO: already tested!?
-        //  o -> o
-        //  # Expected Fees:
-        //    - legacy: 10_000
-        //    - 317:    10_000
         from_inputs::quick_send(&mut client, vec![(&pmc_unified, 30_000, None)])
             .await
             .unwrap();
@@ -2761,10 +2653,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 10 Orchard and Sapling demote all to transparent self-send
-        //  oz -> t
-        //  # Expected Fees:
-        //    - legacy: 10_000
         from_inputs::quick_send(&mut client, vec![(&pmc_taddr, 470_000, None)])
             .await
             .unwrap();
@@ -2775,8 +2663,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 10 transparent to transparent
-        // Very explicit catch of reject sending from transparent
         match from_inputs::quick_send(&mut client, vec![(&pmc_taddr, 10_000, None)]).await {
             Ok(_) => panic!(),
             Err(SendError::ProposeSendError(e)) => match e {
@@ -2804,8 +2690,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 11 transparent to sapling
-        //  t -> z
         match from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 50_000, None)]).await {
             Ok(_) => panic!(),
             Err(SendError::ProposeSendError(ProposeSendError::Proposal(
@@ -2825,11 +2709,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 12 Shield
-        //  t -> o
-        //  # Expected Fees:
-        //    - legacy: 10_000
-        //    - 317:    15_000 1t and 2o
         client.quick_shield(zip32::AccountId::ZERO).await.unwrap();
         bump_and_check!(o: 455_000 s: 0 t: 0);
         test_dev_total_expected_fee += 15_000;
@@ -2838,11 +2717,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 13 Orchard to Sapling
-        //  o -> z
-        //  # Expected Fees:
-        //    - legacy: 10_000
-        //    - 317:    20_000 2o and 2s
         from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 10_000, None)])
             .await
             .unwrap();
@@ -2853,12 +2727,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 14 Orchard self-send
-        //  o -> o
-        // TODO: already tested!?
-        //  # Expected Fees:
-        //    - legacy: 10_000
-        //    - 317:    10_000
         from_inputs::quick_send(&mut client, vec![(&pmc_unified, 20_000, None)])
             .await
             .unwrap();
@@ -2869,11 +2737,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 14 Orchard and Sapling to Sapling
-        //  zo -> z
-        //  # Expected Fees:
-        //    - legacy: 10_000
-        //    - 317:    20_000
         from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 405_000, None)])
             .await
             .unwrap();
@@ -2884,11 +2747,6 @@ TransactionSummary {
             test_dev_total_expected_fee
         );
 
-        // 15 Sapling self-send
-        //  z -> z
-        //  # Expected Fees:
-        //    - legacy: 10_000
-        //    - 317:    10_000
         from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 380_000, None)])
             .await
             .unwrap();
@@ -2947,7 +2805,6 @@ TransactionSummary {
             .await
             .unwrap();
 
-        // 1. Send a transaction to an external z addr
         let sent_zvalue = 80_000;
         let sent_zmemo = "Ext z";
         let sent_transaction_id = from_inputs::quick_send(
@@ -3130,7 +2987,6 @@ async fn mine_to_transparent_coinbase_maturity() {
     let (local_net, mut faucet, _recipient) =
         scenarios::faucet_recipient(PoolType::Transparent, REGTEST_NETWORK).await;
 
-    // After 3 blocks...
     check_client_balances!(faucet, o: 0 s: 0 t: 0);
 
     // Balance should be 0 because coinbase needs 100 confirmations
@@ -3157,7 +3013,6 @@ async fn mine_to_transparent_coinbase_maturity() {
         .unwrap()
         .into_u64();
 
-    // Should have 3 blocks worth of rewards
     assert_eq!(mature_balance, 1_875_000_000);
 }
 

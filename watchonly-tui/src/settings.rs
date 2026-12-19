@@ -6,8 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// `~/.config/watchonly-tui/config` on Linux, `~/Library/Application Support/watchonly-tui/config`
-/// on macOS.
+/// Default path for the per-user config file under the platform config directory.
 pub fn default_path() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("watchonly-tui").join("config"))
 }
@@ -42,7 +41,6 @@ impl Settings {
     }
 }
 
-/// Splits a `key = value` line. Comments and blank lines yield `None`.
 fn pair(line: &str) -> Option<(&str, &str)> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {

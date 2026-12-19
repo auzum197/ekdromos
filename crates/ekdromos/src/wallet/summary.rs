@@ -1,4 +1,4 @@
-//! Types and impls for conveniently displaying information to the user or converting to JSON for interfacing with a larger stack.
+//! User-facing transaction, event, note, and coin summaries for `WalletDb`.
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -168,8 +168,6 @@ impl WalletDb {
             .unwrap_or_default()
     }
 
-    /// Returns a summary of the wallet transaction with the given `txid`, or `None` if the
-    /// transaction is not in the wallet.
     pub fn transaction_summary(
         &self,
         txid: TxId,
@@ -399,14 +397,10 @@ impl WalletDb {
         for transaction in transaction_summaries {
             match transaction.kind {
                 TransactionKind::Sent(SendType::Send) => {
-                    // Create one sent event for each non-self recipient address.
-                    // if recipient_unified_address is available it overrides recipient
                     wallet_events.append(&mut self.create_send_wallet_events(&transaction)?);
-                    // and 1 per pool for whatever the transaction also sent to the wallet itself
                     wallet_events.append(&mut self.create_self_wallet_events(&transaction)?);
                 }
                 TransactionKind::Sent(SendType::Shield) => {
-                    // Create one shielding event for each receiving pool.
                     if !transaction.ironwood_notes.is_empty() {
                         let value: u64 = transaction
                             .ironwood_notes
@@ -490,7 +484,6 @@ impl WalletDb {
                     }
                 }
                 TransactionKind::Sent(SendType::SendToSelf | SendType::PoolMove { .. }) => {
-                    // One event per pool the wallet sent to itself, carrying the real value.
                     let mut self_events = self.create_self_wallet_events(&transaction)?;
                     if self_events.is_empty() {
                         // Every transaction creates at least one wallet event.
@@ -513,7 +506,6 @@ impl WalletDb {
                     wallet_events.append(&mut self_events);
                 }
                 TransactionKind::Received => {
-                    // Create one received event for each receiving pool.
                     if !transaction.ironwood_notes.is_empty() {
                         let value: u64 = transaction
                             .ironwood_notes
@@ -770,7 +762,6 @@ impl WalletDb {
         let mut wallet_events = self.wallet_events(true).await?;
         wallet_events.reverse();
 
-        // Filter out events where all memos are empty.
         wallet_events.retain(|event| event.memos.iter().any(|memo| !memo.is_empty()));
 
         match filter {
@@ -866,7 +857,6 @@ impl WalletDb {
         Ok(ValuesSentToAddress(amount_by_address))
     }
 
-    /// Every output `transaction` created for the wallet itself.
     fn self_outputs(&self, transaction: &WalletTransaction) -> Vec<SelfOutput> {
         let mut outputs = pool_outputs(transaction);
         // The wallet watches external keys only.
@@ -1022,7 +1012,6 @@ fn text_memo(memo: &Memo) -> Option<String> {
     }
 }
 
-/// Every output in the pools of `WalletTransaction` that `transaction` created for the wallet.
 fn pool_outputs(transaction: &WalletTransaction) -> Vec<SelfOutput> {
     let external = zip32::Scope::External;
     let mut outputs = Vec::new();
@@ -1061,7 +1050,6 @@ fn pool_outputs(transaction: &WalletTransaction) -> Vec<SelfOutput> {
     outputs
 }
 
-/// One output a transaction created for the wallet itself.
 #[derive(Clone, Debug, PartialEq)]
 struct SelfOutput {
     pool: WalletPool,
@@ -1096,7 +1084,6 @@ enum SelfIntent {
     Move(Vec<WalletPool>),
 }
 
-/// Value sent to the wallet itself in one pool.
 #[derive(Debug, PartialEq)]
 struct SelfGroup {
     pool: WalletPool,
@@ -1105,8 +1092,6 @@ struct SelfGroup {
     memos: Vec<String>,
 }
 
-/// Whether `output` was the point of the transaction rather than change, given all of
-/// `outputs`.
 fn intended(intent: &SelfIntent, outputs: &[SelfOutput], output: &SelfOutput) -> bool {
     match intent {
         SelfIntent::Payment => output.external,
@@ -1115,7 +1100,6 @@ fn intended(intent: &SelfIntent, outputs: &[SelfOutput], output: &SelfOutput) ->
     }
 }
 
-/// The value a transaction sent to the wallet on purpose, leaving change out.
 fn intended_value(intent: &SelfIntent, outputs: &[SelfOutput]) -> u64 {
     outputs
         .iter()
@@ -1219,7 +1203,6 @@ mod self_transfer_tests {
             output(WalletPool::Sapling, 210_000, false, None),
         ];
         assert_eq!(intended_value(&SelfIntent::SendToSelf, &outputs), 30_000);
-        // The wallet events agree with the amount.
         let groups = group_self_outputs(&SelfIntent::SendToSelf, &outputs);
         assert_eq!(groups.iter().map(|g| g.value).sum::<u64>(), 30_000);
     }

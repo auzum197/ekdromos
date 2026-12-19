@@ -9,7 +9,7 @@ use zcash_protocol::value::Zatoshis;
 
 use crate::{lightclient::LightClient, wallet::WalletDb};
 
-#[allow(missing_docs)] // error types document themselves
+#[allow(missing_docs)]
 #[derive(Debug, thiserror::Error)]
 pub enum ProposalToTransactionRecordComparisonError {
     #[error("{0:?}")]
@@ -37,12 +37,7 @@ pub fn compare_fee<NoteRef>(
     ))
 }
 
-/// currently checks:
-/// 1. len of txids == num steps
-/// 2. the txid is stored in the wallet's `wallet_transactions`
-/// 3. if the fee from the `calculate_transaction_fee` matches the sum of the per-step fees
-///
-/// if any of these checks fail, rather than panic immediately, this function will include an error enum in its output. make sure to expect this.
+/// Checks that each proposed step has a recorded wallet transaction whose fee matches the proposal, returning per-step results.
 pub async fn lookup_fees_with_proposal_check<N>(
     client: &LightClient,
     proposal: &Proposal<zcash_primitives::transaction::fees::zip317::FeeRule, N>,
@@ -61,7 +56,7 @@ pub async fn lookup_fees_with_proposal_check<N>(
     .collect()
 }
 
-#[allow(missing_docs)] // error types document themselves
+#[allow(missing_docs)]
 #[derive(Debug, thiserror::Error)]
 pub enum LookupRecordsPairStepsError {
     #[error("TxId missing from broadcast.")]

@@ -1,15 +1,8 @@
-//! Property tests over the wallet file: write, read, write again must reproduce the first
-//! bytes exactly, plain and encrypted, and `read` must refuse the bytes for any other chain.
+//! Property tests verifying that wallet file serialization is a byte-for-byte fixed point
+//! (plain and encrypted) and rejects mismatched chains.
 //!
-//! One property varies the parts that have no chain dependency: unified and transparent
-//! address ids, wallet settings, the price list, sync state and the outpoint map. The other
-//! varies the scanned data: wallet blocks, transactions with notes in every pool, outgoing
-//! notes, coins, spends, nullifiers, and shard trees.
-//!
-//! `SyncState`, `PriceList`, `WalletBlock` and the outgoing notes have no public constructor that
-//! takes arbitrary field values, so they are built the same way a real reader builds them:
-//! encode the fields as the documented wire format and decode with the type's own public
-//! `read`.
+//! Types without public constructors for arbitrary test data are constructed by encoding
+//! their wire format and decoding with their public `read` method.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -68,8 +61,7 @@ const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
 /// window, so the writer prunes no checkpoints.
 const MAX_TREE_LEAVES: usize = 130;
 
-/// Fixed mnemonic seed for the chain-dependent parts of the wallet (keys, address, mnemonic).
-/// The property under test never varies these, only the fields listed in the module doc.
+/// Fixed mnemonic seed shared by properties that vary non-key wallet state.
 const BASE_SEED: u8 = 1;
 
 /// Every scan priority tag, in the order [`SyncState::read`] decodes them.
@@ -283,8 +275,7 @@ fn scan_ranges_strategy() -> impl Strategy<Value = Vec<(Range<BlockHeight>, Scan
     )
 }
 
-/// Builds a `SyncState` from the given scan ranges and scan targets via `SyncState`'s own wire
-/// format and public `read`. See the module doc for why: `from_parts` is `pub(crate)`.
+/// Encodes scan ranges and targets in wire format and decodes them with `SyncState::read`.
 fn build_sync_state(
     scan_ranges: &[(Range<BlockHeight>, ScanPriority)],
     scan_targets: &BTreeSet<ScanTarget>,
@@ -341,9 +332,6 @@ fn outpoint_map_strategy() -> impl Strategy<Value = BTreeMap<OutputId, ScanTarge
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
 
-    /// Write, read, write again: the second write must reproduce the first byte for byte.
-    /// `read` and `read_any` must land on the same bytes too, and the same bytes read against a
-    /// different chain must fail.
     #[test]
     fn no_chain_dependent_fields_survive_a_round_trip(
         chain_type in chain_type_strategy(),

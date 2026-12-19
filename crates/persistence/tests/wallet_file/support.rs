@@ -62,8 +62,7 @@ pub fn mnemonic(seed: u8) -> Mnemonic {
     Mnemonic::from_entropy([seed; 32]).unwrap()
 }
 
-/// A minimal, valid wallet: one spending account, its default receivers and first external
-/// transparent address.
+/// Builds a minimal valid single-account wallet deterministically from `seed`.
 pub fn fresh(chain_type: ChainType, seed: u8) -> WalletFile {
     let phrase = mnemonic(seed);
     let keys = UnifiedKeyStore::new_from_mnemonic(chain_type, &phrase, AccountId::ZERO).unwrap();
@@ -98,12 +97,10 @@ pub fn fresh(chain_type: ChainType, seed: u8) -> WalletFile {
     }
 }
 
-/// The account `index` of the first wallet.
 pub fn account(file: &WalletFile, index: u32) -> &AccountRecord {
     &file.wallets[&WalletId::FIRST].accounts[&AccountId::try_from(index).unwrap()]
 }
 
-/// The account `index` of the first wallet.
 pub fn account_mut(file: &mut WalletFile, index: u32) -> &mut AccountRecord {
     file.wallets
         .get_mut(&WalletId::FIRST)
@@ -113,7 +110,6 @@ pub fn account_mut(file: &mut WalletFile, index: u32) -> &mut AccountRecord {
         .unwrap()
 }
 
-/// Serializes `file` the way it would be saved to disk.
 pub fn bytes(file: &WalletFile) -> Vec<u8> {
     let mut out = Vec::new();
     WalletFileRef::from(file)
@@ -169,7 +165,6 @@ pub fn mutation_sweep(label: &str, bytes: &[u8], passphrase: Option<&str>, cover
     }
 }
 
-/// The byte offsets a sweep visits under `coverage`.
 fn sample_positions(len: usize, coverage: Coverage) -> Vec<usize> {
     let samples = match coverage {
         Coverage::Exhaustive => return (0..len).collect(),

@@ -16,9 +16,7 @@ const MAP_ROWS: usize = 6;
 /// Narrowest strip or map row worth drawing.
 const MIN_CELLS: usize = 12;
 
-/// Sync answers one question: is the wallet current, and if not, how long until it is. The
-/// chain from the birthday to the tip is the progress bar, so where the work is shows at a
-/// glance. `m` swaps the strip for a larger map of the same chain.
+/// Renders the Sync screen: status, progress visualization, and latest discovered transaction.
 pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
     let area = inset(area);
     let (width, height) = (usize::from(area.width), usize::from(area.height));
@@ -86,9 +84,8 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State, t: &Theme) {
         ])
     });
 
-    // headline, a gap, the chain, a gap, what follows, and the last find on the bottom row
+    // Rows reserved for non-map elements (header, spacers, status lines, last-found footer).
     let reserved = 3 + below.len() + if found.is_some() { 2 } else { 0 };
-    // counted in ticks, so the motion keeps a steady pace however often the screen redraws
     let phase = (s.mode == SyncMode::Running).then_some(state.ticks as usize);
     let chain = state
         .sync_map
@@ -148,8 +145,7 @@ fn lit(index: usize, phase: Option<usize>, every: usize) -> bool {
     phase.is_some_and(|phase| index % every == phase % every)
 }
 
-/// The chain as one strip, thick where scanned, thin where not yet, and in the accent where a
-/// batch is working. The birthday and the tip sit under its ends.
+/// Renders sync progress as a single horizontal chain strip from birthday to tip.
 fn strip(
     s: &SyncView,
     width: usize,
@@ -189,9 +185,7 @@ fn strip(
     ])
 }
 
-/// The same chain wrapped into rows, read like text from the birthday to the tip. Each row starts
-/// with its first height, and transactions show where they were mined. `None` when `rows` or
-/// `width` are too small, so the caller falls back to the strip.
+/// Renders sync progress as a multi-row chain map, or `None` if the area is too small.
 fn map(
     state: &State,
     width: usize,

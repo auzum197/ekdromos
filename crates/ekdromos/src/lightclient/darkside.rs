@@ -5,20 +5,6 @@
 //! the chain changes its mind) port here onto
 //! [`crate::testutils::mock_indexer`], whose [`MockChain::reorg_to`]
 //! primitive plays the darksidewalletd role.
-//!
-//! Ported: receipt removed by reorg (`reorg_receipt_sync_generic`),
-//! receipt moved to a new height (`reorg_changes_incoming_tx_height`),
-//! receipt reorged away and never re-mined
-//! (`reorg_expires_incoming_tx`), and an outgoing send reorged out
-//! until it expires (`sent_transaction_reorged_into_mempool`,
-//! `reorg_expires_outgoing_tx_height`). Not yet ported: the
-//! transaction-index variants (`reorg_changes_{incoming,outgoing}_tx_index`,
-//! which need index-position assertions the summary surface does not
-//! yet expose), `reorg_changes_outgoing_tx_height`'s re-mine leg
-//! (subsumed here by the incoming variant plus the expiry legs), and
-//! the two proptest `any_source_sends_to_any_receiver` fuzzers
-//! (blocked on pepper-sync's subtractive `darkside_test` feature,
-//! zingolabs/zingolib#2447).
 
 use std::time::Duration;
 
@@ -37,11 +23,7 @@ use crate::testutils::mock_indexer::{Fault, MockNet, Rpc, faucet_funding_transac
 
 const FUNDING: u64 = 100_000_000;
 
-/// Fund `net`'s next block-but-two with a 100_000_000-zat ironwood note
-/// to `address` (the faucet's V6 send routes the payment through the
-/// ironwood bundle): two empty blocks, the funding block at height 3,
-/// two more empties to give it confirmations. Mirrors the
-/// darksidewalletd preparation the originals shared.
+/// Mines a confirmed funding transaction to `address` at height 3.
 async fn fund_at_height_three(net: &MockNet, address: &str) -> Vec<u8> {
     let funding = faucet_funding_transaction(vec![(address, FUNDING, None)]).await;
     let mut chain = net.chain.write().await;
@@ -67,7 +49,6 @@ async fn reorg_removes_receipt() {
     wallet.sync_and_await().await.unwrap();
     check_client_balances!(wallet, i: FUNDING o: 0 s: 0 t: 0);
 
-    // The new branch is longer and funding-free.
     {
         let mut chain = net.chain.write().await;
         let evicted = chain.reorg_to(2);
@@ -192,8 +173,6 @@ async fn reorg_moves_receipt_to_new_height() {
         ConfirmationStatus::Confirmed(BlockHeight::from_u32(3)),
     );
 
-    // Reorg out the funding block and re-mine the same transaction two
-    // heights later on the new branch.
     {
         let mut chain = net.chain.write().await;
         let evicted = chain.reorg_to(2);
@@ -233,7 +212,6 @@ async fn reorg_expires_outgoing_transaction() {
     sender.sync_and_await().await.unwrap();
     check_client_balances!(sender, i: FUNDING o: 0 s: 0 t: 0);
 
-    // The send lands in the mock mempool. Mine it at height 6.
     from_inputs::quick_send(&mut sender, vec![(&recipient_address, 10_000, None)])
         .await
         .unwrap();
@@ -248,8 +226,6 @@ async fn reorg_expires_outgoing_transaction() {
     check_client_balances!(sender, i: spent_less_fee o: 0 s: 0 t: 0);
     check_client_balances!(recipient, i: 10_000 o: 0 s: 0 t: 0);
 
-    // Reorg the send's block away and never re-mine it. The branch
-    // grows far past the transaction's expiry height.
     {
         let mut chain = net.chain.write().await;
         let evicted = chain.reorg_to(5);

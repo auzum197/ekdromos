@@ -1,7 +1,6 @@
 #![allow(missing_docs)]
 #![forbid(unsafe_code)]
-//! `Ekdromos`
-//! Ekdromos wallet library
+//! Ekdromos wallet library.
 
 pub mod config;
 pub mod data;

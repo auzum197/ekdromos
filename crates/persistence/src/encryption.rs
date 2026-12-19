@@ -21,11 +21,6 @@
 //! self-describing and the parameters can be upgraded in a future format version. The full
 //! header is bound as AEAD associated data so it cannot be tampered with.
 //!
-//! ## Example
-//!
-//! See the wallet type in ekdromos for a worked example: it takes an [`EncryptionConfig`]
-//! at construction and re-encrypts on every save with the cached session.
-//!
 //! ## Threat model
 //! This protects the wallet file *at rest* (a stolen backup, a discarded disk, a synced
 //! cloud backup). It does not protect a wallet that is currently open: the keys must live in
@@ -34,7 +29,7 @@
 //!
 //! ## Why the magic can't collide with a plaintext wallet
 //! The plaintext wallet reader takes the first 8 bytes as a little-endian `u64`
-//! version number (currently small values like 41). `MAGIC` read as a `u64-LE` is
+//! version number (small integer version numbers). `MAGIC` read as a `u64-LE` is
 //! `0x31_30_63_6e_45_69_4c_5a`, far outside any real version, so an encrypted file can never
 //! be mistaken for a plaintext one and vice versa.
 
@@ -126,9 +121,7 @@ pub struct Argon2Params {
 
 /// Default memory cost in MiB.
 pub const DEFAULT_MEMORY_MIB: u32 = 64;
-/// Default time cost (Argon2 iterations).
 const DEFAULT_ITERATIONS: u32 = 3;
-/// Default degree of parallelism (Argon2 lanes).
 const DEFAULT_PARALLELISM: u8 = 1;
 
 impl Argon2Params {
@@ -175,15 +168,13 @@ impl Argon2Params {
 }
 
 impl Default for Argon2Params {
-    /// 64 MiB memory, 3 iterations, 1 lane.
+    /// Default Argon2id cost parameters.
     fn default() -> Self {
         Self::with_memory_mib(DEFAULT_MEMORY_MIB)
     }
 }
 
-/// Encryption configuration supplied when *creating* a wallet (see
-/// `WalletDb::new`). It carries the passphrase and the KDF cost. The
-/// wallet construction derives the key so the wallet is encrypted from its first save.
+/// Passphrase and KDF parameters used to derive a new [`EncryptionSession`].
 ///
 /// The passphrase is taken as a plain `String` so callers don't depend on the `secrecy` crate.
 /// It is wrapped in a [`SecretString`] internally and zeroized on drop.
@@ -225,8 +216,8 @@ impl EncryptionConfig {
 /// reproduce it.
 ///
 /// The expensive Argon2id derivation is run **once** (at wallet creation, on open, or on a
-/// passphrase change) and the resulting key is held here so the per-second save loop only
-/// pays for the (cheap) AEAD encryption. The key is zeroized on drop.
+/// passphrase change) and the resulting key is held here so repeated saves only pay for
+/// AEAD encryption. The key is zeroized on drop.
 ///
 /// Deliberately NOT `Clone`: the wrapped key should never be duplicated in RAM.
 pub struct EncryptionSession {
@@ -403,7 +394,6 @@ mod tests {
         let session = EncryptionSession::new(&pw("pw"), fast_params()).unwrap();
         let envelope = session.encrypt(b"v1").unwrap();
         let (_, recovered_session) = decrypt(&pw("pw"), &envelope).unwrap();
-        // The session recovered on load must round-trip new saves.
         let envelope2 = recovered_session.encrypt(b"v2").unwrap();
         let (pt2, _) = decrypt(&pw("pw"), &envelope2).unwrap();
         assert_eq!(pt2.as_slice(), b"v2");
@@ -433,7 +423,6 @@ mod tests {
     fn tampered_header_fails() {
         let session = EncryptionSession::new(&pw("pw"), fast_params()).unwrap();
         let mut envelope = session.encrypt(b"data").unwrap();
-        // Flip a salt byte (within the header, which is bound as AAD).
         envelope[20] ^= 0xff;
         assert!(decrypt(&pw("pw"), &envelope).is_err());
     }
@@ -443,7 +432,6 @@ mod tests {
         let session = EncryptionSession::new(&pw("pw"), fast_params()).unwrap();
         let a = session.encrypt(b"same").unwrap();
         let b = session.encrypt(b"same").unwrap();
-        // Identical plaintext + same key must still produce different ciphertext (fresh nonce).
         assert_ne!(a, b);
     }
 
@@ -463,10 +451,8 @@ mod tests {
         // after derive, this test would OOM/hang instead of returning promptly.
         let session = EncryptionSession::new(&pw("pw"), fast_params()).unwrap();
         let mut envelope = session.encrypt(b"data").unwrap();
-        // m_cost occupies header bytes [10..14] (little-endian u32).
         envelope[10..14].copy_from_slice(&u32::MAX.to_le_bytes());
 
-        // Even with the correct passphrase, the out-of-range params are rejected first.
         let err = decrypt(&pw("pw"), &envelope).unwrap_err();
         assert!(
             matches!(err, WalletEncryptionError::KdfParamsOutOfRange(_)),
@@ -480,7 +466,7 @@ mod tests {
         // params-range error, proving validation happens before the AEAD/passphrase check.
         let session = EncryptionSession::new(&pw("right"), fast_params()).unwrap();
         let mut envelope = session.encrypt(b"data").unwrap();
-        envelope[14..18].copy_from_slice(&u32::MAX.to_le_bytes()); // t_cost out of range
+        envelope[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
         let err = decrypt(&pw("wrong"), &envelope).unwrap_err();
         assert!(matches!(err, WalletEncryptionError::KdfParamsOutOfRange(_)));
     }

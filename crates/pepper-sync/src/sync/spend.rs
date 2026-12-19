@@ -39,16 +39,7 @@ pub(crate) struct SpendTiming {
     pub cpu: Duration,
 }
 
-/// Helper function for handling spend detection and the spend status of notes.
-///
-/// Detects if any derived nullifiers of notes in the wallet's transactions match a nullifier in the wallet's nullifier map.
-/// If a spend is detected, the nullifier is removed from the nullifier map and added to the map of spend scan targets.
-/// The spend scan targets are used to set the surrounding shard block ranges to be prioritised for scanning and then to
-/// fetch and scan the transactions with detected spends in the case that they evaded trial decryption.
-/// Finally, all notes that were detected as spent are updated with the located spending transaction.
-///
-/// `additional_nullifier_map` is useful for also detecting spends for nullifiers that are not being mapped to the
-/// wallet's main nullifier map.
+/// Detects spent shielded notes against the wallet's (and optional extra) nullifier map, prioritizes and scans any missing spending transactions, and marks spent notes.
 pub(super) async fn update_shielded_spends<P, W>(
     consensus_parameters: &P,
     wallet: &mut W,
@@ -132,7 +123,6 @@ where
         scanned_blocks,
     )
     .await?;
-    // this step is dominated by the awaited transaction and block fetches
     let fetch = fetch_started.elapsed();
 
     update_spent_notes(
@@ -216,7 +206,7 @@ where
         wallet_blocks.insert(block_height, wallet_block);
     }
 
-    let mut outpoint_map = BTreeMap::new(); // dummy outpoint map
+    let mut outpoint_map = BTreeMap::new();
     let spending_transactions = scan_transactions(
         fetch_request_sender,
         consensus_parameters,
@@ -268,7 +258,6 @@ pub(super) fn collect_derived_nullifiers(
     (sapling_nullifiers, orchard_nullifiers, ironwood_nullifiers)
 }
 
-/// Check if any wallet note's derived nullifiers match a nullifier in the `nullifier_map`.
 pub(super) fn detect_shielded_spends(
     nullifier_map: &mut NullifierMap,
     sapling_derived_nullifiers: Vec<sapling_crypto::Nullifier>,
@@ -299,10 +288,7 @@ pub(super) fn detect_shielded_spends(
     )
 }
 
-/// Update the `spending_transaction` field of all notes where the derived nullifier matches the nullifier in the spend
-/// scan target map. The items in the spend scan target map are taken directly from the nullifier map during spend detection.
-/// Also removes retention marks from the shard tree when a note is spent as it no longer needs the wallet to be able
-/// to construct a witness for it's note commitment.
+/// Marks matched notes as spent and, when `remove_marks` is true, removes their witness retention marks from the shard trees.
 pub(super) fn update_spent_notes<W>(
     wallet: &mut W,
     sapling_spend_scan_targets: BTreeMap<sapling_crypto::Nullifier, ScanTarget>,
@@ -396,11 +382,7 @@ fn update_spent_notes_by_protocol<D, const DEPTH: u8, const SHARD_HEIGHT: u8>(
     }
 }
 
-/// Helper function for handling spend detection and the spend status of coins.
-///
-/// Locates any output ids of coins in the wallet's transactions which match an output id in the wallet's outpoint map.
-/// If a spend is detected, the output id is removed from the outpoint map and added to the map of spend scan targets.
-/// Finally, all coins that were detected as spent are updated with the located spending transaction.
+/// Detects spent transparent coins against the wallet's (and optional extra) outpoint map and records their spending transactions.
 pub(super) fn update_transparent_spends<W>(
     wallet: &mut W,
     wallet_ids: &BTreeSet<WalletId>,
@@ -442,7 +424,6 @@ pub(super) fn collect_transparent_output_ids(
         .collect()
 }
 
-/// Check if any wallet coin's output id match an outpoint in the `outpoint_map`.
 pub(super) fn detect_transparent_spends(
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
     transparent_output_ids: Vec<OutputId>,
@@ -453,8 +434,6 @@ pub(super) fn detect_transparent_spends(
         .collect()
 }
 
-/// Update the spending transaction for all coins where the output id matches the output id in the spend scan target map.
-/// The items in the spend scan target map are taken directly from the outpoint map during spend detection.
 pub(super) fn update_spent_coins(
     wallet_transactions: &mut HashMap<TxId, WalletTransaction>,
     transparent_spend_scan_targets: BTreeMap<OutputId, ScanTarget>,

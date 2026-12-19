@@ -41,7 +41,6 @@ mod tests {
 
     #[test]
     fn test_memo_bytes_from_string_ethereum_address() {
-        // Ethereum address should be treated as plain text
         let eth_address = "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb";
         let result = memo_bytes_from_string(eth_address.to_string());
         assert!(result.is_ok());
@@ -52,7 +51,6 @@ mod tests {
 
     #[test]
     fn test_memo_bytes_from_string_too_long() {
-        // String longer than 512 bytes should fail
         let long_string = "a".repeat(513);
         let result = memo_bytes_from_string(long_string);
         assert!(result.is_err());

@@ -53,9 +53,7 @@ pub const SHARD_HEIGHT: u8 = 16;
 /// leading byte (`0x00..=0xF4`) and returns `InvalidUtf8` for non-UTF-8 bodies. Used
 /// directly on the scan path this aborts the whole scan round (e.g. regtest coinbase
 /// memos are 512 bytes of random noise, and any sender can attach a non-UTF-8 memo).
-/// Sync only ever consumes `Memo::Arbitrary` (0xFF) memos via `parse_encoded_memos` —
-/// a class disjoint from the failing text range — so degrading a failed text-memo
-/// parse discards nothing the scanner reads.
+/// Wallet-internal memos use `Memo::Arbitrary` (0xFF), disjoint from the text range, so degrading invalid text memos preserves them.
 pub fn decode_memo_relaxed(memo_bytes: &[u8]) -> Result<Memo, zcash_protocol::memo::Error> {
     let mb = MemoBytes::from_bytes(memo_bytes)?;
     Ok(Memo::try_from(mb.clone()).unwrap_or(Memo::Future(mb)))
@@ -64,7 +62,7 @@ pub fn decode_memo_relaxed(memo_bytes: &[u8]) -> Result<Memo, zcash_protocol::me
 /// Block height and txid of relevant transactions that have yet to be scanned. These may be added due to transparent
 /// output/spend discovery or for targetted rescan.
 ///
-/// `narrow_scan_area` is used to narrow the surrounding area scanned around the target from a shard to 10,000 blocks.
+/// `narrow_scan_area` narrows the area scanned around the target from a full shard to a smaller fixed window.
 /// For example, this is useful when targetting transparent outputs as scanning the whole shard will not affect the
 /// spendability of the scan target but will significantly reduce memory usage and/or storage as well as prioritise
 /// creating spendable notes.
@@ -430,8 +428,7 @@ impl WalletTransaction {
         &self.outgoing_ironwood_notes
     }
 
-    /// Returns nullifers from sapling bundle.
-    /// Returns empty vec if bundle is `None`.
+    /// Returns nullifiers from the sapling bundle.
     pub fn sapling_nullifiers(&self) -> Vec<&sapling_crypto::Nullifier> {
         self.transaction
             .sapling_bundle()
@@ -444,8 +441,7 @@ impl WalletTransaction {
             })
     }
 
-    /// Returns nullifers from orchard bundle.
-    /// Returns empty vec if bundle is `None`.
+    /// Returns nullifiers from the orchard bundle.
     pub fn orchard_nullifiers(&self) -> Vec<&orchard::note::Nullifier> {
         self.transaction
             .orchard_bundle()
@@ -458,8 +454,7 @@ impl WalletTransaction {
             })
     }
 
-    /// Returns nullifers from ironwood bundle.
-    /// Returns empty vec if bundle is `None`.
+    /// Returns nullifiers from the ironwood bundle.
     pub fn ironwood_nullifiers(&self) -> Vec<&orchard::note::Nullifier> {
         self.transaction
             .ironwood_bundle()
@@ -472,8 +467,7 @@ impl WalletTransaction {
             })
     }
 
-    /// Returns outpoints from transparent bundle.
-    /// Returns empty vec if bundle is `None`.
+    /// Returns outpoints from the transparent bundle.
     pub fn outpoints(&self) -> Vec<&OutPoint> {
         self.transaction
             .transparent_bundle()
@@ -608,9 +602,7 @@ impl WalletTransaction {
         self
     }
 
-    /// As [`Self::new_for_test`], with received and outgoing orchard notes
-    /// attached, for tests exercising summary/value-transfer derivation
-    /// without a chain.
+    /// Creates a test transaction with received and outgoing orchard notes attached.
     pub fn new_for_test_with_orchard_notes(
         txid: TxId,
         status: ConfirmationStatus,
@@ -623,9 +615,7 @@ impl WalletTransaction {
         transaction
     }
 
-    /// As [`Self::new_for_test`], with received and outgoing ironwood notes
-    /// attached, for tests exercising summary/value-transfer derivation
-    /// without a chain.
+    /// Creates a test transaction with received and outgoing ironwood notes attached.
     pub fn new_for_test_with_ironwood_notes(
         txid: TxId,
         status: ConfirmationStatus,
@@ -663,8 +653,7 @@ impl<N, Nf: Copy, P> WalletNote<N, Nf, P> {
         }
     }
 
-    /// Attaches a nullifier, for tests exercising spend paths, since the
-    /// spendable-note filter requires a known nullifier.
+    /// Attaches a nullifier to the test note.
     #[must_use]
     pub fn with_nullifier_for_test(mut self, nullifier: Nf) -> Self {
         self.nullifier = Some(nullifier);
@@ -683,7 +672,7 @@ impl WalletTransaction {
                 .map(|output| output.value().into_u64())
                 .sum()
         });
-        // The wallet tracks no post-quantum transparent coins, so each post-quantum transparent output counts as sent.
+        // WalletTransaction does not record owned PQ transparent outputs, so all PQ outputs count as sent.
         let pq_output_value: u64 = self.transaction.pq_parts().map_or(0, |pq| {
             pq.outputs()
                 .iter()
@@ -805,8 +794,7 @@ pub trait OutputInterface: Sized {
     /// Sets spending transaction.
     fn set_spending_transaction(&mut self, spending_transaction: Option<TxId>);
 
-    /// Note value..
-    // TODO: change to Zatoshis checked type
+    /// Note value.
     fn value(&self) -> u64;
 
     /// Returns the type used to link with transaction inputs for spend detection.
@@ -973,17 +961,13 @@ pub struct WalletNote<N, Nf: Copy, P> {
     /// Decrypted note with recipient and value.
     pub(crate) note: N,
     /// Derived nullifier.
-    pub(crate) nullifier: Option<Nf>, //TODO: syncing without nullifier deriving key
+    pub(crate) nullifier: Option<Nf>,
     /// Commitment tree leaf position.
     pub(crate) position: Option<Position>,
     pub(crate) memo: Memo,
     /// Transaction ID of transaction this output was spent.
     /// If `None`, output is not spent.
     pub(crate) spending_transaction: Option<TxId>,
-    /// List of block ranges where the nullifiers must be re-fetched to guarantee the note has not been spent.
-    /// These scan ranges were marked `ScannedWithoutMapping` or `RefetchingNullifiers` priority before this note was
-    /// scanned, meaning the nullifiers were discarded due to memory constraints and will be re-fetched later in the
-    /// sync process.
     pub(crate) refetch_nullifier_ranges: Vec<Range<BlockHeight>>,
     pub(crate) marker: PhantomData<P>,
 }
@@ -1438,8 +1422,6 @@ impl OutgoingNoteInterface for OutgoingIronwoodNote {
     }
 }
 
-// TODO: allow consumer to define shard store. memory shard store has infallible error type but other may not so error
-// handling will need to replace expects
 /// Type alias for sapling memory shard store
 pub type SaplingShardStore = MemoryShardStore<sapling_crypto::Node, BlockHeight>;
 
@@ -1921,13 +1903,13 @@ mod tests {
         // the regtest coinbase-noise / hostile-sender case that could abort the scan.
         let bytes = memo_field(0x01, 0xFF);
         let memo = decode_memo_relaxed(&bytes).expect("must not error on bad text memo");
-        // Preserves raw bytes, and is NOT Arbitrary (so parse_encoded_memos ignores it).
+        // Preserves raw bytes as Memo::Future, keeping them distinct from wallet-internal Memo::Arbitrary memos.
         assert!(matches!(memo, Memo::Future(_)), "got {memo:?}");
     }
 
     #[test]
     fn arbitrary_memo_is_preserved() {
-        // 0xFF leading byte: the wallet's own binary memos, the only class sync consumes.
+        // 0xFF leading byte marks wallet-internal binary memos.
         let bytes = memo_field(0xFF, 0x00);
         let memo = decode_memo_relaxed(&bytes).expect("arbitrary memo must decode");
         assert!(matches!(memo, Memo::Arbitrary(_)), "got {memo:?}");

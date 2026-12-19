@@ -30,12 +30,10 @@ pub fn base64(input: &[u8]) -> String {
     out
 }
 
-/// The escape sequence that asks the terminal to place `text` on the clipboard.
 pub fn osc52(text: &str) -> String {
     format!("\x1b]52;c;{}\x07", base64(text.as_bytes()))
 }
 
-/// Writes the sequence to the terminal. Returns `false` if the write failed.
 pub fn copy(text: &str) -> bool {
     let mut out = std::io::stdout().lock();
     out.write_all(osc52(text).as_bytes()).is_ok() && out.flush().is_ok()

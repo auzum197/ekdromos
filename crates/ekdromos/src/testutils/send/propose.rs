@@ -60,7 +60,6 @@ impl WalletDb {
             &input_selector,
             &change_strategy,
             request,
-            // TODO: replace wallet min_confirmations field with confirmation policy to unify for all proposals
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false),
             &SpendPolicy::default(),
             None,
@@ -69,14 +68,8 @@ impl WalletDb {
         .map_err(ProposeSendError::Proposal)
     }
 
-    /// The shield operation consumes a proposal that transfers value
-    /// into the Orchard pool.
-    ///
-    /// The proposal is generated with this method, which operates on
-    /// the balance transparent pool, without other input.
-    /// In other words, shield does not take a user-specified amount
-    /// to shield, rather it consumes all transparent value in the wallet that
-    /// can be consumed without costing more in zip317 fees than is being transferred.
+    /// Generates a shielding proposal that transfers all transparent value in the wallet
+    /// worth more than its ZIP-317 fee into the shielded pool.
     pub(crate) fn create_shield_proposal(
         &mut self,
         account_id: impl Into<WalletAccountId>,
@@ -91,7 +84,6 @@ impl WalletDb {
         );
         let chain_type = self.chain_type();
 
-        // TODO: store t addrs as concrete types instead of encoded
         let transparent_addresses = self
             .transparent_addresses()
             .iter()
@@ -122,7 +114,6 @@ impl WalletDb {
             Zatoshis::const_from_u64(10_000),
             &transparent_addresses,
             account_id,
-            // TODO: replace wallet min_confirmations field with confirmation policy to unify for all proposals
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false),
             zcash_client_backend::data_api::CoinbaseFilter::AllTransparentOutputs,
             None,
@@ -144,8 +135,7 @@ impl WalletDb {
         Ok(proposed_shield)
     }
 
-    /// Stores a proposal in the `send_proposal` field.
-    /// This field must be populated in order to then construct and transmit transactions.
+    /// Stores a proposal on the wallet for subsequent transaction construction and transmission.
     pub(crate) fn store_proposal(&mut self, proposal: StoredProposal) {
         self.send_proposal = Some(proposal);
     }
@@ -383,7 +373,6 @@ mod tests {
         let basic_client = create_basic_client().await;
         let network = basic_client.chain_type();
 
-        // TODO: store t addrs as concrete types instead of encoded
         let transparent_addresses = basic_client
             .db()
             .read()

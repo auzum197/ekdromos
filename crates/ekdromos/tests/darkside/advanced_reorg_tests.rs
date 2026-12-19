@@ -372,9 +372,6 @@ async fn reorg_expires_outgoing_tx_height() {
         expected_after_send_balance
     );
 
-    // check that the outgoing transaction has the correct height before
-    // the reorg is triggered
-
     tracing::info!("{:?}", light_client.wallet_events(true).await.unwrap());
 
     let send_height = light_client
@@ -404,7 +401,6 @@ async fn reorg_expires_outgoing_tx_height() {
         });
     assert_eq!(send_height, Some(BlockHeight::from(sent_tx_height as u32)));
 
-    // stage empty blocks from height 205 to cause a Reorg
     {
         let mut chain = net.chain.write().await;
         chain.reorg_to(sent_tx_height as u32 - 1);
@@ -412,7 +408,6 @@ async fn reorg_expires_outgoing_tx_height() {
         chain.mine_empty_blocks(245 - tip);
     }
 
-    // this will remove the submitted transaction from our view of the blockchain
     let reorg_sync_result = light_client.sync_and_await().await;
 
     match reorg_sync_result {
@@ -420,8 +415,6 @@ async fn reorg_expires_outgoing_tx_height() {
         Err(err_str) => tracing::info!("{err_str}"),
     }
 
-    // Assert that balance is equal to the initial balance since the
-    // sent transaction was never mined and has expired.
     assert_eq!(
         light_client
             .account_balance(zip32::AccountId::ZERO)
@@ -438,13 +431,7 @@ async fn reorg_expires_outgoing_tx_height() {
 }
 
 #[tokio::test]
-/// ### Reorg Changes Outbound Tx Index
-/// An outbound, pending transaction in a specific block changes height in the event of a reorg
-///
-/// The wallet handles this change, reflects it appropriately in local storage, and funds remain spendable post confirmation.
-///
-/// **Pre-conditions:**
-///   - Wallet has spendable funds
+/// Outbound transaction changes index within the same block after a reorg. Balance remains intact.
 async fn reorg_changes_outgoing_tx_index() {
     tracing_subscriber::fmt().init();
 
@@ -531,9 +518,6 @@ async fn reorg_changes_outgoing_tx_index() {
             .unwrap(),
         expected_after_send_balance
     );
-
-    // check that the outgoing transaction has the correct height before
-    // the reorg is triggered
 
     assert_eq!(
         light_client

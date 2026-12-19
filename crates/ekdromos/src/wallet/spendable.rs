@@ -12,16 +12,7 @@ use zcash_protocol::consensus::BlockHeight;
 use super::WalletDb;
 
 impl WalletDb {
-    /// Returns the block height at which all blocks equal to and above this height are scanned (scan ranges set to
-    /// `Scanned`, `ScannedWithoutMapping` or `RefetchingNullifiers` priority).
-    /// Returns `None` if the wallet has no scan ranges.
-    ///
-    /// Useful for determining which height all the nullifiers have been mapped from for guaranteeing if a note is
-    /// unspent.
-    ///
-    /// `all_spends_known` may be set if all the spend locations are already known before scanning starts. For example,
-    /// the location of all transparent spends are known due to the pre-scan gRPC calls. In this case, the height returned
-    /// is the lowest height where there are no higher scan ranges with `FoundNote` or higher scan priority.
+    /// Lowest block height from which all blocks up to the tip have been scanned (or, when `all_spends_known` is true, have no remaining spend-bearing ranges to scan). Returns `None` if there are no scan ranges.
     pub(crate) fn spend_horizon(&self, all_spends_known: bool) -> Option<BlockHeight> {
         if let Some(scan_range) =
             self.chain
@@ -50,12 +41,7 @@ impl WalletDb {
         }
     }
 
-    /// Returns `true` if all nullifiers above `note_height` have been checked for this note's spend status.
-    ///
-    /// Requires that `note_height >= spend_horizon` (all ranges above the note are scanned) and that every
-    /// `refetch_nullifier_range` recorded on the note is fully contained within a `Scanned` scan range
-    /// (nullifiers that were discarded due to memory constraints have since been re-fetched). The old blocks must
-    /// also be scanned for the wallet of the note, see [`ekdromos_persistence::ChainState::next_blocks`].
+    /// Returns `true` if sync has checked all nullifiers above `note_height` for `wallet_id`, including any ranges whose nullifiers were re-fetched.
     pub(crate) fn note_spends_confirmed(
         &self,
         wallet_id: WalletId,

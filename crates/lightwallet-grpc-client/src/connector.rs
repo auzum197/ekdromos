@@ -153,7 +153,6 @@ impl TcpConnector {
     }
 }
 
-/// Runs the lookups that `resolver` permits, in their order.
 async fn resolve(
     resolver: &Resolver,
     doh: impl AsyncFnOnce(&DohServer) -> io::Result<Vec<SocketAddr>>,
@@ -261,7 +260,6 @@ mod tests {
         system_ran: bool,
     }
 
-    /// Runs `resolver` with a fake for each lookup.
     async fn lookups(resolver: Resolver, doh_fails: bool) -> Lookups {
         let (doh_ran, system_ran) = (Cell::new(false), Cell::new(false));
         let addresses = resolve(
